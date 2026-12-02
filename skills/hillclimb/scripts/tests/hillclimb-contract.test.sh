@@ -2,7 +2,8 @@
 # 本檔在契約測試底下：bash ~/.claude/skills/hillclimb/scripts/tests/hillclimb-contract.test.sh
 set -euo pipefail
 
-SKILL="${HOME}/.claude/skills/hillclimb/SKILL.md"
+SKILL_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || exit 1
+SKILL="$SKILL_DIR/SKILL.md"
 PASS=0
 FAIL=0
 
@@ -26,7 +27,7 @@ assert_grep "links to pure-compute oracle replay recipe" '~/.claude/references/v
 assert_grep "links to isolated-copy sensitivity proof" '~/.claude/references/verification-recipes-and-probes\.md.*驗證配方維護.*第 3 點'
 assert_grep "requires one-time human checkpoint to freeze harness" 'One-time human checkpoint to freeze the ruler'
 assert_grep "locks harness read-only after approval" 'frozen \(read-only\)'
-assert_grep "initializes 8-column decision.tsv outside git" 'iter\thypothesis\tchange\tbefore\tafter\tdelta\ttests\tverdict'
+assert_grep "initializes 8-column decision.tsv outside git" $'^iter\thypothesis\tchange\tbefore\tafter\tdelta\ttests\tverdict$'
 assert_grep "reads decision.tsv before each iteration" 'Read `decision\.tsv` in full first'
 assert_grep "enforces single-variable change" 'change one variable'
 assert_grep "reverts losing rounds to current_best_sha" 'Reset the isolated worktree back to `current_best_sha`'

@@ -240,6 +240,23 @@ def main():
     check(len(pipe_audit_rows) == len(pipe_bad_commands), 'pipe_audit count matches denied test pipe commands')
     check(all(row['reason'] == 'unprotected-test-pipe-tail-head' for row in pipe_audit_rows), 'pipe_audit records test-pipe reason')
 
+    # 已知漏擋：node --import 帶獨立參數值時放行。
+    # 刻意不補此特例，這裡斷言現行放行；有人修好這個洞時會轉紅，屆時把案例移進 pipe_bad_commands。
+    known_gap_audit = temp_root / 'known-gap-audit.jsonl'
+    known_gap = 'SEED=7 node --import ./fixture-seed.mjs --test tests/fixture.test.mjs 2>&1 | tail -8'
+    check(run_hook(known_gap, known_gap_audit, '/bin/zsh') == '', 'known gap: node --import with a separate value still passes (capped, not patched)')
+    # 同樣斷言現行放行的三個已知邊界案例：
+    # sed 引號內的分號讓管線掃描提早結束；檔名含 pipestatus 被誤當退出碼防護；`do` 後緊接的測試不被當成指令起點。
+    for gap_command, gap_label in [
+      ("./bin/tsc --noEmit && ./bin/vitest run tests/demo.test.ts 2>&1 | sed -E 's/x[0-9;]*m//g' | command grep -E 'PASS|FAIL'",
+       'a quoted semicolon inside sed stops the pipe scan'),
+      ('cd fixture && python3 pipestatus-fixture.test.py 2>&1 | tail -5',
+       'pipestatus in a test filename is mistaken for an exit-status guard'),
+      ("for target in unit smoke; do /usr/bin/python3 -m unittest discover -s tests/$target -p 'test_*.py' 2>&1 | tail -3; done",
+       'a test right after `do` is not treated as a command start'),
+    ]:
+      check(run_hook(gap_command, known_gap_audit, '/bin/zsh') == '', f'known gap: {gap_label}')
+
     mask_audit = temp_root / 'mask-audit.jsonl'
     mask_bad_commands = [
       'set -o pipefail; python3 -m unittest discover -s tests 2>&1 | tail -6; ls -la',
@@ -408,6 +425,181 @@ def main():
       'node scripts/free2edit.mjs | tail -n 5',
     ], 1):
       check(run_hook(good_cmd, retro20_audit, '/bin/bash') == '', f'retro20 known-good case {idx} stays silent')
+
+    # 邊界案例（只縮誤擋）：查版本／說明不跑測試，接 `|| true` 不算吞錯；
+    # ssh／bash -c 外層雙引號內的 `\"` 到遠端已是 `"`，還原後 AST 可解析就不該擋。
+    narrowed_audit = temp_root / 'narrowed.jsonl'
+    for idx, good_cmd in enumerate([
+      'python3 -m pytest --version || true',
+      "cat <<'SH' > run.sh\nset -uo pipefail\npython3 -m pytest --version || true\nSH\ncat <<'EOF' > b.txt\nx\nEOF",
+      'pytest -V || :',
+      'python3 -m pytest --version 2>&1 || true',
+      'ssh remote-host "for d in $J/e2-*; do python3 -c \'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get(\\"evals\\"))[:300])\' \\$d/result.json 2>/dev/null; done"',
+      'bash -c "python3 -c \'print(\\"ok\\")\'"',
+      # 邊界反例：舊版放行的合法指令，新版不可改成擋（前一行雙引號字串跨行）。
+      "echo \"phase\ntwo\"; python3 -c 'if True:\n    # literal \\\\\\\" \\\n    pass'",
+    ], 1):
+      check(run_hook(good_cmd, narrowed_audit, '/bin/bash') == '', f'c8 narrowed known-good case {idx} stays silent')
+    for idx, bad_cmd in enumerate([
+      'python3 -m pytest tests/ || true',
+      # 第一段查版本被豁免後，迴圈仍要找到第二段真正跑測試的 `|| true`。
+      'python3 -m pytest --version || true; python3 -m pytest tests/ || true',
+      # 邊界反例：以下都會讓真錯誤被放行，必須照舊版擋下。
+      'npx vitest --help || true',
+      "node --test --test-name-pattern 'prints --version output' tests/ || true",
+      'python3 tests/test_api.py --version || true',
+      "bash -c \"python3 -c 'print(\\\"ok)'\"",
+      "out=\"$(n=$((1 + 2)); python3 -c 'print(\\\"ok\\\")')\"",
+      "out=\"$( (:); python3 -c 'print(\\\"ok\\\")')\"",
+      "echo \"phase\ntwo\"; python3 -c 'print(\\\"ok\\\")'",
+      "ssh remote-host \"python3 -c 'print(\\\"$(printf a)\\\")'\"",
+      "echo \"` python3 -c 'print(d.get(\\\"k\\\"))'`\"",
+      "echo \"$(cat <(python3 -c 'print(\\\"k\\\")'))\"",
+      'pytest -x --maxfail=1 tests/test_versioning.py || true',
+      'node --version\nnpm --prefix /tmp/app test\nnode --test /tmp/app/scripts/*.test.mjs 2>&1 || true',
+      "python3 -c 'print(f\"{d[\\\"k\\\"]}\")'",
+      'ssh remote-host "python3 -c \'print(f\\"{d[\\\\\\"k\\\\\\"]}\\")\'"',
+      'echo "H=$(python3 -c \'print(urllib.request.urlopen(\\"http://h/x\\").status)\' 2>&1)"',
+    ], 1):
+      out = run_hook(bad_cmd, narrowed_audit, '/bin/bash')
+      check(out != '' and json.loads(out)['hookSpecificOutput']['permissionDecision'] == 'deny', f'c8 narrowed known-bad case {idx} still denies')
+
+    # 保留 audit 誤擋的命令結構，縮短專案路徑與 heredoc 內無關資料。
+    retro_good_commands = {
+      1: 'S=/fixture/scripts/local-analysis; python3 -I $S/session-retro.py stage-args --help; echo ---; python3 -I $S/session-retro.py validate --help; echo ---; wc -l /fixture/workflows/retro-workflow.js',
+      2: '''EXP=/fixture/experiment
+cat <<'EOF' > "$EXP/run-verify.sh"
+set -uo pipefail
+cat <<'CFG' > config.mjs
+export default {};
+CFG
+./node_modules/.bin/vitest run tests/example.test.ts > test.log 2>&1
+ echo "test_rc=$?" >> results.txt
+EOF
+chmod +x "$EXP/run-verify.sh"''',
+      3: '''set -euo pipefail
+cat > "$FIRST/run_quality.sh" <<'EOF'
+timeout 2100 worker --model demo
+EOF
+chmod +x "$FIRST/run_quality.sh"
+cat > "$SECOND/run_bf1.sh" <<'EOF'
+timeout 2100 worker --model demo
+EOF
+chmod +x "$SECOND/run_bf1.sh"''',
+      4: '''repo='/fixture/dashboard'
+cd "$repo" || exit
+export PATH="/fixture/bin:$PATH"
+pnpm exec vitest --help | command grep -Ei 'cache|configLoader|related|maxWorkers'
+git -C "$repo" ls-files '*overview*test.ts' | command grep -E 'overview|prediction' ''',
+      5: r'''python3 - <<'PY'
+case = {"command": "python3 -c 'f=open(\"usage.jsonl\",\"rb\"); print(f.read())'"}
+placeholder = "<<RULE_SITE>>"
+runner = r"""
+python3 - <<'PY'
+print('fixture')
+PY
+python3 /fixture/scripts/brief_lint.py --strict /fixture/briefs''',
+      6: r'''python3 - <<'PY'
+placeholder = "<<RULE_SITE>>"
+case = {"command": "python3 -c 'import glob,json; fs=glob.glob(\"config/*.json\"); print(f\"checked {len(fs)}\")'"}
+runner = r"""
+python3 - <<'PY'
+print('audit')
+PY
+python3 /fixture/scripts/brief_lint.py --strict /fixture/briefs''',
+    }
+    retro_audit = temp_root / 'retro25-audit.jsonl'
+    os.environ['PIPESTATUS_TIMEOUT_PATH'] = '/nonexistent'
+    try:
+      for audit_line, command in retro_good_commands.items():
+        check(run_hook(command, retro_audit) == '', f'regression fixture {audit_line} stays silent')
+
+      for command in [
+        'pytest -h 2>&1 | head -10',
+        'vitest --version; echo done',
+        'npx vitest --help | grep -i timeout; pytest -h | tail -5',
+        'tee -a notes.txt <<-"DOC"\n\tpytest -q | tail -5\n\ttext <<\n\tDOC',
+        "node - <<'JS' > log\nconst example = `\npytest -q | tail -5\ninclude << literal\n`;\nJS",
+        'cat <<\'DOC\' > notes\npytest -q | tail -5\nDOC\ntrue',
+        # 舊版把資料裡的 pipefail 算成 guard，這次保留該放行結果。
+        "cat <<'DOC' > notes\nset -o pipefail\nDOC\npytest -q | tail -5",
+        "cat <<'SH' > \"$DIR/run.sh\"\ntimeout 15 python3 probe.py\nSH\nchmod +x \"$DIR/run.sh\"\nbash -n \"$DIR/run.sh\" && echo syntax-ok",
+        # regression fixture：續行裡的變數路徑是 cp 的參數，不是指令。
+        "cat > \"$DIR/run.sh\" <<'EOF'\ntimeout 15 python3 probe.py\nEOF\ncp \\\n   \"$SRC/a.py\" \"${SRC}/b.py\" \"$DIR/\"",
+        # regression fixture：後面 heredoc 的資料內文不算前一段寫出檔案的後續指令。
+        "cat > \"$A/r1.sh\" <<'EOF'\ntimeout 15 python3 probe.py\nEOF\ncat > \"$B/r2.sh\" <<'EOF'\nPROMPT=$(cat \"briefs/a.md\")\nEOF\nchmod +x \"$B/r2.sh\"",
+        # bootstrap、update 和 recovery 的命令形狀只交給 hook 判讀。
+        f'test -x {HOOK} && test -r {SETTINGS}',
+        f'cat > {HOOK} <<\'PY\'\n# Example << operator\npytest -q | tail -5\nPY',
+        f'{sys.executable} -m py_compile {HOOK} {Path(__file__).resolve()}',
+        f'{sys.executable} {HOOK} < /dev/null',
+      ]:
+        check(run_hook(command, retro_audit) == '', f'query, data, or lifecycle fixture stays silent: {command.splitlines()[0]}')
+      check(not retro_audit.exists(), 'permitted regression inputs write no audit')
+
+      data_doc = "cat <<'DOC' > notes\npytest -q | tail -5\nDOC\n"
+      for command, reason in [
+        (data_doc + 'pytest -q | tail -5', 'unprotected-test-pipe-tail-head'),
+        (data_doc + 'pytest -q | head -5', 'unprotected-test-pipe-tail-head'),
+        (data_doc + 'pytest -q | grep FAIL', 'unprotected-test-pipe-tail-head'),
+        (data_doc + 'pytest -q; echo done', 'trailing-command-masks-test-exit'),
+        (data_doc + 'pytest -q || true', 'test-or-true-swallow'),
+        (data_doc + 'timeout 15 python3 probe.py', 'missing-gnu-timeout-command'),
+        ("cat <<'SH' > $DIR/run.sh\ntimeout 15 python3 probe.py\nSH\nfor x in 1 2; do bash \"${DIR}/run.sh\" $x; done", 'missing-gnu-timeout-command'),
+        ("tee <<'SH' run.sh\npytest -q | tail -5\nSH\nbash -n ./run.sh && source ./run.sh", 'unprotected-test-pipe-tail-head'),
+        ('pytest -k help | tail -5', 'unprotected-test-pipe-tail-head'),
+        ('pytest -k "--help"; echo done', 'trailing-command-masks-test-exit'),
+        ('pytest -k --help || true', 'test-or-true-swallow'),
+        ('pytest -- --help | tail -5', 'unprotected-test-pipe-tail-head'),
+        ('vitest --help; pytest -q; echo done', 'trailing-command-masks-test-exit'),
+        ('vitest --help | grep foo; pytest -q | tail -5', 'unprotected-test-pipe-tail-head'),
+        ('vitest --help || true; pytest -q || true', 'test-or-true-swallow'),
+        ('python3 tests/test_api.py --help; echo done', 'trailing-command-masks-test-exit'),
+        ('npm run test -- --help | head -10', 'unprotected-test-pipe-tail-head'),
+        # 2026-11-26 對抗覆核反例：寫出的腳本經變數、cd、群組管線或命令替換間接執行，舊版擋、新版不可放行。
+        ("tee run.sh <<'SH' > /dev/null\npytest -q | tail -5\nSH\nscript=run\nbash \"$script.sh\"", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'SH' > scripts/run.sh\npytest -q | tail -5\nSH\ncd scripts && bash run.sh", 'unprotected-test-pipe-tail-head'),
+        ("{\ncat <<'SH' > /dev/stdout\npytest -q | tail -5\nSH\n} | bash", 'unprotected-test-pipe-tail-head'),
+        ("script=$(\ncat <<'SH' > /dev/stdout\npytest -q | tail -5\nSH\n)\neval \"$script\"", 'unprotected-test-pipe-tail-head'),
+        ("cat <<-'SH' > scripts/run.sh\n\tpytest -q | tail -5\n\tSH\ncd scripts && zsh run.sh", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'SH' > run.sh\npytest -q | tail -5\nSH\n. ./run.sh", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'SH' > \"$DIR/a.sh\"\npytest -q | tail -5\nSH\nf=\"$DIR/a.sh\"; \"$f\"", 'unprotected-test-pipe-tail-head'),
+        ("(\ncat <<'SH' > run.sh\npytest -q | tail -5\nSH\n)", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'SH' > \"$DIR/run.sh\"\npytest -q | tail -5\nSH\ncd \"$DIR\" && \\\n  ./run.sh", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'SH' > \"$DIR/a.sh\"\npytest -q | tail -5\nSH\ncat <<'SH' > \"$DIR/b.sh\"\necho data\nSH\nbash \"$DIR/b.sh\"", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'SH' > ~/bin/runme\npytest -q | tail -5\nSH\nchmod +x ~/bin/runme && runme", 'unprotected-test-pipe-tail-head'),
+        # 2026-11-26 送審顧問反例：後面的 Python heredoc 是程式，會執行前面寫出的腳本。
+        ("cat <<'SH' > run.sh\npytest -q | tail -5\nSH\npython3 - <<'PY'\nimport subprocess\nsubprocess.run(['bash', 'run.sh'])\nPY", 'unprotected-test-pipe-tail-head'),
+        # 2026-11-26 第二輪對抗覆核反例：絕對路徑 shell 執行寫出的檔案、重新定義消費端名稱。
+        ("cat <<'RUN' > case.script\npytest -q 2>&1 | grep FAIL\nRUN\nenv /bin/sh c[a]se.script", 'unprotected-test-pipe-tail-head'),
+        ("tee case.script <<'RUN' > /dev/null\npytest -q 2>&1 | grep FAIL\nRUN\ncommand /bin/bash c[a]se.script", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'RUN' > case.script\npytest -q 2>&1 | grep FAIL\nRUN\nnice /bin/zsh -f -s < c[a]se.script", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'RUN' > case.script\npytest -q 2>&1 | grep FAIL\nRUN\nprintf '%s\\n' c[a]se.script | xargs /bin/sh", 'unprotected-test-pipe-tail-head'),
+      ] + [
+        (f"{definition}\n{opener} <<'RUN' > consumer.log\npytest -q 2>&1 | grep FAIL\nRUN\ncommand cat con[s]umer.log", 'unprotected-test-pipe-tail-head')
+        for definition, opener in (
+          ('function cat { /bin/sh; }', 'cat'),
+          ('tee() { /bin/sh; }', 'tee'),
+          ('function python3 { /bin/sh; }', 'python3 -'),
+          ("alias node='/bin/sh'", 'node -'),
+        )
+      ] + [
+        ("cat <<'SH' > \"$D/t.sh\"\npytest -q | tail -5\nSH\nfind \"$D\" -name '*.sh' -exec {} \\;", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'DOC' | bash\npytest -q | tail -5\nDOC", 'unprotected-test-pipe-tail-head'),
+        ("cat <<DOC\npytest -q | tail -5\nDOC", 'unprotected-test-pipe-tail-head'),
+        ("cat <<'DOC'\npytest -q | tail -5\nDOC_MISSING", 'unprotected-test-pipe-tail-head'),
+        ("bash -s <<'SH'\ncat <<'DOC'\npytest -q | tail -5\nDOC\nSH", 'unprotected-test-pipe-tail-head'),
+      ] + [
+        (f"{consumer} <<'SH' > run.log\npytest -q | tail -5\nSH", 'unprotected-test-pipe-tail-head')
+        for consumer in ('bash', 'sh', 'zsh', 'ssh host', 'eval', 'source /dev/stdin')
+      ]:
+        output = run_hook(command, retro_audit)
+        check(bool(output), f'boundary fixture produces a denial: {command.splitlines()[0]}')
+        decision = json.loads(output)['hookSpecificOutput']
+        check(decision['permissionDecision'] == 'deny', f'boundary fixture denies: {command.splitlines()[0]}')
+        check(json.loads(retro_audit.read_text().splitlines()[-1])['reason'] == reason, f'boundary fixture records {reason}')
+    finally:
+      os.environ.pop('PIPESTATUS_TIMEOUT_PATH', None)
 
     settings = json.loads(SETTINGS.read_text())
     bash_hooks = [

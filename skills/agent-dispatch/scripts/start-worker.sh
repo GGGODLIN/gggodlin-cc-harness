@@ -732,6 +732,36 @@ print("down_enter")
 ' 2>/dev/null
 }
 
+# 2026-11-30 實測 Claude Code 信任框：剛畫出時送的方向鍵會被吞，方向鍵與 Enter 連發 70 毫秒會選到 No, exit 讓 Claude 退出。
+# 所以先等一下才按，方向鍵沒移動就重送，連續兩次重讀都在 Yes 才送 Enter。回傳 0＝已按、1＝游標停不到 Yes（未按 Enter）、2＝框已不在。
+press_hc_trust_yes() {
+  local pane="$1" interval="${START_WORKER_TRUST_POLL:-0.2}" screen="" action="" attempt poll
+  sleep "${START_WORKER_TRUST_PREKEY:-0.8}"
+  for attempt in 1 2 3; do
+    screen=$("$HC_BIN" read "$pane" 2>/dev/null) || screen=""
+    action=$(detect_hc_claude_trust_dialog "$screen") || action=""
+    [ -n "$action" ] || return 2
+    if [ "$action" != enter ]; then
+      "$HC_BIN" keys "$pane" down >/dev/null 2>&1 || true
+      for poll in 1 2 3 4 5; do
+        sleep "$interval"
+        screen=$("$HC_BIN" read "$pane" 2>/dev/null) || screen=""
+        action=$(detect_hc_claude_trust_dialog "$screen") || action=""
+        [ "$action" != enter ] || break
+      done
+      [ "$action" = enter ] || continue
+    fi
+    sleep "$interval"
+    screen=$("$HC_BIN" read "$pane" 2>/dev/null) || screen=""
+    action=$(detect_hc_claude_trust_dialog "$screen") || action=""
+    if [ "$action" = enter ]; then
+      "$HC_BIN" keys "$pane" enter >/dev/null 2>&1 || true
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Codex 的 Core status 可為 null。新席只看新增的 rollout，續席只看這次附加的回合事件。
 poll_codex_seat_session() {
   python3 -I - "$1" "$CWD" "$RESUME" "$INLINE_BRIEF" "$BRIEF" "$(reference_prompt)" <<'PY'
@@ -875,7 +905,7 @@ print(t) if type(t) is int and t >= 0 else sys.exit(1)
     session=$(poll_codex_seat_session "$codex_before" 2>&1) || fail_hc_worker "$pane" "$session"
   elif ! out=$(poll_hc_prompt_start "$pane" "$initial_turn"); then
     # 畫面可能顯示 export 出來的憑證值，只讓固定的診斷句離開這條管線，不照抄畫面。
-    local screen="" trust_action="" accepted=0 polled=0
+    local screen="" trust_action="" accepted=0 polled=0 press_rc=0
     # 工作目錄一個確認框，每個 --add-dir 再各跳一個「Yes, add it」；只代按第一個時，多目標審查席會卡在第二個。
     local max_trust=$(( ${#ADD_DIRS[@]} + 1 ))
     while :; do
@@ -888,10 +918,9 @@ print(t) if type(t) is int and t >= 0 else sys.exit(1)
       fi
       if [ -n "$trust_action" ]; then
         [ "$accepted" -lt "$max_trust" ] || fail_hc_worker "$pane" "$out; folder trust dialog remained active after auto-accept"
-        if [ "$trust_action" = "down_enter" ]; then
-          "$HC_BIN" keys "$pane" down >/dev/null 2>&1 || true
-        fi
-        "$HC_BIN" keys "$pane" enter >/dev/null 2>&1 || true
+        press_rc=0
+        press_hc_trust_yes "$pane" || press_rc=$?
+        [ "$press_rc" -ne 1 ] || fail_hc_worker "$pane" "$out; trust dialog: the cursor did not settle on the Yes option; Enter not sent"
         accepted=$((accepted + 1)) polled=0
         # 下一個確認框在按下後才畫出來；先等它出現再讀，連續的確認框就不必各等一輪完整首輪輪詢。
         sleep "${START_WORKER_TRUST_SETTLE:-2}"

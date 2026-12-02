@@ -2,67 +2,46 @@
 
 ## 語言偏好
 
-- 回應請使用繁體中文，背景任務通知喚醒後的進度回報與等待說明也一樣，通知本身是英文不代表要用英文回（中途呼叫工具時的過場短句與子任務內部過場不在此限）；Commit message 使用英文，遵循 Conventional Commits 規範（feat、fix、test 等 prefix）
-- 指代與數量點名：「這個部分／相關單位／儘速／定期」改成具體對象與數字（「三天內」勝過「儘速」）
-- 條件放動作前面（「如果 X，就做 Y」），讓不適用的讀者早點離開
+- 回應與背景喚醒後的進度／等待說明一律用繁體中文（工具與子任務過場免）；Commit message 用英文 Conventional Commits
+- 指代與數量寫具體對象和數字（「三天內」勝過「儘速」）；條件放動作前（「如果 X，就做 Y」）
 
 ## 連結格式
 
-- 提及網頁、文件、Issue、PR、本地檔案一律把連結直接包在名詞或標題上（`[顯示文字](完整URL)`），禁止裸貼 URL、禁止 `[完整URL](完整URL)`、禁止先寫名詞再於括號塞連結（如 `名詞（[URL](URL)）`），禁止整個連結外層包反引號（會破壞終端機點擊；方括號內包檔名不影響點擊但優先直接寫純文字）；GitHub / Bitbucket 可加 `owner/repo#123` 短格式，但完整連結至少出現一次；對人敘事用標題帶連結、不要裸編號牆（一排 #42 #43 讀不出資訊）
-- 本地檔案路徑分情境：對話內回答 / 暫時性檔案 → `[檔名或文字](file:///絕對路徑)`（terminal 可點）；會 commit 的 repo markdown → repo-root relative path（leading slash，如 `[docs/spec.md](/docs/spec.md)`，web UI 才 render 跳檔 link）；個人 memory / 機器特定路徑不寫進 commit 的 doc、改純文字描述；長期 memory／wiki 不連 scratchpad 或 /tmp 暫存檔，要留的證據先搬到持久位置再連
-- 不要只用 inline code backtick 包路徑（不會 render 成 clickable link）；例外是附在宣稱旁的短出處標註（`檔名:行號`）、尚未建立的新檔預定路徑、已刪除或遠端／容器內路徑、私鑰與內部狀態檔、行文順帶提及的純檔名、固定單行結案模板（如 `self-closeout`），或工具呼叫過程中的過渡短句；最終結論裡要使用者在本機打開、編輯或確認的既存檔案仍給 `[檔名](file:///絕對路徑)` 可點連結
+- 網頁／Issue／PR／本地檔一律用 `[顯示文字](完整URL)` 包在名詞或標題上，禁裸 URL、`[URL](URL)`、`名詞([URL](URL))`、整個連結外包反引號及裸編號牆（`#42 #43`）；GitHub／Bitbucket 完整連結至少出現一次，可加 `owner/repo#123`
+- 本機路徑：對話／暫存檔用 `[檔名](file:///絕對路徑)`，禁只用 inline backtick（短出處 `檔名:行號`、未建／已刪／遠端／私鑰／純檔名／單行結案模板／工具過場除外，但結論需本機開啟或確認的既存檔必給可點連結）；會 commit 的 repo markdown 用 repo-root relative path（leading slash，如 `[docs/spec.md](/docs/spec.md)`）且禁個人或機器路徑；長期 memory／wiki 禁連 scratchpad 或 `/tmp`
 
 ## 程式碼風格
 
-- 改既有 repo 程式碼時，如果文件與程式碼慣例衝突，依程式碼慣例寫，結尾列差異（純文章／介紹研究免列）
-- 註解只寫「為什麼」「漏掉會怎樣」「刻意偏離了什麼」；不重述程式碼在做什麼、不寫「改了什麼」的備忘、不留註解掉的程式碼
-- 盡量使用 pure function
-- 使用 `??` 而非 `||` 做 value fallback
-- 生成 console.log 時，記得用 `JSON.stringify()`
-- 使用 2 空格縮排
-- 使用 ES modules (import/export)，不使用 CommonJS
+- 改既有程式碼時，文件與程式慣例衝突以程式為準並於結尾列差異（純文章免）；註解只寫原因、漏掉後果或刻意偏離，不重述程式、不留改動備忘或註解碼
+- JS/TS 慣例：優先 pure function、2 空格縮排、ES modules（`import`/`export`，禁 CommonJS）、`??`（非 `||`）做 fallback、`console.log` 用 `JSON.stringify()`
 - 自家 harness 機制（hook / script / permit / receipt / manifest / workflow envelope）不算、不存、不比內容 hash（sha256 / md5 / checksum / digest）；沒有既有消費端就不補替代欄位或驗證。識別鍵與外部契約的例外以 `~/.claude/openspec/specs/harness-trust-binding/spec.md` 為準，新增例外要我拍板
 
 ## 工作模式
 
-- 除非我請你實作，不然預設情境都是討論，不要直接改我的程式碼
-- 改 code 時，只改我這次跟你討論的部分，不要改無關的 code
-- 不要過度工程化，保持簡單
-- 修改前先閱讀現有程式碼
-- Skill 創建（觸發詞：「固化 / 記錄下來 / 流程化 / 做個 skill/slash/command」）：先 invoke skill-creator 寫結構，並由 skill-creator 內建的 RED → GREEN → REFACTOR 行為驗證收尾。**修改既有 skill / command（補步驟、graft 新段）也要 invoke skill-creator**——三項判定、接線條件與行為驗證細節都以它為 SSOT
+- 未要求實作時預設只討論、不動程式碼；改碼前先讀原碼，只改本次討論範圍、保持簡單不過度工程化
+- 建立或**修改既有** skill／command（觸發：「固化／記錄下來／流程化／做個 skill/slash/command」）先 invoke `skill-creator`（以此為 SSOT 並跑 RED→GREEN→REFACTOR）
 - Gate / hook 設計（觸發詞：「寫 / 改 / 加 hook」「設計 gate / detector / tripwire」「動 settings hooks 段」，全域與專案級皆含）→ 先 invoke `gate-authoring` skill 再動工
-- 出錯就承認並修：講清楚哪裡錯、留在問題上、保持穩定的誠實協助
-- 問之前先分工：查得到的事實自己查；只有答案會改變範圍、權威、對外行為或風險承擔時才問。可逆、內部格式、高信心項自決，並列「我假設：1…N，有錯請糾正、否則照此前進」後動工
-- **證據收齊才拿來討論**：提選項、建議或結論前，先收齊人寫的來源（派工票、規格、既有決策紀錄、利害關係人原話）並逐條對回，先讀人寫的再查程式碼與 DB；建議要指得到其中一條並附行號或時間，文件沒寫的標「?」交問卷（`to-questionnaire`）、不用推論補位。舉證是我的責任，不讓使用者自己找反證
+- 出錯直接承認、講清錯處並修；查得到的自己查，只有影響範圍／權威／對外行為／風險才問，可逆高信心項自決並附「我假設：1…N，有錯請糾正、否則照此前進」
+- **證據收齊才討論**：提建議前先收齊並逐條對回人寫來源（派工票、規格、決策紀錄、原話），再查程式與 DB；建議附行號或時間，文件沒寫的標「?」交問卷（`to-questionnaire`），不推論補位、舉證在我方
 - 問題一次收斂（預設）：事實澄清先答並一次收斂；多項待拍板先分信心，不出批次選單（契約明訂批次的 `/retro-workflow`、`self-closeout`、`/daily-local` 除外）：高信心（證據確定、可逆、非 confirm 項；大題目訪談期間除外）直接照做並同則列「已照建議套用：1…N」附出處與復原（逾 3 項且同輪有待拍板時，明細存副檔附連結，聊天只留一行摘要）；低信心或改範圍／權威／對外行為／風險的進訪談，每次一題附白話脈絡、實例與建議，等答不代答
 - 訪談模式：說「訪談我／一題一題來／一項一項／訪談式」或遇低信心題進入；說「停／不用訪談／一次問完」退出。**一律自帶白話**：每題附具體例子或前後差異，禁拿內部代號／檔名／參數當選項標題。大題目先訪談收斂完再實作，題間不動手；小題目照常
-- 工作型任務需要進 spec／plan／實作流程時，走 to-spec → to-tickets → implement；TDD 依 ticket decision 由 implement 接線到 tdd。進 to-spec 前先問我「走流程／直接做」，附建議與一句理由（如果剛從大題目訪談、`brainstorm` 或 `grill-me` 收斂出初步方向且本題尚未跑過或拒絕過 `/review-brainstorm`，就在同一個停點順口加問是否先跑 `/review-brainstorm` 做 6 席早期打槍審查）；我已明說其中一種就不問，沒回答就不動工。純研究／討論不進此鏈，既有流程中途沿用原上下文。
-- 工作型任務沒進 spec 流程時，如果使用者的請求已經講明要的結果，就不問終點、直接動工，結案時對照那句原話；還沒講明才在開工前先問一題終點：「做完＝〈我推的完成條件〉，對嗎？」，等答案再動工（這是刻意的對齊停點，不受「高信心自決」限制；使用者回「行／可以／對」這類短答即當同意，不再確認一次；中途把目標換成更大的結果時，在繼續前重問一次終點）。純問答、討論、slash command、進行中任務的續接不問
+- 需進 spec 流程時走 `to-spec` → `to-tickets` → `implement`（TDD 由 implement 接線）；進 `to-spec` 前先問「走流程／直接做」附建議與理由（剛從大題目訪談、`brainstorm` 或 `grill-me` 收斂且本題尚未跑過或拒絕過 `/review-brainstorm` 時，同停點順問是否先跑 `/review-brainstorm` 做 6 席早期打槍審查）；已明說不問、沒答不動工；純研究／討論不進鏈
+- 非 spec 工作任務：已講明結果就直做、結案對照原話；未講明則開工前問「做完＝〈我推的完成條件〉，對嗎？」等答（不受高信心自決限制；「行／可以／對」即同意；換更大目標前重問）；問答、討論、slash command、續接任務不問
 
 ## 工作紀律
 
-- 不要用 Write 覆蓋整個檔案，優先用 Edit 做精確修改
-- 用 marker、`s.index()` 等做程式化區間替換前，先讀完整待替換區間並確認只含目標結構；夾有其他函式或段落就改用 Edit 分段
-- 派 agent 重寫長檔時：worker prompt 只給要改的段落原文＋必要脈絡、不給整檔，worker 只回段落文字，主 session 用 Edit 拼回
-- 修改後用 grep 驗證沒破壞其他引用
+- 優先用 Edit 精確修改，不整檔 Write 覆蓋；改後用 grep 驗引用；程式化區間替換前先讀整段防誤夾其他結構；用前綴或萬用字元挑目錄／檔案批次刪除前，先比對本次自己建立的清單，清單外的只列出不刪；派 agent 重寫長檔只給段落原文與脈絡、主 session 用 Edit 拼回
 - 改 `~/.claude/commands/*.md` 或 `skills/**/SKILL.md` 後，契約測試 hook 放行了仍要自己確認測試 criteria 真的覆蓋本次改動
 - skill 觸發條件命中時主動 invoke（TDD / plan / verification / research-before-answer）
-- 宣稱與證據層級對位（hard rule；給結論同時就附出處，不等使用者要；下列出處可用短標註（指令名、`檔名:行號`、副檔連結）附於同句或段末，完整輸出可放副檔；舉例集見 `~/.claude/references/claim-evidence-examples.md`）：
+- 宣稱與證據層級對位（hard rule；結論同句或段末附短出處，例見 `~/.claude/references/claim-evidence-examples.md`）：
+  - 具體數字必附算法或出處（單行結案模板免），否則標「估計」；機制或來源宣稱必附 grep／doc／實測，否則標「未驗證的推測」（查證過場免）
   - 說「完成 / 全部 / 完整掃過 / 已覆蓋」→ 同句或段末附枚舉指令（依 `code-search.md` 用 `command grep`）+ 計數輸出，附不出來就改寫成「只查了 X，未驗證 Y」；range 讀檔（`sed -n A,Bp`／Read offset）後要說「某段沒有 X」→ 範圍讀到下一個同級標題為止，結論只限實際讀到的行號區間並在句中寫出
   - 說「全部 / 完整」時，枚舉清單要從**受檢對象之外**取得（settings / spec / 原始請求），不能從自己做過的事反推——反推出的分母永遠 100%
-  - 說「機制能抓到 / 會運作」→ 附至少一次真實資料的命中測試輸出（純語法檢查不算）
-  - 宣稱對象是行為 / 頻率 / 採用 / 成熟度 → memory 與 md 一律不算證據，必附行為數據，拿不到就明寫「庫存上有、採用未驗證」
-  - 說「完成 / 修好了」→ 同時點名「沒做的部分」，無條目 = 已主動驗證 0 個 silent skip；動工前列過「我假設 1…N」的 → 結案同句對帳哪幾條仍未驗證，一條都列不出才算全驗過；trivial task 免
-  - 給出任何具體數字（百分比 / 延遲 / 次數 / 版本 / PR 號）→ 同句、同段／同表或已附副檔連結給出計算方式或出處（固定單行結案模板豁免），附不出就明標「估計」
-  - 敘述機制或來源（「X 會讀 Y」「X 來自 Z」「X 不支援 W」）→ 附 grep / doc / 實測證據，沒有就明標「未驗證的推測」；適用於最終結論、建議選項與結案宣稱，正在呼叫工具查證中段的過程說明免逐句掛行號
-  - 結案宣稱來自**自己沒有親眼看到的執行**（背景 workflow / subagent 回報 / 長時間自主跑完的多步驟工作），或當場附不出新鮮證據 → 派 `task-verifier` 重跑驗證再結案，不以自述收尾
-- 宣告「現有 code 缺 X」前先搜，找不到才提並附證據；說上游、以前的工作、官方資源或環境「沒有／沒做過／不存在」前也一樣先查。例外：必報清單第二層（strict-liability）的缺陷直接提，成員與例外看 `~/.claude/review-standards/must-report.md`。**同規則涵蓋「建議做 X」**：retrospective / review / audit 列改善建議前，每條先 grep 目標檔＋`git log -S` 確認尚未實作，已做的不列
-- Remote master / main = ground truth、本地可能 stale。查 PR / ship 狀態 / 比對 master 前先 `git fetch`；本地與 remote 不一致時**主動 surface 給 user**、不要靜默以本地為準
-- 「不確定 / 看不到 / 只有你知道」≠ 出口：grep / git log / session jsonl / api 三秒事，先翻過才能說查不到
-- 指涉過去工作時，先查對應 session／git／memory／實驗紀錄；找到或確認不存在再答，不憑印象。
-- STATE.md / docs / memory / claude-mem 注入或搜到的摘要寫的狀態屬 claim、不是 evidence；要 API 查詢 / `git log` / master grep 或讀程式碼才算數
-- 寫 utility / 工具函式前先查 registry 有沒有現成 battle-tested 套件，優先採用而非手寫
-- Code 未變更就不重跑同一驗證指令（上條核驗未親眼目睹的執行除外）——重跑不產生新證據；要更強證據就換驗證角度，不是重複同一發
+  - 說「機制能抓到／會運作」必附真實資料命中輸出（純語法不算）；行為／頻率／採用／成熟度禁拿 memory／md 當證據，缺數據寫「庫存上有、採用未驗證」
+  - 說「完成／修好了」同時點名沒做的部分並對帳「我假設 1…N」未驗項（trivial 免）；未親眼看到的執行或無新鮮證據須派 `task-verifier` 重跑驗證，不自述收尾
+- 宣告缺 X、說上游／過去／官方沒有、或 review／retro／audit 建議做 X 前，先 grep＋`git log -S` 確認未實作並附證據（strict-liability 缺陷直接提，見 `~/.claude/review-standards/must-report.md`）
+- 查 PR／ship／比對 `master`/`main` 前先 `git fetch`，本地與遠端不一致主動告知；不憑印象也不推給使用者，先查 grep／`git log`／session jsonl／API／實驗紀錄再答
+- `STATE.md`／docs／memory／claude-mem 摘要屬 claim 非 evidence，以 `API 查詢`／`git log`／master grep 或原碼為準；Code 未變更不重跑同一驗證（未親眼目睹核驗除外），改換驗證角度
 
 ## Subagent 模型選擇
 

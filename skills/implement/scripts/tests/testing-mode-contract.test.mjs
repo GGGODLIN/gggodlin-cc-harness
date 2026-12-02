@@ -115,3 +115,25 @@ test('收尾第 1 步的修正還原檢查兩路共用，排除全新功能與�
   assert.match(implement, /只斷言 mock/)
   assert.match(regression, /修正還原檢查兩種模式都要做/)
 })
+
+test('收尾第 1 步要求刪除／合併既有測試前逐斷言列接手並實證覆蓋未掉', () => {
+  const handoff = implement.indexOf('重複／已覆蓋')
+  assert.ok(handoff > implement.indexOf('修正還原檢查'))
+  assert.ok(handoff < implement.indexOf('Run the full test suite once'))
+  assert.match(implement, /不能只憑讀碼判斷加上全套綠燈就保留刪除/)
+  assert.match(implement, /對每一條被刪斷言寫明由哪一條留下的測試接手保護/)
+  assert.match(implement, /將被刪測試對應的所有源碼檔全數納入變異測試/)
+  assert.match(implement, /因預期值差異變紅（排除編譯錯誤或無關斷言造成的假紅燈）/)
+  assert.match(implement, /缺接手實證的既有測試先保留/)
+})
+
+test('收尾第 1 步要求重構／移植原地改寫既有測試斷言前逐條對帳並防改鬆', () => {
+  const rewrite = implement.indexOf('原地改寫既有測試而改動既有斷言')
+  assert.ok(rewrite > implement.indexOf('缺接手實證的既有測試先保留'))
+  assert.ok(rewrite < implement.indexOf('Run the full test suite once'))
+  assert.match(implement, /舊行為斷言 → 新斷言（或票面明訂的規格變更依據）/)
+  assert.match(implement, /新斷言檢查範圍變窄、變鬆/)
+  assert.match(implement, /須補回同等強度斷言，或依前項改壞目標行為實證覆蓋未掉，無法實證前不得放行/)
+})
+
+

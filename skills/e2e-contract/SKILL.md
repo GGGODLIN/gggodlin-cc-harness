@@ -1,6 +1,6 @@
 ---
 name: e2e-contract
-description: Use when e2e-route 已選派文件／補丁行為確認或既有契約回歸工作，或使用者手動點名 /e2e-contract；包含同題確認案例、重跑已確認案例與改選工具。Do not use for 從自然語言 E2E 任務自行選用（先用 e2e-route）、普通探索固化、單元或純 API 測試、只修紅燈、全專案找 bug、工具研究、skill 設計或只有討論未要求執行。
+description: Use when e2e-route 選派文件／補丁行為確認或既有契約回歸，或手動 /e2e-contract（含確認案例、重跑與換工具）。Do not use for 自然語言直選（先走 e2e-route）、普通探索固化、純單測／API 測試或只修紅燈。
 ---
 
 # E2E 行為契約

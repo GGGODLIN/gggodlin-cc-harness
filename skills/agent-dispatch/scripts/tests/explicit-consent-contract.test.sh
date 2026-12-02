@@ -10,7 +10,7 @@ CHECKS=0
 require_text() {
   local source=$1 pattern=$2
   CHECKS=$((CHECKS + 1))
-  if ! printf '%s\n' "$source" | command grep -Fq -- "$pattern"; then
+  if ! command grep -Fq -- "$pattern" <<< "$source"; then
     printf 'FAIL missing: %s\n' "$pattern" >&2
     FAIL=$((FAIL + 1))
   fi
@@ -48,7 +48,7 @@ require '--launcher <name>'
 require 'launcher 不存在時不建 terminal，並指名缺哪一個'
 # 04 併入後 launcher 已可用；留著舊句會讓 main 把 Gemini 席回報成不可用。
 CHECKS=$((CHECKS + 1))
-if printf '%s\n' "$text" | command grep -Fq -- 'Ticket 04 實作前不可用'; then
+if command grep -Fq -- 'Ticket 04 實作前不可用' <<< "$text"; then
   printf 'FAIL stale: Ticket 04 實作前不可用\n' >&2
   FAIL=$((FAIL + 1))
 fi
@@ -77,7 +77,7 @@ step1=$(printf '%s' "$text" | command grep -n '^## Step 1：' | cut -d: -f1)
 # Codex／pi 的治理差異與推薦表指針要在同意訊息的決策點上，放到其他段落等於沒寫。
 step0_text=$(printf '%s\n' "$text" | sed -n "${step0},$((step1 - 1))p")
 for pattern in '不套用 repo 的 Claude Code hook、skill 與 settings' 'references/harness-recommendations.md' '未拍板'; do
-  printf '%s' "$step0_text" | command grep -Fq -- "$pattern" || {
+  command grep -Fq -- "$pattern" <<< "$step0_text" || {
     printf 'FAIL Step 0 missing: %s\n' "$pattern" >&2
     exit 1
   }
@@ -89,7 +89,7 @@ step5=$(printf '%s' "$text" | command grep -n '^## Step 5：' | cut -d: -f1)
 [ -n "$step4" ] && [ -n "$step5" ] && [ "$step4" -lt "$step5" ] || { printf 'FAIL Step 4/5 headings missing\n' >&2; exit 1; }
 step4_text=$(printf '%s\n' "$text" | sed -n "${step4},$((step5 - 1))p")
 for pattern in '接手 worker 交回的稽核' 'NEEDS_DELEGATION' '不重派' '每個 skill 各派一次' '沒處理完不算收工' '每條稽核都已派出並收回結果，或已列進待拍板'; do
-  printf '%s' "$step4_text" | command grep -Fq -- "$pattern" || {
+  command grep -Fq -- "$pattern" <<< "$step4_text" || {
     printf 'FAIL Step 4 missing: %s\n' "$pattern" >&2
     exit 1
   }
@@ -101,7 +101,7 @@ rows=$(command grep -E '^\| [^-|]' "$table" | sed 1d)
 [ -n "$rows" ] || { printf 'FAIL recommendation table has no rows\n' >&2; exit 1; }
 command grep -Fq '| 模型 | 推薦外殼 | 理由 | 證據強度 | 出處 |' "$table" || { printf 'FAIL recommendation table header changed\n' >&2; exit 1; }
 while IFS= read -r row; do
-  printf '%s' "$row" | command grep -Fq '未拍板' || { printf 'FAIL row not labeled 未拍板: %s\n' "$row" >&2; exit 1; }
+  command grep -Fq '未拍板' <<< "$row" || { printf 'FAIL row not labeled 未拍板: %s\n' "$row" >&2; exit 1; }
   [ "$(printf '%s' "$row" | awk -F'|' '{print NF}')" -eq 7 ] || { printf 'FAIL row needs five filled columns: %s\n' "$row" >&2; exit 1; }
   case "$row" in
     '| Opus'*) printf '%s' "$row" | awk -F'|' '{gsub(/^ +| +$/, "", $3); exit ($3 == "Claude Code") ? 0 : 1}' || { printf 'FAIL Opus row must recommend Claude Code only\n' >&2; exit 1; } ;;
@@ -131,7 +131,7 @@ session_routing=$(<"$ROOT/skills/agent-dispatch/references/session-routing.md")
 forbid_text() {
   local source=$1 pattern=$2
   CHECKS=$((CHECKS + 1))
-  if printf '%s\n' "$source" | command grep -Fq -- "$pattern"; then
+  if command grep -Fq -- "$pattern" <<< "$source"; then
     printf 'FAIL stale: %s\n' "$pattern" >&2
     FAIL=$((FAIL + 1))
   fi

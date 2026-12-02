@@ -1,8 +1,9 @@
 #!/bin/bash
 set -u
 
-# 檢查項搬到審查標準正本後，斷言改到正本找；根目錄可用 REVIEW_STANDARDS_ROOT 指定（測 worktree 或隔離副本）
-ROOT="${REVIEW_STANDARDS_ROOT:-$HOME/.claude}"
+# 檢查項搬到審查標準正本後，斷言改到正本找；預設取本檔所在 checkout 根目錄，也可用 REVIEW_STANDARDS_ROOT 指定（測 worktree 或隔離副本）
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="${REVIEW_STANDARDS_ROOT:-${CLAUDE_DIR:-$SCRIPT_ROOT}}"
 AGENT="$ROOT/review-standards/code-review-quality.md"
 DEFINITION="$ROOT/agents/code-reviewer.md"
 PASS=0

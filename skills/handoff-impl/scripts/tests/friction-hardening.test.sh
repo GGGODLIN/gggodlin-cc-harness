@@ -1,7 +1,7 @@
 #!/bin/bash
 set -uo pipefail
 
-ROOT="$HOME/.claude/skills/handoff-impl"
+ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || exit 1
 SKILL="$ROOT/SKILL.md"
 TEMPLATE="$ROOT/references/file-template.md"
 DESIGN="$ROOT/design.md"

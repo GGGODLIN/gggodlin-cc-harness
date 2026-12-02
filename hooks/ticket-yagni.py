@@ -9,7 +9,8 @@
             async 輸出（stderr＋exit 2 讓 asyncRewake 叫醒）。背景 worker 兩種模式都只登記，交件仍走 deliver。
   deliver   UserPromptSubmit（async + asyncRewake）：攔 worker 的 <task-notification>，查登記，跑 runner；
             verdict 有 kill／demote 或審查失敗 → exit 2 把摘要交給模型（asyncRewake 會喚醒 idle session）。
-  gate      PreToolUse Edit|Write|MultiEdit：票檔 Status 改成 completed 時，沒 verdict 不給關。
+  gate      PreToolUse Edit|Write|MultiEdit：票檔 Status 改成 completed 時，沒 verdict 不給關；
+            verdict 有 kill／demote 時，本票 Verification Log 要逐項寫去處才給關。
   pi-register / pi-deliver
             外部 pi 的明示入口（stdin JSON 只有 session_id、cwd、job_dir）。不讀 tool_response，
             不把 pi 副作用編成 Agent 交件。registry 身分固定是 pi-+jobUUID。
@@ -31,9 +32,15 @@ Threat model（動工前寫）：
   Status 用 regex 認、交件用 <task-id> 認。不承諾完整語意，只認常見入口；認不出票號就不登記，
   而關票 gate 對「沒登記」是 deny（fail closed），不是放行。
 - 前景 worker 若先 commit，PostToolUse 才取交件後 HEAD 當 base，可能把差異判空並 skip；這條舊路徑不保證有效審查，本次不新增事前 hook。
+- kill／demote 去處（裁減後原核准義務須交代去處）：
+  每項要在套用本次編輯後的 Verification Log 有一行寫項目名，且項目名之後的第一個去處類別（替代斷言／承接票／豁免／保留／
+  不涉原義務）接冒號與非空內容；同行多項可共用後面同一個去處。basis a／b 是票原文或已核准範圍，不收「不涉原義務」。
+  程式碼區塊與 HTML 註解裡的範本不算。repo 有新 commit 或工作樹變動不再算處置完成——砍掉的測試若護著原義務，光看 diff
+  看不出去處。完成判定看片段，也看套用後整份票是否從未完成變成完成（Edit 常只換 Status 的值）。
+  字串比對型：不承諾完整語意，認不出來就擋。
 - 明文不保證：main 用 Bash 直接改票檔（只有 Edit|Write|MultiEdit 有 matcher，v1 不擋 Bash）；
-  `delivered` 只驗相對首次攔截 baseline 有無推進（目標 repo HEAD、排除本票檔的 git status 狀態與 mtime/size、
-  或票檔 Verification Log 區段文字變更），不驗語意上是否真的照 verdict 刪減；worker 自寫測試護著膨脹（由 implement SKILL 規則處理）。
+  去處內容是否屬實（替代斷言真涵蓋原義務、承接票存在、豁免真有人同意）與是否真照 verdict 刪減；
+  basis 由判官標，判官把 a 誤標成 c 時「不涉原義務」會過；worker 自寫測試護著膨脹（由 implement SKILL 規則處理）。
 - 降級明寫：runner／relay 失敗、pending 超過 TTL → gate 放行並記 audit。這是使用者拍板的 fail-open，
   把 gate 從純安全型降為「登記面安全、審查面提示」；要改回全 fail-closed 改 FAIL_OPEN_ON_ERROR。
 - 空 diff 走獨立 skip 路徑（2026-09-13 首輪 review：47 次 runner 失敗有 14 次是空 diff 被當失敗，
@@ -48,7 +55,7 @@ Surface 四分表：
   Locked：本檔、runner、settings 三段（改動走 git commit；bootstrap＝第一次 settings 登記；update＝改檔跑 .test.sh；
           recovery＝touch ~/.claude/hooks/ticket-yagni.off 三支全靜默）
   Editable：票檔（main 改 Status）、worker worktree
-  Append-only：logs/ticket-yagni/<session>/workers.jsonl、audit.jsonl（O_APPEND|O_NOFOLLOW，非 regular file 拒寫）；delivered 狀態檔亦限自有單連結 regular file（O_NOFOLLOW）
+  Append-only：logs/ticket-yagni/<session>/workers.jsonl、audit.jsonl（O_APPEND|O_NOFOLLOW，非 regular file 拒寫）
   Human-controlled：sentinel、settings 登記、FAIL_OPEN_ON_ERROR 政策
 
 測試：bash ~/.claude/hooks/ticket-yagni.test.sh
@@ -84,11 +91,21 @@ TICKET_RES = [
 ]
 STATUS_RE = re.compile(r'\*\*Status:?\*\*:?[^\n]*?\b(complete|completed|done|implemented|shipped)\b|\*\*Status:?\*\*:?[^\n]*?(完成|已完成)', re.I)
 TICKET_FILE_RE = re.compile(r'/issues/(\d{2})-[^/]*\.md$')
-VLOG_HEADING_RE = re.compile(r'^(#{1,6})\s+Verification Log\b[^\n]*$', re.I | re.M)
+VLOG_HEADING_RE = re.compile(r'^(#{1,6})\s+(?:\*\*)?Verification Log\b[^\n]*$', re.I | re.M)
+FENCE_RE = re.compile(r'^[ \t]*(```|~~~)')
+HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
 AGENT_ID_RE = re.compile(r'agentId:\s*([0-9A-Za-z_-]{6,})')
 WORKER_AGENT_TYPES = {'routed-impl', 'routed-secure', 'codex:codex-rescue'}
 TASK_ID_RE = re.compile(r'<task-id>\s*([^<\s]+)\s*</task-id>')
 TASK_STATUS_RE = re.compile(r'<status>\s*(\w+)\s*</status>')
+DEST_KINDS = ('替代斷言', '承接票', '豁免', '保留', '不涉原義務')
+DEST_PROTECTED = DEST_KINDS[:4]
+# 類別前不能緊接中文或英數字，免得「尚未豁免」「既有承接票」被當成去處
+DEST_RE = re.compile(r'(?<![㐀-鿿A-Za-z0-9_])(' + '|'.join(DEST_KINDS) + r') ?[：:] ?(\S?)')
+DEST_GUIDE = ('改 Status 前，在本票 Verification Log 替每個 kill／demote 項寫去處：一行寫項目名、去處類別、冒號和內容'
+              '（同一去處可多項同行），例如「- kill `Foo` → 不涉原義務：票原文沒要求」。類別：替代斷言：<仍驗原義務的測試 file:line>；'
+              '承接票：<票號或路徑>；豁免：<誰同意＋原話出處>；保留：<不砍的理由>；不涉原義務：<為何不是已核准義務>。'
+              'basis a／b 是票原文或已核准範圍的義務，不能寫「不涉原義務」。')
 
 
 def now():
@@ -338,7 +355,8 @@ def flagged_lines(data, ticket, verdict):
   flagged = [v for v in data.get('verdicts', []) if v.get('verdict') in ('kill', 'demote')]
   lines = [f'{TAG} 票 {ticket} 的 YAGNI verdict：kill {counts.get("kill", 0)}／demote {counts.get("demote", 0)}／keep {counts.get("keep", 0)}。',
            '這是 worker 交件的 ticket 級審查，不是新的 review 迴圈；一票只審一次。處理方式：把下列清單用 SendMessage 送回同一個 worker 砍或瘦身，',
-           '只跑派工前（dispatch_base_sha）已存在的測試與 acceptance 對應測試，worker 為被砍項目新寫的測試隨項目一起刪；處理完再改票 Status。']
+           '只跑派工前（dispatch_base_sha）已存在的測試與 acceptance 對應測試，worker 為被砍項目新寫的測試隨項目一起刪；處理完再改票 Status。',
+           DEST_GUIDE]
   for v in flagged[:40]:
     lines.append(f'- {v["verdict"]} `{v.get("item")}`（{v.get("basis")}）：{v.get("reason", "")}')
   if len(flagged) > 40:
@@ -893,48 +911,6 @@ def read_regular_text(path, max_bytes=PI_FILE_MAX, allow_hardlink=False):
   return raw.decode('utf-8', errors='replace')
 
 
-def write_regular_json(path, payload):
-  try:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-      st = path.lstat()
-      if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
-        return False
-    except FileNotFoundError:
-      pass
-  except OSError:
-    return False
-  tmp = path.parent / f'.{path.name}.tmp.{os.getpid()}.{time.time_ns()}'
-  try:
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-  except OSError:
-    return False
-  ok = False
-  try:
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-      return False
-    os.write(fd, (json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8'))
-    ok = True
-  except OSError:
-    return False
-  finally:
-    os.close(fd)
-    if not ok:
-      try:
-        tmp.unlink()
-      except OSError:
-        pass
-  try:
-    os.replace(tmp, path)
-    return True
-  except OSError:
-    try:
-      tmp.unlink()
-    except OSError:
-      pass
-    return False
-
-
 def read_ticket_text(fpath):
   if not fpath:
     return '', True
@@ -951,9 +927,24 @@ def read_ticket_text(fpath):
   return (text, False) if text is not None else (None, True)
 
 
+def strip_markdown_noise(text):
+  # 程式碼區塊與 HTML 註解裡的範本不是正式紀錄，也不該被認成 Verification Log 標題
+  text = HTML_COMMENT_RE.sub('', text)
+  out, fence = [], None
+  for line in text.splitlines():
+    m = FENCE_RE.match(line)
+    if m:
+      fence = m.group(1) if fence is None else (None if m.group(1) == fence else fence)
+      out.append('')
+      continue
+    out.append('' if fence else line)
+  return '\n'.join(out)
+
+
 def extract_verification_log(text):
   if not text:
     return ''
+  text = strip_markdown_noise(text)
   m = VLOG_HEADING_RE.search(text)
   if not m:
     return ''
@@ -993,80 +984,26 @@ def projected_ticket_text(disk_text, inp):
   return base
 
 
-def git_repo_snapshot(repo_root, exclude_real):
-  try:
-    repo_real = os.path.realpath(repo_root)
-    hr = subprocess.run(['git', '--no-optional-locks', '-C', repo_real, 'rev-parse', 'HEAD'],
-                        capture_output=True, text=True, timeout=20)
-    if hr.returncode != 0:
-      return None
-    head = hr.stdout.strip()
-    sr = subprocess.run(['git', '--no-optional-locks', '-C', repo_real, 'status', '--porcelain', '-z', '-uall'],
-                        capture_output=True, text=True, timeout=20)
-    if sr.returncode != 0:
-      return None
-  except (OSError, subprocess.TimeoutExpired):
-    return None
-  parts = sr.stdout.split('\0')
-  entries = []
-  i = 0
-  while i < len(parts):
-    tok = parts[i]
-    if not tok:
-      i += 1
-      continue
-    xy = tok[:2]
-    rel = tok[3:]
-    orig = None
-    if xy[:1] in ('R', 'C') and i + 1 < len(parts):
-      orig = parts[i + 1]
-      i += 2
-    else:
-      i += 1
-    full = os.path.realpath(os.path.join(repo_real, rel))
-    if exclude_real and full == exclude_real:
-      if orig is None or os.path.realpath(os.path.join(repo_real, orig)) == exclude_real:
-        continue
-    if len(entries) < 2000:
-      try:
-        st = os.lstat(os.path.join(repo_real, rel))
-        meta = [st.st_mtime_ns, st.st_size]
-      except OSError:
-        meta = [None, None]
-    else:
-      meta = [None, None]
-    entries.append([xy, rel, orig, meta[0], meta[1]])
-  entries.sort()
-  porcelain = '\n'.join(f'{e[0]} {e[1]}' + (f' <- {e[2]}' if e[2] else '') for e in entries)
-  return {'head': head, 'porcelain': porcelain, 'entries': entries}
+def norm_text(s):
+  # 粗體星號與連續空白（含全形）不影響判讀；判官回的跨行項目名也收成單行
+  return ' '.join(str(s).replace('**', '').split())
 
 
-def collect_baseline_repos(entry, verdict_data, inp, fpath, exclude_real):
-  raw_cands = [
-    entry.get('worktree'),
-    verdict_data.get('worktree') if isinstance(verdict_data, dict) else None,
-    inp.get('cwd'),
-    str(Path(fpath).parent) if fpath else None,
-  ]
-  snaps = {}
-  incomplete = False
-  for cand in raw_cands:
-    if not isinstance(cand, str) or not cand.strip() or not os.path.isdir(cand):
-      continue
-    top = git_toplevel(cand)
-    if not top:
-      continue
-    real_top = os.path.realpath(top)
-    if real_top in snaps:
-      continue
-    snap = git_repo_snapshot(real_top, exclude_real)
-    if snap is None:
-      incomplete = True
-      continue
-    snaps[real_top] = snap
-  if not snaps:
-    incomplete = True
-  return snaps, incomplete
+def has_destination(item, basis, vlog):
+  # 項目的去處＝同一行、項目名之後的第一個去處類別（同行多項可共用後面同一個）；不驗去處內容是否屬實
+  item = norm_text(item)
+  if not item:
+    return False
+  # 後邊界擋「.bak」這類延伸，句尾的句點仍算邊界
+  name = re.compile(r'(?<![A-Za-z0-9_-])(?<![A-Za-z0-9_]\.)' + re.escape(item) + r'(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])')
+  allowed = DEST_PROTECTED if basis in ('a', 'b') else DEST_KINDS
+  for raw in vlog.splitlines():
+    line = norm_text(raw)
+    for m in name.finditer(line):
+      d = DEST_RE.search(line, m.end())
+      if d and d.group(1) in allowed and d.group(2):
+        return True
+  return False
 
 
 def cmd_gate(inp):
@@ -1076,7 +1013,11 @@ def cmd_gate(inp):
   fm = TICKET_FILE_RE.search(fpath)
   if not fm:
     return 0
-  if not STATUS_RE.search(new_text(inp)):
+  disk_text, ticket_err = read_ticket_text(fpath)
+  # Edit 常只把 Status 的值換掉（片段裡沒有 **Status:**），所以也看套用後整份票是否從未完成變成完成
+  closing = STATUS_RE.search(new_text(inp)) or (
+    not ticket_err and not STATUS_RE.search(disk_text) and STATUS_RE.search(projected_ticket_text(disk_text, inp)))
+  if not closing:
     return 0
   raw_session = inp.get('session_id')
   session = raw_session if isinstance(raw_session, str) else ''
@@ -1108,101 +1049,33 @@ def cmd_gate(inp):
     verdict = sdir / 'verdict.json'
     error = sdir / 'error.json'
     pending = sdir / 'pending.json'
-    delivered = sdir / 'delivered'
     if verdict.exists():
       data = json.loads(verdict.read_text())
       flagged = [v for v in data.get('verdicts', []) if v.get('verdict') in ('kill', 'demote')]
       if not flagged:
-        audit('gate-allow', session=session, ticket=ticket, flagged=0, delivered=delivered.exists())
+        audit('gate-allow', session=session, ticket=ticket, flagged=0)
         return 0
-      items = '；'.join(f'{v["verdict"]} {v.get("item")}：{v.get("reason", "")}' for v in flagged[:30])
-      exclude_real = os.path.realpath(fpath) if fpath else None
-      try:
-        deliv_st = delivered.lstat()
-      except FileNotFoundError:
-        deliv_st = None
-      if deliv_st is None:
-        disk_text, ticket_err = read_ticket_text(fpath)
-        base_vlog = extract_verification_log(disk_text or '')
-        repo_snaps, repo_incomplete = collect_baseline_repos(entry, data, inp, fpath, exclude_real)
-        baseline = {
-          'schema': 1,
-          'ts': now(),
-          'denied_count': 1,
-          'ticket_file': fpath,
-          'verification_log': base_vlog,
-          'verification_log_len': len(base_vlog),
-          'repos': repo_snaps,
-          'inspect_incomplete': bool(ticket_err or repo_incomplete),
-        }
-        if not write_regular_json(delivered, baseline):
-          audit('gate-delivered-write-failed', session=session, ticket=ticket)
-        audit('gate-deny-verdict', session=session, ticket=ticket, flagged=len(flagged))
-        return deny(
-          f'票 {ticket} 的 YAGNI verdict 有 {len(flagged)} 項要處理（kill／demote）：請先套用刪減（並跑派工前既有測試與本票驗收測試），'
-          f'或在本票檔的 Verification Log 明確記錄處置結論，再改 Status。清單：{items}。verdict 檔：{verdict}。停用開關：touch {OFF}'
-        )
-      if stat.S_ISLNK(deliv_st.st_mode) or not stat.S_ISREG(deliv_st.st_mode) or deliv_st.st_nlink != 1 or deliv_st.st_uid != os.getuid():
-        audit('gate-deny-bad-delivered', session=session, ticket=ticket)
-        return deny(f'票 {ticket} 的 delivered 狀態檔異常（非一般單連結自有檔案），安全型預設擋下。停用開關：touch {OFF}')
-      raw_deliv = read_regular_text(delivered)
-      try:
-        base_state = json.loads(raw_deliv) if raw_deliv is not None else None
-      except ValueError:
-        base_state = None
-      if not isinstance(base_state, dict) or base_state.get('schema') != 1:
-        if FAIL_OPEN_ON_ERROR:
-          audit('gate-allow-fail-open-inspect', session=session, ticket=ticket, reason='invalid-delivered-baseline')
-          return 0
-        audit('gate-deny-inspect-error', session=session, ticket=ticket, reason='invalid-delivered-baseline')
-        return deny(f'票 {ticket} 的 YAGNI delivered 基準無法解析且政策為 fail-closed。{remedy}')
-      disk_text, ticket_err = read_ticket_text(fpath)
-      base_vlog = str(base_state.get('verification_log') or '')
-      if not ticket_err:
-        disk_vlog = extract_verification_log(disk_text)
-        proj_vlog = extract_verification_log(projected_ticket_text(disk_text, inp))
-        if disk_vlog != base_vlog or proj_vlog != base_vlog:
-          audit('gate-allow', session=session, ticket=ticket, flagged=len(flagged), delivered=True, progress='verification-log')
-          return 0
+      if ticket_err:
+        # 讀不到票檔時只有 Write 的整份內容可核；Edit／MultiEdit 片段拼起來不代表票檔
+        vlog = extract_verification_log(new_text(inp)) if inp.get('tool_name') == 'Write' else ''
       else:
-        inline_vlog = extract_verification_log(new_text(inp))
-        if inline_vlog and inline_vlog != base_vlog:
-          audit('gate-allow', session=session, ticket=ticket, flagged=len(flagged), delivered=True, progress='verification-log')
-          return 0
-      base_repos = base_state.get('repos') if isinstance(base_state.get('repos'), dict) else {}
-      inspect_err = bool(base_state.get('inspect_incomplete')) or ticket_err or not base_repos
-      for repo_path, old_snap in base_repos.items():
-        if not isinstance(old_snap, dict) or not os.path.isdir(repo_path):
-          inspect_err = True
-          continue
-        cur_snap = git_repo_snapshot(repo_path, exclude_real)
-        if cur_snap is None:
-          inspect_err = True
-          continue
-        if cur_snap.get('head') != old_snap.get('head'):
-          audit('gate-allow', session=session, ticket=ticket, flagged=len(flagged), delivered=True, progress='git-head')
-          return 0
-        if cur_snap.get('entries') != old_snap.get('entries'):
-          audit('gate-allow', session=session, ticket=ticket, flagged=len(flagged), delivered=True, progress='git-status')
-          return 0
-      if inspect_err:
+        vlog = extract_verification_log(projected_ticket_text(disk_text, inp))
+      missing = [v for v in flagged if not has_destination(v.get('item') or '', v.get('basis'), vlog)]
+      if not missing:
+        audit('gate-allow', session=session, ticket=ticket, flagged=len(flagged), progress='disposition')
+        return 0
+      if ticket_err:
         if FAIL_OPEN_ON_ERROR:
-          audit('gate-allow-fail-open-inspect', session=session, ticket=ticket)
+          audit('gate-allow-fail-open-inspect', session=session, ticket=ticket, reason='ticket-unreadable')
           return 0
-        audit('gate-deny-inspect-error', session=session, ticket=ticket)
-        return deny(f'票 {ticket} 的 YAGNI 狀態檢查無法判定且政策為 fail-closed。{remedy}')
-      denied_count = int(base_state.get('denied_count') or 1) + 1
-      base_state['denied_count'] = denied_count
-      base_state['last_denied_ts'] = now()
-      write_regular_json(delivered, base_state)
-      audit('gate-deny-verdict-retry', session=session, ticket=ticket, flagged=len(flagged), denied_count=denied_count)
-      prefix = (f'已連擋 {denied_count} 次（目標 repo 與本票 Verification Log 均未推進）。'
-                if denied_count >= 3 else '上次攔截後目標 repo 與本票 Verification Log 均未變更。')
-      return deny(
-        f'票 {ticket} 的 YAGNI verdict 仍有 {len(flagged)} 項未處置：{prefix}'
-        f'請先套用刪減（並跑派工前既有測試與本票驗收測試），或在本票檔的 Verification Log 明確記錄處置結論，再改 Status。'
-        f'清單：{items}。verdict 檔：{verdict}。停用開關：touch {OFF}'
-      )
+        audit('gate-deny-inspect-error', session=session, ticket=ticket, reason='ticket-unreadable')
+        return deny(f'票 {ticket} 的票檔讀不到（symlink 或非一般檔），無法核對 YAGNI 去處，政策為 fail-closed。{remedy}')
+      audit('gate-deny-verdict', session=session, ticket=ticket, flagged=len(flagged), missing=len(missing))
+      items = '；'.join(f'{v["verdict"]} {norm_text(v.get("item") or "") or "（判官沒給項目名，請手動重跑 runner）"}'
+                       f'（basis {v.get("basis")}）：{v.get("reason", "")}' for v in missing[:30])
+      more = f'；另 {len(missing) - 30} 項見 verdict 檔' if len(missing) > 30 else ''
+      return deny(f'{DEST_GUIDE}票 {ticket} 還缺 {len(missing)}／{len(flagged)} 項去處：{items}{more}。'
+                  f'verdict 檔：{verdict}。停用開關：touch {OFF}')
     if error.exists():
       if FAIL_OPEN_ON_ERROR:
         audit('gate-allow-fail-open-error', session=session, ticket=ticket)

@@ -213,6 +213,7 @@
     "path": "~/Desktop/projects/claude-mem-example-owner",
     "source": "thedotmack/claude-mem",
     "acknowledged_latest": "v15.18.3",
+    "hold_until": "2026-12-07",
     "hold_reason": "上游新版主體為雲端功能與遙測，本地精簡 fork 維持 v13.35.0"
   },
   {
@@ -221,8 +222,8 @@
     "path": "~/Desktop/projects/magpie-runtime",
     "source": "yetone/magpie",
     "acknowledged_latest": "v0.1.3216",
-    "hold_until": "2026-11-21",
-    "hold_reason": "上游每日 CI rolling tag，設 checkpoint 與 14 天冷卻期"
+    "hold_until": "2026-12-07",
+    "hold_reason": "上游每日 CI rolling tag"
   },
   {
     "name": "tokscale",
@@ -242,5 +243,10 @@
     "name": "@boxes-dev/cli",
     "manager": "npm-g",
     "source": "@boxes-dev/cli"
+  },
+  {
+    "name": "@opencode/browse",
+    "manager": "npm-g",
+    "source": "@opencode/browse"
   }
 ]

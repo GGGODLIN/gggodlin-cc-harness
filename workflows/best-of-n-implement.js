@@ -1,7 +1,7 @@
 export const meta = {
   name: 'best-of-n-implement',
-  description: '同一實作 task 平行 N 個 worktree 候選 → 測試客觀淘汰 → judge 比 diff 品質 → 回傳勝者 diff（由呼叫端 git apply）',
-  whenToUse: 'plan 內被使用者拍板標記 best-of-N 的高風險 task（解空間寬 / 核心模組 / 難回滾），或使用者臨時指定某段實作走 best-of-N。token 成本約 N 倍單 task，必須使用者點頭才跑。',
+  description: '同一實作 task 平行 N 個 worktree 候選，經測試淘汰與 judge 比 diff 後回傳勝者 diff（由呼叫端 git apply）。',
+  whenToUse: '高風險 task（解空間寬／核心模組／難回滾）或使用者明示走 best-of-N 時；成本約 N 倍，須先獲使用者同意。',
   phases: [
     { title: 'Implement', detail: 'N 個 agent 各自 worktree 實作同一 task' },
     { title: 'Judge', detail: '測試通過者之間比 diff 品質' },

@@ -2,9 +2,11 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { StringDecoder } from 'node:string_decoder'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
 const parseArgs = (argv) => {
   const values = {}
@@ -349,96 +351,304 @@ const listJsonlFiles = (root) => {
 }
 
 const JSONL_READ_CHUNK_BYTES = 1024 * 1024
+const JSONL_BUFFERED_ROW_BYTES = 16 * JSONL_READ_CHUNK_BYTES
 const UTF8_BOM = String.fromCharCode(0xfeff)
+const ASSISTANT_MARKER = Buffer.from('"assistant"')
+const END_TURN_MARKER = Buffer.from('"end_turn"')
+const TIMESTAMP_MARKER = Buffer.from('"timestamp"')
+const JSON_ASCII_ESCAPE = Buffer.from('\\u00')
+const DEFAULT_MAX_WORKERS = 4
+const PARALLEL_MIN_FILES = 8
+const PARALLEL_MIN_BYTES = 32 * 1024 * 1024
 
-// Session JSONL files with screenshot tool results can exceed V8's 512MB max string length,
-// so readFileSync(file, 'utf8') throws ERR_STRING_TOO_LONG. Streaming UTF-8 chunks keeps memory bounded.
-const forEachJsonlLine = (file, onLine) => {
-  const fd = fs.openSync(file, 'r')
-  const buffer = Buffer.allocUnsafe(JSONL_READ_CHUNK_BYTES)
-  const decoder = new StringDecoder('utf8')
-  let remainder = ''
-  let rowIndex = 0
-  let strippedBom = false
-  try {
-    for (;;) {
-      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null)
-      if (bytesRead === 0) break
-      remainder += decoder.write(buffer.subarray(0, bytesRead))
-      if (!strippedBom && remainder.length > 0) {
-        if (remainder.startsWith(UTF8_BOM)) remainder = remainder.slice(1)
-        strippedBom = true
-      }
-      let newlineIndex = remainder.indexOf('\n')
-      while (newlineIndex !== -1) {
-        onLine(remainder.slice(0, newlineIndex), rowIndex)
-        rowIndex += 1
-        remainder = remainder.slice(newlineIndex + 1)
-        newlineIndex = remainder.indexOf('\n')
+const hasEndTurnMarker = (bytes) => {
+  // Buffer's single-byte search can jump between sparse underscores using memchr.
+  const pivot = 4 // Index of the underscore in '"end_turn"'.
+  let probes = 0
+  for (let offset = bytes.indexOf(0x5f, pivot); offset !== -1; offset = bytes.indexOf(0x5f, offset + 1)) {
+    const start = offset - pivot
+    const end = start + END_TURN_MARKER.length
+    if (bytes[end - 1] === 0x22 && bytes[start] === 0x22 &&
+      bytes.compare(END_TURN_MARKER, 0, END_TURN_MARKER.length, start, end) === 0) return true
+    // Give dense payloads back to the native multi-byte search.
+    if (++probes === 16) return bytes.includes(END_TURN_MARKER, start + 1)
+  }
+  return false
+}
+
+const hasNonAnsiAsciiEscape = (bytes) => {
+  let pos = bytes.indexOf(JSON_ASCII_ESCAPE)
+  while (pos !== -1) {
+    // \u001b / \u001B is ANSI ESC, which cannot spell "assistant", "end_turn", or "timestamp".
+    const b4 = bytes[pos + 4]
+    const b5 = bytes[pos + 5]
+    if (!(b4 === 0x31 && (b5 === 0x62 || b5 === 0x42))) return true
+    pos = bytes.indexOf(JSON_ASCII_ESCAPE, pos + 4)
+  }
+  return false
+}
+
+const rawLineMayBeInWindow = (bytes, startMs, endExclusiveMs) => {
+  let pos = bytes.indexOf(TIMESTAMP_MARKER)
+  if (pos === -1) return hasNonAnsiAsciiEscape(bytes)
+  while (pos !== -1) {
+    let i = pos + TIMESTAMP_MARKER.length
+    while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0d)) i += 1
+    if (i < bytes.length && bytes[i] === 0x3a) {
+      i += 1
+      while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0d)) i += 1
+      if (i < bytes.length && bytes[i] === 0x22) {
+        const valStart = i + 1
+        const valEnd = bytes.indexOf(0x22, valStart)
+        if (valEnd === -1 || valEnd - valStart > 64) return true
+        const rawVal = bytes.subarray(valStart, valEnd)
+        if (rawVal.includes(0x5c)) return true
+        const ms = parseIsoTimestampMs(rawVal.toString('latin1'))
+        if (ms != null && ms >= startMs && ms < endExclusiveMs) return true
+      } else {
+        return true
       }
     }
-    remainder += decoder.end()
-    if (!strippedBom && remainder.startsWith(UTF8_BOM)) remainder = remainder.slice(1)
-    onLine(remainder, rowIndex)
+    pos = bytes.indexOf(TIMESTAMP_MARKER, pos + TIMESTAMP_MARKER.length)
+  }
+  return hasNonAnsiAsciiEscape(bytes)
+}
+
+const visitCandidateLine = (bytes, rowIndex, startMs, endExclusiveMs, onLine) => {
+  // Either value can contain Unicode escapes for ASCII. Keep non-ANSI \u00 rows for JSON.parse.
+  const hasMarkers = hasEndTurnMarker(bytes) && bytes.includes(ASSISTANT_MARKER)
+  if (!hasMarkers && !hasNonAnsiAsciiEscape(bytes)) return
+  if (!rawLineMayBeInWindow(bytes, startMs, endExclusiveMs)) return
+  const line = bytes.toString('utf8')
+  onLine(rowIndex === 0 && line.startsWith(UTF8_BOM) ? line.slice(1) : line, rowIndex)
+}
+
+const readJsonlChunk = (fd, buffer) => buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, null))
+
+// Decode unusually long rows in the original read chunks to keep byte buffering bounded
+// and preserve V8's string length check, including bytes after the row in the last chunk.
+const readLongJsonlLine = (fd, buffer, fragments, chunk, rowIndex, onLine) => {
+  const decoder = new StringDecoder('utf8')
+  let stripBom = rowIndex === 0
+  let line = ''
+  for (const fragment of fragments) {
+    let text = decoder.write(fragment)
+    if (stripBom && text.length > 0) {
+      if (text.startsWith(UTF8_BOM)) text = text.slice(1)
+      stripBom = false
+    }
+    line += text
+  }
+  fragments.length = 0
+  while (chunk.length > 0) {
+    const text = decoder.write(chunk)
+    const prefixLength = line.length
+    line += text
+    const newline = chunk.indexOf(0x0a)
+    if (newline !== -1) {
+      onLine(line.slice(0, prefixLength + text.indexOf('\n')), rowIndex)
+      return { chunk, start: newline + 1 }
+    }
+    chunk = readJsonlChunk(fd, buffer)
+  }
+  onLine(line + decoder.end(), rowIndex)
+  return { chunk, start: 0 }
+}
+
+const forEachJsonlLine = (file, buffer, startMs, endExclusiveMs, onLine) => {
+  const fd = fs.openSync(file, 'r')
+  const fragments = []
+  let fragmentBytes = 0
+  let rowIndex = 0
+  try {
+    let chunk = readJsonlChunk(fd, buffer)
+    while (chunk.length > 0) {
+      let start = 0
+      if (fragmentBytes >= JSONL_BUFFERED_ROW_BYTES) {
+        const rest = readLongJsonlLine(fd, buffer, fragments, chunk, rowIndex, onLine)
+        chunk = rest.chunk
+        start = rest.start
+        rowIndex += 1
+        fragmentBytes = 0
+        if (chunk.length === 0) break
+      }
+      for (let newline = chunk.indexOf(0x0a, start); newline !== -1; newline = chunk.indexOf(0x0a, start)) {
+        let bytes = chunk.subarray(start, newline)
+        if (fragmentBytes > 0) {
+          fragments.push(bytes)
+          bytes = Buffer.concat(fragments, fragmentBytes + bytes.length)
+          fragments.length = 0
+          fragmentBytes = 0
+        }
+        visitCandidateLine(bytes, rowIndex, startMs, endExclusiveMs, onLine)
+        rowIndex += 1
+        start = newline + 1
+      }
+      // Complete rows are views. Copy only a tail that must outlive the next read.
+      if (start < chunk.length) {
+        fragments.push(Buffer.from(chunk.subarray(start)))
+        fragmentBytes += chunk.length - start
+      }
+      chunk = readJsonlChunk(fd, buffer)
+    }
+    if (fragmentBytes > 0) visitCandidateLine(Buffer.concat(fragments, fragmentBytes), rowIndex, startMs, endExclusiveMs, onLine)
   } finally {
     fs.closeSync(fd)
   }
 }
 
+const ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+const MONTH_LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
 const parseIsoTimestampMs = (value) => {
   if (typeof value !== 'string') return null
-  const match = value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/)
+  const match = ISO_TIMESTAMP.exec(value)
   if (match == null) return null
-  const datePart = match[1]
-  const dateObj = new Date(`${datePart}T00:00:00.000Z`)
-  if (Number.isNaN(dateObj.getTime()) || dateObj.toISOString().slice(0, 10) !== datePart) return null
-  const hour = Number(match[2])
-  const minute = Number(match[3])
-  const second = Number(match[4])
-  if (hour > 23 || minute > 59 || second > 59) return null
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1) return null
+  // Date.parse can roll an impossible calendar date into the next month.
+  if (day > MONTH_LENGTHS[month - 1]) {
+    if (month !== 2 || day !== 29) return null
+    const year = Number(match[1])
+    if (year % 4 !== 0 || (year % 100 === 0 && year % 400 !== 0)) return null
+  }
   const ms = Date.parse(value)
   return Number.isNaN(ms) ? null : ms
 }
 
-const collectEligible = (root, date) => {
-  const currentDate = parseDate(date)
-  const startMs = addDays(currentDate, -6).getTime()
-  const endExclusiveMs = addDays(currentDate, 1).getTime()
+const scanFilesForEligible = (files, startMs, endExclusiveMs) => {
+  const readBuffer = Buffer.allocUnsafe(JSONL_READ_CHUNK_BYTES)
   const eligible = []
-
-  for (const file of listJsonlFiles(root)) {
+  for (const file of files) {
     const fallbackSession = path.basename(file, '.jsonl') || path.basename(file)
-    forEachJsonlLine(file, (line, rowIndex) => {
-      if (line.trim() === '') return
+    forEachJsonlLine(file, readBuffer, startMs, endExclusiveMs, (line, rowIndex) => {
       let row
       try {
         row = JSON.parse(line)
       } catch {
         return
       }
-      if (row == null || typeof row !== 'object' || Array.isArray(row)) return
-      const message = row.message && typeof row.message === 'object' ? row.message : {}
+      if (row == null || typeof row !== 'object' || Array.isArray(row) ||
+        row.type !== 'assistant' || row.isSidechain === true) return
+      const message = row.message
+      if (message == null || typeof message !== 'object' || message.stop_reason !== 'end_turn') return
       const timestamp = row.timestamp
       const timestampMs = parseIsoTimestampMs(timestamp)
-      if (
-        row.type !== 'assistant' ||
-        row.isSidechain === true ||
-        message.stop_reason !== 'end_turn' ||
-        timestampMs == null ||
-        timestampMs < startMs ||
-        timestampMs >= endExclusiveMs
-      ) return
+      if (timestampMs == null || timestampMs < startMs || timestampMs >= endExclusiveMs) return
       const answer = extractText(message.content)
-      if (removeCode(answer).trim().length < 200) return
+      if (answer.length < 200 || removeCode(answer).trim().length < 200) return
       eligible.push({
         session: typeof row.sessionId === 'string' && row.sessionId !== '' ? row.sessionId : fallbackSession,
         path: file,
         timestamp,
         timestampMs,
         row_index: rowIndex,
-        answer: redactCredentials(answer),
+        answer,
       })
     })
+  }
+  return eligible
+}
+
+const resolveWorkerConfig = () => {
+  const raw = process.env.EVIDENCE_LEVEL_WORKERS
+  if (raw != null && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw.trim(), 10)
+    const count = Number.isInteger(parsed) ? Math.max(1, Math.min(16, parsed)) : 1
+    return { count, forced: count > 1 }
+  }
+  const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length
+  return { count: Math.max(1, Math.min(DEFAULT_MAX_WORKERS, cpus || 1)), forced: false }
+}
+
+const buildStaggeredBuckets = (files, workerCount, forced) => {
+  let totalBytes = 0
+  const sized = files.map((file) => {
+    let size = 0
+    try {
+      size = fs.statSync(file).size
+    } catch {
+      size = 0
+    }
+    totalBytes += size
+    return { file, size }
+  })
+  if (!forced && totalBytes < PARALLEL_MIN_BYTES) return null
+  sized.sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+  const buckets = Array.from({ length: workerCount }, () => [])
+  const loads = new Array(workerCount).fill(0)
+  for (const item of sized) {
+    let minIdx = 0
+    for (let i = 1; i < workerCount; i += 1) {
+      if (loads[i] < loads[minIdx]) minIdx = i
+    }
+    buckets[minIdx].push(item.file)
+    loads[minIdx] += item.size
+  }
+  for (let i = 1; i < workerCount; i += 2) buckets[i].reverse()
+  return buckets.filter((bucket) => bucket.length > 0)
+}
+
+const runScannerWorker = (files, startMs, endExclusiveMs, activeWorkers) => new Promise((resolve, reject) => {
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { files, startMs, endExclusiveMs },
+  })
+  activeWorkers.push(worker)
+  let settled = false
+  let received = false
+  worker.on('message', (payload) => {
+    if (settled) return
+    if (payload && payload.ok === true && Array.isArray(payload.rows)) {
+      received = true
+      settled = true
+      resolve(payload.rows)
+    } else {
+      settled = true
+      reject(new Error('scanner worker returned malformed payload'))
+    }
+  })
+  worker.on('error', (error) => {
+    if (settled) return
+    settled = true
+    reject(error)
+  })
+  worker.on('exit', (code) => {
+    if (settled) return
+    settled = true
+    if (!received) reject(new Error(`scanner worker exited (${code}) without returning results`))
+  })
+})
+
+const collectEligible = async (root, date) => {
+  const currentDate = parseDate(date)
+  const startMs = addDays(currentDate, -6).getTime()
+  const endExclusiveMs = addDays(currentDate, 1).getTime()
+  const files = listJsonlFiles(root)
+  if (files.length === 0) return []
+
+  const { count: workerCount, forced } = resolveWorkerConfig()
+  const buckets = (workerCount > 1 && (forced ? files.length >= 2 : files.length >= PARALLEL_MIN_FILES))
+    ? buildStaggeredBuckets(files, Math.min(workerCount, files.length), forced)
+    : null
+
+  let eligible
+  if (buckets && buckets.length > 1) {
+    const activeWorkers = []
+    const workerPromises = buckets.slice(1).map((bucket) => runScannerWorker(bucket, startMs, endExclusiveMs, activeWorkers))
+    try {
+      eligible = scanFilesForEligible(buckets[0], startMs, endExclusiveMs)
+      const workerResults = await Promise.all(workerPromises)
+      for (const rows of workerResults) {
+        for (const row of rows) eligible.push(row)
+      }
+    } catch (error) {
+      await Promise.allSettled(activeWorkers.map((worker) => worker.terminate()))
+      await Promise.allSettled(workerPromises)
+      throw error
+    }
+  } else {
+    eligible = scanFilesForEligible(files, startMs, endExclusiveMs)
   }
 
   const compareText = (left, right) => left === right ? 0 : left < right ? -1 : 1
@@ -591,7 +801,7 @@ const upgradeUnverifiedLegacyBatches = (reports, date, file, manifest) => {
   replaceFile(file, `${JSON.stringify(upgraded)}\n`)
   return parseManifest(file, date) ?? manifest
 }
-const loadOrCreateManifest = (root, reports, date) => {
+const loadOrCreateManifest = async (root, reports, date) => {
   ensurePrivateDirectory(reports)
   const file = manifestPathFor(reports, date)
   const existing = parseManifest(file, date)
@@ -604,8 +814,14 @@ const loadOrCreateManifest = (root, reports, date) => {
   const commitment = { date, schema_version: 2 }
   publishFirstWins(versionPathFor(reports, date), `${JSON.stringify(commitment)}\n`)
   if (!parseVersionCommitment(reports, date)) throw new Error('evidence-level version commitment persistence failed')
-  const eligibleAnswers = collectEligible(root, date)
-  const samples = sampleEvenly(eligibleAnswers)
+  const eligibleAnswers = await collectEligible(root, date)
+  const samples = sampleEvenly(eligibleAnswers).map((sample) => ({
+    session: sample.session,
+    path: sample.path,
+    timestamp: sample.timestamp,
+    row_index: sample.row_index,
+    answer: redactCredentials(sample.answer),
+  }))
   const challenge = crypto.randomBytes(32).toString('hex')
   const manifest = samples.length === PRIMARY_SAMPLE_COUNT
     ? buildBatchedManifest(reports, date, eligibleAnswers.length, samples, challenge, crypto.randomBytes(32).toString('hex'))
@@ -1571,7 +1787,7 @@ const batchArtifactsValid = (reports, date, manifest) => {
   }
 }
 
-const main = () => {
+const main = async () => {
   const options = parseArgs(process.argv.slice(2))
   const date = options.date
   const root = options.root
@@ -1598,7 +1814,7 @@ const main = () => {
     return
   }
 
-  const { manifest } = loadOrCreateManifest(root, reports, date)
+  const { manifest } = await loadOrCreateManifest(root, reports, date)
   const samplesTextPath = samplesTextPathFor(reports, date)
   replaceFile(samplesTextPath, renderSamplesText(manifest))
   if (isBatchedManifest(manifest)) {
@@ -1618,4 +1834,9 @@ const main = () => {
   })}\n`)
 }
 
-main()
+if (!isMainThread) {
+  const rows = scanFilesForEligible(workerData.files, workerData.startMs, workerData.endExclusiveMs)
+  parentPort.postMessage({ ok: true, rows })
+} else {
+  await main()
+}

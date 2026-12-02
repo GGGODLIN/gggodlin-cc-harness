@@ -17,6 +17,9 @@ RUNNER = Path(__file__).with_name('ticket-yagni-runner.py')
 GOOD_RESPONSE = {'model': 'stub', 'choices': [{'message': {'content': json.dumps({
   'verdicts': [{'item': 'FILE:README.md', 'verdict': 'keep', 'basis': 'a', 'ticket_quote': 'x', 'reason': 'x'}],
   'missing_information': [], 'summary': 'ok'})}}]}
+NOITEM_RESPONSE = {'model': 'stub', 'choices': [{'message': {'content': json.dumps({
+  'verdicts': [{'verdict': 'kill', 'basis': 'c', 'ticket_quote': 'none', 'reason': 'x'}],
+  'missing_information': [], 'summary': 'ok'})}}]}
 
 
 class Relay(http.server.BaseHTTPRequestHandler):
@@ -31,7 +34,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
       self.end_headers()
       self.wfile.write(b'{"error":"boom"}')
       return
-    body = b'not json at all' if Relay.mode == 'garbage' else json.dumps(GOOD_RESPONSE).encode()
+    body = (b'not json at all' if Relay.mode == 'garbage'
+            else json.dumps(NOITEM_RESPONSE if Relay.mode == 'noitem' else GOOD_RESPONSE).encode())
     self.send_response(200)
     self.send_header('Content-Type', 'application/json')
     self.end_headers()
@@ -145,6 +149,14 @@ class RunnerUnreviewedTests(unittest.TestCase):
 
   def test_unparseable_relay_response_is_reported_unreviewed(self):
     Relay.mode = 'garbage'
+    result, _ = self.run_runner(ticket_file=self.ticket)
+    self.assertEqual(result.returncode, 1)
+    self.assertEqual(self.error_record().get('unreviewed'), 'unparseable-response')
+    self.assertFalse((self.root / 'out/verdict.json').exists())
+
+  def test_verdict_without_item_name_is_reported_unreviewed(self):
+    # 沒有項目名的 kill，gate 端永遠對不到去處；寧可走未審路徑，也不寫出關不掉的 verdict
+    Relay.mode = 'noitem'
     result, _ = self.run_runner(ticket_file=self.ticket)
     self.assertEqual(result.returncode, 1)
     self.assertEqual(self.error_record().get('unreviewed'), 'unparseable-response')

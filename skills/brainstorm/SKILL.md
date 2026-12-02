@@ -1,6 +1,6 @@
 ---
 name: brainstorm
-description: "Use at the opening of a session when the user brings an unformed topic — 我有個還沒定形的題目 / 想討論一件事但還不確定要做什麼 / 幫我想想這個要怎麼弄 / 還沒想清楚先聊聊 / brainstorm / 一起想個方向 / 這個值不值得做. Pipeline-neutral (pure discussion is valid). Do not use for: extracting user-held answers (訪談模式), third-party answers (to-questionnaire), fixed-stage multi-AI ideation (multi-ai-ideate), stress-testing a formed proposal (grill-me), or writing a spec for a decided feature (`to-spec`)."
+description: "Use when opening a session with an unformed topic（還沒定形／想聊聊方向／值不值得做）; pipeline-neutral. Do not use for user-held Q&A (訪談模式), fixed-stage multi-AI ideation (multi-ai-ideate), stress-testing a formed plan (grill-me), or writing a spec (to-spec)."
 ---
 
 <!-- 本檔在契約測試底下：bash ~/.claude/commands/tests/memory-audit-contract.test.sh -->

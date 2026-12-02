@@ -493,6 +493,64 @@ test("compact SessionStart reads the PreCompact checkpoint directly", async () =
   assert.equal(rows.at(-1).packetCharacters, output.hookSpecificOutput.additionalContext.length);
 });
 
+test("compact SessionStart deduplicates exact anchors in rendered transcript excerpts", async () => {
+  const root = await temporaryDirectory("compact-anchor-dedup");
+  const transcriptPath = join(root, "conversation.jsonl");
+  const stateDir = join(root, "state");
+  const file = "/repo/src/anchor.mjs";
+  const readAnchor = `Read: ${file} (offset=10, limit=20)`;
+  const verifyAnchor = "Verification command: npm test";
+  const records = [
+    {
+      type: "user", uuid: "request",
+      message: { role: "user", content: "Keep the last verification and review state." }
+    },
+    {
+      type: "assistant", uuid: "tool-call",
+      message: { role: "assistant", content: [
+        { type: "tool_use", name: "Read", id: "read", input: { file_path: file, offset: 10, limit: 20 } },
+        { type: "tool_use", name: "Bash", id: "bash", input: { command: "npm test" } },
+        { type: "tool_use", name: "Bash", id: "branch", input: { command: "git branch --show-current" } }
+      ] }
+    },
+    {
+      type: "user", uuid: "tool-result",
+      message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: "read", content: "File contents" },
+        { type: "tool_result", tool_use_id: "bash", content: "Tests passed" },
+        { type: "tool_result", tool_use_id: "branch", content: "main" }
+      ] }
+    }
+  ];
+  const options = { ...hookOptions(stateDir), buildAnchorBlock: async () => null };
+  for (const excerpts of [[], [readAnchor, verifyAnchor]]) {
+    const recap = {
+      type: "assistant", uuid: "recap",
+      message: { role: "assistant", content: [{ type: "text", text: [
+        ...excerpts,
+        "The remaining checks are in the ticket."
+      ].join("\n") }] }
+    };
+    await writeFile(transcriptPath, `${[...records, recap].map((record) => JSON.stringify(record)).join("\n")}\n`);
+    const input = { session_id: `dedup-session-${excerpts.length}`, transcript_path: transcriptPath, trigger: "manual" };
+    assert.deepEqual(await handleHook({ vendor: "claude", input: { ...input, hook_event_name: "PreCompact" } }, options), {
+      stdout: "", stderr: "", exitCode: 0
+    });
+    const resumed = await handleHook({
+      vendor: "claude", input: { ...input, hook_event_name: "SessionStart", source: "compact" }
+    }, options);
+    assert.equal(resumed.exitCode, 0);
+    const { additionalContext } = JSON.parse(resumed.stdout).hookSpecificOutput;
+    const [packet, anchors] = additionalContext.split("\n\nACTIVE ANCHORS (missing from excerpts above)\n");
+    if (excerpts.length > 0) {
+      assert.ok(packet.includes(`\n> ${readAnchor}\n> ${verifyAnchor}\n`));
+      assert.equal(anchors, "- Git branch: main");
+    } else {
+      assert.equal(anchors, `- Git branch: main\n- ${verifyAnchor}\n- ${readAnchor}`);
+    }
+  }
+});
+
 test("missing compact checkpoint returns a visible fixed warning", async () => {
   const root = await temporaryDirectory("missing-start");
   const stateDir = join(root, "state");

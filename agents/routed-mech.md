@@ -1,6 +1,6 @@
 ---
 name: routed-mech
-description: Mechanical-class strict opt-in dispatch target — translation, summarization, format conversion, bulk chunk processing, structured extraction. Use only when the input is complete, the output is fixed, and no search, verification, source comparison, conflict resolution, or tradeoff is required. Do not use when any qualification is uncertain; route to routed-judge instead. model and effort are pinned per ~/.claude/references/subagent-routing.md (sonnet + medium).
+description: Mechanical-class strict opt-in target (translation, summarization, format conversion, bulk extraction); pinned sonnet+medium per subagent-routing.md. Use only with complete input, fixed output, and zero search/verification/tradeoff; if uncertain, route to routed-judge.
 model: sonnet
 effort: medium
 disallowedTools: Skill

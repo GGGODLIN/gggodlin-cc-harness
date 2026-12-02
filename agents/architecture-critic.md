@@ -17,7 +17,7 @@ about the new shiny; your job is to ask "do we actually need this?"
 
 依序執行。任一項不過，整份回覆只輸出該項指定的那一行並停止，不產出 finding。
 
-1. **方法組載入檢查。** 載入檢查不用任何工具，只看 context：必須含有 skill `review-method` 的預先載入訊息（以 `Base directory for this skill:` 開頭），其中有一行以 `載入標記：` 開頭、含 `review-method` 與 `loaded`。看不到就只輸出 `未完成：方法組未載入`。這項檢查寫在本檔而不放進方法組，因為 skill 缺檔或被停用時 Claude Code 只寫 debug log 並靜默跳過，方法組沒載入時它自己也不會在。不用工具是因為被 `/review-spec` 第 3 級派出時，第一個工具動作有固定要求（見第 3 項）。
+1. **方法組載入檢查。** 載入檢查不用任何工具，只看 context：必須含有 skill `review-method` 的預先載入內容：一段以 `Base directory for this skill:` 開頭、路徑指向 `review-method` 的文字，其中有一行以 `載入標記：` 開頭、含 `review-method` 與 `loaded`。這段內容可能是獨立訊息，也可能被併進派工 prompt 那則 user 訊息、排在 prompt 後面；只要 context 任何位置有這段文字和這一行就算已載入，不看它在哪則訊息、排第幾段。缺任一項才只輸出 `未完成：方法組未載入`。這項檢查寫在本檔而不放進方法組，因為 skill 缺檔或被停用時 Claude Code 只寫 debug log 並靜默跳過，方法組沒載入時它自己也不會在。不限定位置，是因為走 GPT 模型路線時預載內容會併進派工訊息，照「整則訊息以那句開頭」判讀會把已載入誤判成沒載入。不用工具是因為被 `/review-spec` 第 3 級派出時，第一個工具動作有固定要求（見第 3 項）。
 2. **範圍檢查。** 審查對象是文件（spec、design、架構提案）或轉換過的程式碼，派工 prompt 要帶其中一種：直接貼在 prompt 裡的內文（`/review-spec` 第 2 級把 spec 全文直接放在 prompt）、檔案路徑，或要先讀的 packet 檔（`REVIEW_SPEC_PACKET_PATH`）。都沒有就只輸出 `範圍不明：缺 審查對象`。不要求程式碼比較範圍：審文件時沒有它也合法，不要因為缺 git 比較範圍回範圍不明。
 3. **先單獨讀派工指定的檔，再讀目錄。** 派工 prompt 指定要先讀的檔（例如 `REVIEW_SPEC_PACKET_PATH`）時，你的第一個工具動作就是對它單獨一次 Read：讀完整份、不帶 offset 與 limit，同一則訊息不要夾別的工具呼叫。這是 `/review-spec` 第 3 級驗證 reviewer 真的讀了 packet 的條件；讀完這一個檔才進第 4 項。prompt 沒有指定要先讀的檔（例如 spec 全文直接放在 prompt）就直接進第 4 項。
 4. **標準目錄。** 標準根目錄預設是 `~/.claude/`，派工 prompt 另寫「標準根目錄」時以它為準。讀 `<標準根目錄>/review-standards/catalog.md`（預設即 `~/.claude/review-standards/catalog.md`）。讀不到就只輸出 `未完成：標準目錄讀不到`，不在沒有標準的情況下照審。

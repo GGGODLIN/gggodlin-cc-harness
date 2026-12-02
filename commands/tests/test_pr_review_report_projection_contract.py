@@ -4,6 +4,9 @@ import os
 import re
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", Path(__file__).resolve().parents[1] / "pr-review.md"))
@@ -12,7 +15,7 @@ COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", Path(__file__).reso
 class PrReviewReportProjectionContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
     start = cls.command.index("### Report Structure")
     opening = cls.command.index("````markdown", start)
     closing = cls.command.index("\n````", opening + len("````markdown"))
@@ -106,7 +109,7 @@ class PrReviewReportProjectionContractTest(unittest.TestCase):
     ):
       with self.subTest(marker=marker):
         self.assertIn(marker, scope)
-    agent = (Path(__file__).resolve().parents[2] / "agents/spec-compliance-reviewer.md").read_text()
+    agent = (Path(os.environ.get("CLAUDE_ROOT_OVERRIDE") or Path(__file__).resolve().parents[2]) / "agents/spec-compliance-reviewer.md").read_text()
     self.assertNotIn("這次審查範圍", agent)
 
   def test_late_replies_and_unselected_seats_are_disclosed_in_the_scope_section(self):
@@ -122,8 +125,8 @@ class PrReviewReportProjectionContractTest(unittest.TestCase):
     start = self.command.index("### Step 4.2: Codex Verification Pass on CC First-Pass Findings")
     end = self.command.index("## Step 4.3:", start)
     step = self.command[start:end]
-    self.assertIn("仍用 Codex 額度", step)
-    self.assertIn("不得把「外部額度席沒選」寫成外部成本為零", step)
+    self.assertIn("獨立複查", step)
+    self.assertIn("報告須如實標明本步有執行外部複查", step)
     for unchanged in (
       "codex-companion.mjs",
       "--model gpt-6.2-sol --effort xhigh",

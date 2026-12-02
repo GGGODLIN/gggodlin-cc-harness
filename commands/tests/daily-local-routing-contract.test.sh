@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-COMMAND="$HOME/.claude/commands/daily-local.md"
-HOOK="$HOME/.claude/hooks/daily-local-analysis-trigger.sh"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMMAND="$ROOT/commands/daily-local.md"
+HOOK="$ROOT/hooks/daily-local-analysis-trigger.sh"
 
 command_text=$(cat "$COMMAND")
 hook_text=$(cat "$HOOK")

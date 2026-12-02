@@ -139,6 +139,7 @@ timeout_receipt="$TMP/runs/$timeout_session.jsonl"
 check 'boundary: timeout is non-blocking' "$([ "$timeout_post_rc" -eq 0 ] && printf 0 || printf 1)"
 check 'boundary: timeout receipt is recorded' "$(jq -e 'select(.exit == "timeout" and .timeout == true and .status == "timeout")' "$timeout_receipt" >/dev/null 2>&1; printf "$?")" "receipt=$(cat "$timeout_receipt" 2>/dev/null)"
 check 'boundary: timeout names wrapper command' "$(grep -Fq "$WRAPPER" "$timeout_error" && printf 0 || printf 1)"
+check 'boundary: timeout names timeout env vars' "$(grep -Fq 'CONTRACT_TEST_TIMEOUT_SECONDS' "$timeout_error" && grep -Fq 'CONTRACT_TEST_TOTAL_TIMEOUT_SECONDS' "$timeout_error" && printf 0 || printf 1)" "stderr=$(cat "$timeout_error")"
 env -u CONTRACT_TEST_TIMEOUT_SECONDS CONTRACT_TEST_SESSION_ID="$timeout_session" \
   CONTRACT_TEST_CWD="$(dirname "$timeout_target")" CONTRACT_TEST_RUNS_DIR="$TMP/runs" \
   CONTRACT_TEST_PENDING_DIR="$TMP/pending" CONTRACT_TEST_STATE_DIR="$TMP/state" \

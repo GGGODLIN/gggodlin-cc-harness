@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from collections import OrderedDict
 from datetime import datetime, timezone
 import json
 import os
@@ -11,6 +12,9 @@ from pathlib import Path
 
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 BASH_WRITE_PREFILTER = (">", "tee", "sed", "cp", "mv", "--out", "open(", ".write(", "write_text", "write_bytes")
+_JSONL_WRITE_TOOL_RE = re.compile(
+  rb'"name"\s*:\s*"(?:' + b"|".join(name.encode("ascii") for name in ("Bash", *WRITE_TOOLS)) + rb')"'
+)
 GIT_RM_RESULT_LINE_RE = re.compile(r"^rm '(.+)'$")
 GITHUB_ORIGIN_RE = re.compile(
   r"^(?:https?://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/\s]+)/([^/\s]+?)(?:\.git)?/?$"
@@ -203,7 +207,7 @@ def repo_toplevel(path, _cache=None):
     return None
   try:
     top_path = Path(top).resolve()
-    # 多帳號 config dir（~/.claude-team-*）的 .git 是 ~/.claude/.git 的 symlink，
+    # 多帳號 config dir（~/.claude-alt-*）的 .git 是 ~/.claude/.git 的 symlink，
     # 操作一律回正本，否則同一個 repo 會被列兩次、而且替代目錄相對 HEAD 有數千個假 D
     dot_git = top_path / ".git"
     if dot_git.is_symlink():
@@ -1286,52 +1290,48 @@ def extract_tool_result_text(content):
   return ""
 
 
+_JSON_DECODE = json.JSONDecoder().decode
+
+
 def _loads_json_line(raw_line):
   try:
-    return json.loads(raw_line)
+    return _JSON_DECODE(raw_line.decode("utf-8"))
   except (json.JSONDecodeError, UnicodeDecodeError):
     try:
-      return json.loads(raw_line.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError:
-      return None
+      return json.loads(raw_line)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+      try:
+        return _JSON_DECODE(raw_line.decode("utf-8", errors="replace"))
+      except json.JSONDecodeError:
+        return None
 
 
-def _drain_pending_tool_results(raw_lines, start_idx, end_idx, pending_git_ops):
-  for idx in range(start_idx, end_idx):
-    if not pending_git_ops:
-      return
-    raw_line = raw_lines[idx]
-    if b'"tool_result"' not in raw_line:
-      continue
-    obj = _loads_json_line(raw_line)
-    if not isinstance(obj, dict):
-      continue
-    message = obj.get("message")
-    if not isinstance(message, dict):
-      continue
-    content = message.get("content")
-    if not isinstance(content, list):
-      continue
-    ts = obj.get("timestamp")
-    for block in content:
-      if not isinstance(block, dict) or block.get("type") != "tool_result":
-        continue
-      tid = block.get("tool_use_id")
-      if isinstance(tid, str) and tid in pending_git_ops:
-        use_ts, cmd, rm_ops, mv_ops = pending_git_ops.pop(tid)
-        if not block.get("is_error"):
-          text = extract_tool_result_text(block.get("content"))
-          if rm_ops:
-            removed = [
-              unescape_git_quoted_path(m.group(1))
-              for raw_ln in text.splitlines()
-              for m in (GIT_RM_RESULT_LINE_RE.match(raw_ln.strip()),)
-              if m
-            ]
-            if removed or any(op["quiet"] for op in rm_ops):
-              yield (ts or use_ts), ("git_rm", (cmd, rm_ops, removed))
-          if mv_ops:
-            yield (ts or use_ts), ("git_mv", (cmd, mv_ops))
+STREAM_SCAN_CHUNK_BYTES = 2 * 1024 * 1024
+MAX_BASH_CACHE_COMMAND_CHARS = 4096
+MAX_BASH_CACHE_ENTRIES = 2048
+MAX_SEEN_CANDIDATES = 2048
+
+
+def _file_contains_any_needle(jsonl_path, needles, chunk_size=STREAM_SCAN_CHUNK_BYTES):
+  # 相鄰區塊保留 max_len - 1 尾巴，避免目標路徑剛好被切在分塊邊界而漏判。
+  if not needles:
+    return False
+  overlap = max(len(n) for n in needles) - 1
+  carry = b""
+  try:
+    with open(jsonl_path, "rb") as fh:
+      while True:
+        chunk = fh.read(chunk_size)
+        if not chunk:
+          return False
+        window = carry + chunk if carry else chunk
+        chunk = b""
+        if any(n in window for n in needles):
+          return True
+        carry = window[-overlap:] if overlap > 0 else b""
+        window = b""
+  except OSError:
+    return False
 
 
 def _classify_bash_command(command):
@@ -1346,132 +1346,98 @@ def _classify_bash_command(command):
   return is_write, rm_ops, mv_ops
 
 
-def iter_events(jsonl_path, raw_bytes=None, _bash_cache=None, _noop_tails=None):
+def iter_events(jsonl_path, _bash_cache=None):
+  # 逐行流式掃描：本機真實對話檔單檔可達數百 MB，整檔讀入或拼接陣列會造成數 GB 記憶體峰值。
   pending_git_ops = {}
-  if raw_bytes is None:
-    try:
-      with open(jsonl_path, "rb") as handle:
-        raw_bytes = handle.read()
-    except OSError:
-      return
-  if b'"tool_use"' not in raw_bytes:
-    return
-  raw_lines = raw_bytes.splitlines()
-  noop_tails = _noop_tails if _noop_tails is not None else set()
-  tu_entries = []
-  for idx, ln in enumerate(raw_lines):
-    p1 = ln.find(b'"tool_use"')
-    if p1 < 0:
-      continue
-    ni = ln.find(b'"name"', p1 + 10)
-    if ni > 0 and ln.find(b'"tool_use"', p1 + 10) < 0:
-      tail = ln[ni:]
-      if tail in noop_tails:
-        prefix = ln[:ni]
-        # 嚴格保證 prefix 不含任何提前的 input、tool_result 或 unicode 跳脫，才可安全跳過 json.loads
-        if b'"input"' not in prefix and b'"tool_result"' not in prefix and b"\\u" not in prefix:
-          continue
-      tu_entries.append((idx, ln, tail, ni))
-    else:
-      tu_entries.append((idx, ln, None, -1))
-  if not tu_entries:
-    return
-  # 整檔 tool_use 行合併為單一 JSON 陣列交給 C 層 _json 一次解析；若含壞行則無縫退回逐行容錯解析
+  bash_cache = _bash_cache if _bash_cache is not None else OrderedDict()
+  use_lru = isinstance(bash_cache, OrderedDict)
   try:
-    objs = json.loads(b"[" + b",".join(e[1] for e in tu_entries) + b"]")
-    if type(objs) is not list or len(objs) != len(tu_entries):
-      objs = None
-  except (json.JSONDecodeError, UnicodeDecodeError):
-    objs = None
-  if objs is None:
-    objs = [_loads_json_line(e[1]) for e in tu_entries]
-
-  bash_cache = _bash_cache if _bash_cache is not None else {}
-  prev_idx = -1
-  for (idx, ln, tail, ni), obj in zip(tu_entries, objs):
-    if pending_git_ops and idx > prev_idx + 1:
-      yield from _drain_pending_tool_results(raw_lines, prev_idx + 1, idx, pending_git_ops)
-    prev_idx = idx
-    if type(obj) is not dict:
-      continue
-    message = obj.get("message")
-    if type(message) is not dict:
-      continue
-    content = message.get("content")
-    if type(content) is not list:
-      continue
-    ts = obj.get("timestamp")
-    can_mark_noop = (
-      tail is not None
-      and len(content) == 1
-      and not pending_git_ops
-      and b'"type"' not in tail
-    )
-    emitted = False
-    for block in content:
-      if type(block) is not dict:
+    handle = open(jsonl_path, "rb")
+  except OSError:
+    return
+  with handle:
+    for raw_line in handle:
+      has_tr = bool(pending_git_ops) and b'"tool_result"' in raw_line
+      if not has_tr:
+        if b'"tool_use"' not in raw_line:
+          continue
+        # Unicode escapes can spell any tool name; NUL preserves non-UTF-8 JSON encodings on the decoder path.
+        if not (_JSONL_WRITE_TOOL_RE.search(raw_line) or b"\\u" in raw_line or b"\x00" in raw_line):
+          continue
+      obj = _loads_json_line(raw_line)
+      if type(obj) is not dict:
         continue
-      btype = block.get("type")
-      if btype == "tool_result" and pending_git_ops:
-        tid = block.get("tool_use_id")
-        if type(tid) is str and tid in pending_git_ops:
-          use_ts, cmd, rm_ops, mv_ops = pending_git_ops.pop(tid)
-          if not block.get("is_error"):
-            text = extract_tool_result_text(block.get("content"))
-            if rm_ops:
-              removed = [
-                unescape_git_quoted_path(m.group(1))
-                for raw_ln in text.splitlines()
-                for m in (GIT_RM_RESULT_LINE_RE.match(raw_ln.strip()),)
-                if m
-              ]
-              if removed or any(op["quiet"] for op in rm_ops):
-                yield (ts or use_ts), ("git_rm", (cmd, rm_ops, removed))
-            if mv_ops:
-              yield (ts or use_ts), ("git_mv", (cmd, mv_ops))
+      message = obj.get("message")
+      if type(message) is not dict:
         continue
-      if btype != "tool_use":
+      content = message.get("content")
+      if type(content) is not list:
         continue
-      bname = block.get("name")
-      if bname == "Bash":
+      ts = obj.get("timestamp")
+      for block in content:
+        if type(block) is not dict:
+          continue
+        btype = block.get("type")
+        if btype == "tool_result" and pending_git_ops:
+          tid = block.get("tool_use_id")
+          if type(tid) is str and tid in pending_git_ops:
+            use_ts, cmd, rm_ops, mv_ops = pending_git_ops.pop(tid)
+            if not block.get("is_error"):
+              text = extract_tool_result_text(block.get("content"))
+              if rm_ops:
+                removed = [
+                  unescape_git_quoted_path(m.group(1))
+                  for raw_ln in text.splitlines()
+                  for m in (GIT_RM_RESULT_LINE_RE.match(raw_ln.strip()),)
+                  if m
+                ]
+                if removed or any(op["quiet"] for op in rm_ops):
+                  yield (ts or use_ts), ("git_rm", (cmd, rm_ops, removed))
+              if mv_ops:
+                yield (ts or use_ts), ("git_mv", (cmd, mv_ops))
+          continue
+        if btype != "tool_use":
+          continue
+        bname = block.get("name")
+        if bname == "Bash":
+          payload = block.get("input")
+          if type(payload) is not dict:
+            continue
+          command = payload.get("command")
+          if type(command) is not str or not command:
+            continue
+          if len(command) <= MAX_BASH_CACHE_COMMAND_CHARS:
+            classified = bash_cache.get(command)
+            if classified is None:
+              classified = _classify_bash_command(command)
+              if len(bash_cache) >= MAX_BASH_CACHE_ENTRIES:
+                if use_lru:
+                  bash_cache.popitem(last=False)
+                else:
+                  bash_cache.clear()
+              bash_cache[command] = classified
+            elif use_lru:
+              bash_cache.move_to_end(command)
+          else:
+            classified = _classify_bash_command(command)
+          is_write, rm_ops, mv_ops = classified
+          if is_write:
+            yield ts, ("bash", command)
+          if rm_ops or mv_ops:
+            tid = block.get("id")
+            if type(tid) is str and tid:
+              pending_git_ops[tid] = (ts, command, rm_ops, mv_ops)
+          continue
+        if bname not in WRITE_TOOLS:
+          continue
         payload = block.get("input")
         if type(payload) is not dict:
           continue
-        command = payload.get("command")
-        if type(command) is not str or not command:
-          continue
-        # 純函式結果在單次掃描內 memoize，重複的唯讀 Bash 指令 O(1) 跳過
-        classified = bash_cache.get(command)
-        if classified is None:
-          classified = _classify_bash_command(command)
-          bash_cache[command] = classified
-        is_write, rm_ops, mv_ops = classified
-        if is_write:
-          emitted = True
-          yield ts, ("bash", command)
-        if rm_ops or mv_ops:
-          emitted = True
-          tid = block.get("id")
-          if type(tid) is str and tid:
-            pending_git_ops[tid] = (ts, command, rm_ops, mv_ops)
-        continue
-      if bname not in WRITE_TOOLS:
-        continue
-      payload = block.get("input")
-      if type(payload) is not dict:
-        continue
-      file_path = payload.get("file_path")
-      if type(file_path) is not str or not file_path:
-        file_path = payload.get("notebook_path")
-      if type(file_path) is str and file_path and "\x00" not in file_path:
-        emitted = True
-        yield ts, ("tool", file_path)
-    if can_mark_noop and not emitted:
-      prefix = ln[:ni]
-      if b'"input"' not in prefix and b'"tool_result"' not in prefix and b"\\u" not in prefix:
-        noop_tails.add(tail)
-  if pending_git_ops and prev_idx + 1 < len(raw_lines):
-    yield from _drain_pending_tool_results(raw_lines, prev_idx + 1, len(raw_lines), pending_git_ops)
+        file_path = payload.get("file_path")
+        if type(file_path) is not str or not file_path:
+          file_path = payload.get("notebook_path")
+        if type(file_path) is str and file_path and "\x00" not in file_path:
+          yield ts, ("tool", file_path)
 
 
 def parse_ts(ts):
@@ -1737,8 +1703,16 @@ def _resolve_move_dest_targets(sources, dest_raw, rp, repo_root, wanted, is_recu
   return exact, prefixes
 
 
+def _could_match_target_name(raw_path, wanted_names):
+  # normalize_target_path resolves only the parent, leaving an ordinary final component unchanged.
+  # A trailing slash, dot component, or tilde may change the basename during normalization.
+  name = os.path.basename(raw_path)
+  return name in wanted_names or name in ("", ".", "..") or "~" in raw_path
+
+
 def collect_writers(targets, days, repo=None, status_by_key=None, only_session=None, active_out=None):
   wanted = {str(p): p for p in targets}
+  wanted_names = {p.name for p in targets}
   writers = {str(p): {} for p in targets}
   repo_root = safe_resolve(repo) if repo else (repo_toplevel(targets[0]) if targets else None)
   home_str = str(Path.home())
@@ -1763,22 +1737,19 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
   for p in targets:
     basenames_set.update(encoded_needles(p.name))
   basenames = tuple(basenames_set)
-  bash_cache = {}
-  noop_tails = set()
+  all_needles = repo_needles + basenames
+  bash_cache = OrderedDict()
   for session_id, project_name, jsonl in session_files(days, only_session=only_session, active_out=active_out):
-    try:
-      with open(jsonl, "rb") as fh:
-        raw = fh.read()
-    except OSError:
-      continue
     repo_project_match = bool(
       encoded_repo and (project_name == encoded_repo or project_name.startswith(encoded_repo + "-"))
     )
-    if not repo_project_match and not any(n in raw for n in repo_needles) and not any(b in raw for b in basenames):
+    if not repo_project_match and not _file_contains_any_needle(jsonl, all_needles):
       continue
-    for ts, (kind, value) in iter_events(jsonl, raw_bytes=raw, _bash_cache=bash_cache, _noop_tails=noop_tails):
+    for ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache):
       hits = []
       if kind == "tool":
+        if not _could_match_target_name(value, wanted_names):
+          continue
         norm = normalize_target_path(value)
         if norm is not None:
           resolved = str(norm)
@@ -1886,7 +1857,7 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
                 dir_prefixes.append(str(rp) + "/")
         normalized_write_targets = set()
         for target_str, seg_cwd in info["write_targets"]:
-          if not target_str or "\x00" in target_str:
+          if not target_str or "\x00" in target_str or not _could_match_target_name(target_str, wanted_names):
             continue
           try:
             tp = Path(target_str).expanduser()
@@ -1945,18 +1916,15 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
   return writers
 
 
-def is_strictly_readonly_codex_rollout(raw):
-  # 保守排除：只有整份 rollout 每一行 JSON 皆可解析、具備明確唯讀證據（所有 turn_context 的
-  # sandbox_policy.type 均為 read-only，或全程處於 EnteredReviewMode..ExitedReviewMode 唯讀審查）、
-  # 且無寫檔工具事件時，才確認為純唯讀審查並排除；其餘一律保留 codex_touched。
-  try:
-    text = raw.decode("utf-8")
-  except UnicodeDecodeError:
-    return False
+def _is_strictly_readonly_codex_lines(raw_lines):
   seen_turn_context = False
   seen_entered_review = False
   seen_exited_review = False
-  for line in text.splitlines():
+  for raw_line in raw_lines:
+    try:
+      line = raw_line.decode("utf-8") if isinstance(raw_line, (bytes, bytearray)) else raw_line
+    except UnicodeDecodeError:
+      return False
     if not line.strip():
       continue
     try:
@@ -1990,6 +1958,54 @@ def is_strictly_readonly_codex_rollout(raw):
   return seen_turn_context or (seen_entered_review and seen_exited_review)
 
 
+def is_strictly_readonly_codex_rollout(raw):
+  # 保守排除：只有整份 rollout 每一行 JSON 皆可解析、具備明確唯讀證據（所有 turn_context 的
+  # sandbox_policy.type 均為 read-only，或全程處於 EnteredReviewMode..ExitedReviewMode 唯讀審查）、
+  # 且無寫檔工具事件時，才確認為純唯讀審查並排除；其餘一律保留 codex_touched。
+  try:
+    text = raw.decode("utf-8")
+  except UnicodeDecodeError:
+    return False
+  return _is_strictly_readonly_codex_lines(text.splitlines())
+
+
+def _match_codex_rollout_streaming(rollout_path, names, chunk_size=STREAM_SCAN_CHUNK_BYTES):
+  if not names:
+    return set()
+  overlap = max(len(needle) for needle, _ in names) - 1
+  remaining = list(names)
+  matched = set()
+  carry = b""
+  try:
+    with open(rollout_path, "rb") as fh:
+      while remaining:
+        chunk = fh.read(chunk_size)
+        if not chunk:
+          break
+        window = carry + chunk if carry else chunk
+        still = []
+        for needle, path in remaining:
+          if path in matched:
+            continue
+          if needle in window:
+            matched.add(path)
+          else:
+            still.append((needle, path))
+        remaining = still
+        carry = window[-overlap:] if overlap > 0 else b""
+  except OSError:
+    return set()
+  if not matched:
+    return set()
+  try:
+    with open(rollout_path, "rb") as fh:
+      if _is_strictly_readonly_codex_lines(fh):
+        return set()
+  except OSError:
+    pass
+  return matched
+
+
 def codex_touched(targets, days):
   try:
     if not CODEX_SESSIONS.exists():
@@ -2006,17 +2022,10 @@ def codex_touched(targets, days):
   for rollout_path, sm in _iter_jsonl_recursive(str(CODEX_SESSIONS)):
     if sm < cutoff or not os.path.basename(rollout_path).startswith("rollout-"):
       continue
-    try:
-      with open(rollout_path, "rb") as fh:
-        raw = fh.read()
-    except OSError:
-      continue
-    matched = {path for needle, path in names if needle in raw}
-    if not matched:
-      continue
-    if is_strictly_readonly_codex_rollout(raw):
-      continue
-    touched.update(matched)
+    remaining_names = [(n, p) for n, p in names if p not in touched]
+    if not remaining_names:
+      break
+    touched.update(_match_codex_rollout_streaming(rollout_path, remaining_names))
   return touched
 
 
@@ -2062,11 +2071,11 @@ def self_touched_repos(session_id, days):
   repos = set()
   proj_resolved = safe_resolve(PROJECTS_DIR)
   toplevel_cache = {}
-  seen_candidates = set()
-  bash_cache = {}
-  noop_tails = set()
+  seen_candidates = OrderedDict()
+  seen_bash = OrderedDict()
+  bash_cache = OrderedDict()
   for _sid, _project, jsonl in session_files(days, only_session=session_id):
-    for _ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache, _noop_tails=noop_tails):
+    for _ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache):
       if kind == "tool":
         if "\x00" in value:
           candidates = []
@@ -2088,6 +2097,13 @@ def self_touched_repos(session_id, days):
           if op["base"] is not None:
             candidates.append(op["base"])
       else:
+        if len(value) <= MAX_BASH_CACHE_COMMAND_CHARS:
+          if value in seen_bash:
+            seen_bash.move_to_end(value)
+            continue
+          if len(seen_bash) >= MAX_BASH_CACHE_ENTRIES:
+            seen_bash.popitem(last=False)
+          seen_bash[value] = None
         info = analyze_bash_command(value)
         candidates = list(bash_path_tokens(info["shell_cmd"]))
         candidates.extend(info["cd_dirs"])
@@ -2107,7 +2123,9 @@ def self_touched_repos(session_id, days):
           cand_str = str(candidate)
           if "\x00" in cand_str or cand_str in seen_candidates:
             continue
-          seen_candidates.add(cand_str)
+          if len(seen_candidates) >= MAX_SEEN_CANDIDATES:
+            seen_candidates.popitem(last=False)
+          seen_candidates[cand_str] = None
           if candidate.is_symlink() and candidate.is_dir():
             candidate = candidate.resolve()
           while candidate != candidate.parent and (not candidate.exists() or (candidate.is_symlink() and not candidate.is_dir())):

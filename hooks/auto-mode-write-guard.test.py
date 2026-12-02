@@ -129,6 +129,11 @@ class GuardTests(unittest.TestCase):
       with self.subTest(payload=payload):
         self.check(True, payload)
 
+  def test_fast_path_preserves_trailing_slash_wrapper_and_non_ascii_ws(self):
+    self.check(True, self.payload("Bash", command=f"env/ rm {self.state}"), reason="不可直接寫入")
+    self.check(False, self.payload("Bash", command=f"rm {self.state}"))
+    self.check(False, self.payload("Bash", command="ls -la /tmp"))
+
 
 if __name__ == "__main__":
   if not unittest.main(verbosity=2, exit=False).result.wasSuccessful():

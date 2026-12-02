@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, readdirSync, statSync, realpathSync, existsSync } from 'node:fs'
+import { closeSync, openSync, readSync, readFileSync, readdirSync, statSync, realpathSync, existsSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -265,7 +265,7 @@ const userSkillsRaw = scanRoot(USER_SKILLS_ROOT, 'user')
 // skills per signed-in account. CC loads only the copy for the current account, so counting
 // every copy double-books the budget (2026-09-22: two acme accounts → 8 skills counted twice).
 const SYNCED_DIR_RE = /\/skills\/synced\/([0-9a-f-]+)_([0-9a-f-]+)\//
-const currentAccountUuid: string | undefined = (() => {
+const readCurrentAccountUuid = (): string | undefined => {
   const candidates = ENV_CONFIG_DIR
     ? [join(CONFIG_DIR, '.claude.json')]
     : [join(HOME, '.claude.json'), join(CONFIG_DIR, '.claude.json')]
@@ -276,16 +276,19 @@ const currentAccountUuid: string | undefined = (() => {
     } catch {}
   }
   return undefined
-})()
+}
 const syncedDirs = [...new Set(userSkillsRaw.map(s => SYNCED_DIR_RE.exec(s.path)?.[0]).filter((d): d is string => !!d))]
 const keptSyncedDir: string | undefined = syncedDirs.length <= 1
   ? syncedDirs[0]
-  : syncedDirs.find(d => currentAccountUuid !== undefined && d.endsWith(`_${currentAccountUuid}/`))
-    ?? syncedDirs.sort((a, b) => {
-      const ma = (() => { try { return statSync(join(USER_SKILLS_ROOT, 'synced', basename(a))).mtimeMs } catch { return 0 } })()
-      const mb = (() => { try { return statSync(join(USER_SKILLS_ROOT, 'synced', basename(b))).mtimeMs } catch { return 0 } })()
-      return mb - ma
-    })[0]
+  : (() => {
+      const currentAccountUuid = readCurrentAccountUuid()
+      return syncedDirs.find(d => currentAccountUuid !== undefined && d.endsWith(`_${currentAccountUuid}/`))
+        ?? syncedDirs.sort((a, b) => {
+          const ma = (() => { try { return statSync(join(USER_SKILLS_ROOT, 'synced', basename(a))).mtimeMs } catch { return 0 } })()
+          const mb = (() => { try { return statSync(join(USER_SKILLS_ROOT, 'synced', basename(b))).mtimeMs } catch { return 0 } })()
+          return mb - ma
+        })[0]
+    })()
 const userSkills = userSkillsRaw.filter(s => {
   const dir = SYNCED_DIR_RE.exec(s.path)?.[0]
   return dir === undefined || dir === keptSyncedDir
@@ -368,7 +371,7 @@ for (const s of allRaw) {
 }
 
 const cutoff = Date.now() - argMonths * 30 * 24 * 3600 * 1000
-const invokeRe = /"name":"Skill","input":\{"skill":"([^"]+)"/g
+const INVOKE_PREFIX = Buffer.from('"name":"Skill","input":{"skill":"')
 const bareLookup = new Map<string, Skill[]>()
 const qualifiedLookup = new Map<string, Skill[]>()
 const addLookup = (map: Map<string, Skill[]>, key: string, skill: Skill): void => {
@@ -389,23 +392,88 @@ for (const s of all) {
   }
 }
 
+// Pre-resolve active-priority lookup tables so per-match resolution allocates zero arrays.
+const bareResolved = new Map<string, Skill[]>()
+for (const [k, bMatches] of bareLookup) {
+  const activeB = bMatches.filter(s => s.origin === 'user' || s.origin === 'plugin-active')
+  bareResolved.set(k, activeB.length > 0 ? activeB : bMatches)
+}
+const qualifiedResolved = new Map<string, Skill[]>()
+for (const [k, qMatches] of qualifiedLookup) {
+  const activeQ = qMatches.filter(s => s.origin === 'plugin-active')
+  qualifiedResolved.set(k, activeQ.length > 0 ? activeQ : qMatches)
+}
+const EMPTY_SKILLS: Skill[] = []
+
 function resolveInvokedSkills(raw: string): Skill[] {
   const lower = raw.toLowerCase()
   if (raw.includes(':')) {
-    const qMatches = qualifiedLookup.get(lower)
-    if (qMatches && qMatches.length > 0) {
-      const activeQ = qMatches.filter(s => s.origin === 'plugin-active')
-      return activeQ.length > 0 ? activeQ : qMatches
-    }
-    const exactBare = bareLookup.get(lower)
-    return exactBare ?? []
+    return qualifiedResolved.get(lower) ?? bareLookup.get(lower) ?? EMPTY_SKILLS
   }
-  const bMatches = bareLookup.get(lower) ?? []
-  const activeB = bMatches.filter(s => s.origin === 'user' || s.origin === 'plugin-active')
-  return activeB.length > 0 ? activeB : bMatches
+  return bareResolved.get(lower) ?? EMPTY_SKILLS
+}
+
+// Lowercasing emits at least one UTF-16 unit per input code point. Each
+// decoded code point (including a replacement character) uses at most four bytes.
+let maxNameBytes = 0
+for (const lookup of [bareLookup, qualifiedLookup]) {
+  for (const key of lookup.keys()) maxNameBytes = Math.max(maxNameBytes, key.length * 4)
+}
+const scanBuffer = Buffer.allocUnsafe(256 * 1024)
+const splitName = Buffer.allocUnsafe(maxNameBytes)
+
+// Stream in fixed 256 KiB chunks so multi-hundred-MB transcripts are counted accurately
+// with bounded RSS (and all-or-nothing per-file commits so mid-file read errors leave no partial counts).
+function readInvocations(fp: string): Map<Skill, number> {
+  const counts = new Map<Skill, number>()
+  const fd = openSync(fp, 'r')
+  try {
+    let carry = 0
+    // Undefined while searching for a prefix, otherwise bytes seen in its capture.
+    let nameBytes: number | undefined
+    let bytesRead: number
+    while ((bytesRead = readSync(fd, scanBuffer, carry, scanBuffer.length - carry, null)) > 0) {
+      const chunk = scanBuffer.subarray(0, carry + bytesRead)
+      let cursor = 0
+      while (cursor < chunk.length) {
+        if (nameBytes === undefined) {
+          const start = chunk.indexOf(INVOKE_PREFIX, cursor)
+          if (start < 0) break
+          cursor = start + INVOKE_PREFIX.length
+          nameBytes = 0
+        }
+
+        const quote = chunk.indexOf(0x22, cursor)
+        if (quote < 0) {
+          const total = nameBytes + chunk.length - cursor
+          if (total <= maxNameBytes) chunk.copy(splitName, nameBytes, cursor)
+          nameBytes = Math.min(total, maxNameBytes + 1)
+          break
+        }
+
+        const total = nameBytes + quote - cursor
+        if (total > 0 && total <= maxNameBytes) {
+          if (nameBytes > 0) chunk.copy(splitName, nameBytes, cursor, quote)
+          const raw = nameBytes > 0 ? splitName.toString('utf8', 0, total) : chunk.toString('utf8', cursor, quote)
+          for (const s of resolveInvokedSkills(raw)) counts.set(s, (counts.get(s) ?? 0) + 1)
+        }
+        // An empty capture fails the match. Its quote may start a new prefix.
+        cursor = total === 0 ? quote : quote + 1
+        nameBytes = undefined
+      }
+
+      // Only a partial prefix can matter between chunks outside a capture.
+      carry = nameBytes === undefined ? Math.min(chunk.length - cursor, INVOKE_PREFIX.length - 1) : 0
+      if (carry > 0) chunk.copy(scanBuffer, 0, chunk.length - carry)
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return counts
 }
 
 function scanProjects(): void {
+  if (all.length === 0) return
   let projects: string[] = []
   try {
     if (!statSync(PROJECTS_ROOT).isDirectory()) return
@@ -427,18 +495,14 @@ function scanProjects(): void {
       const fp = join(projPath, f)
       let fst
       try { fst = statSync(fp) } catch { continue }
-      if (fst.mtimeMs < cutoff) continue
-      let content: string
-      try { content = readFileSync(fp, 'utf8') } catch { continue }
-      invokeRe.lastIndex = 0
-      let m: RegExpExecArray | null
-      while ((m = invokeRe.exec(content)) !== null) {
-        const matches = resolveInvokedSkills(m[1])
-        for (const s of matches) {
-          s.invokes++
-          const iso = new Date(fst.mtimeMs).toISOString().slice(0, 10)
-          if (!s.lastInvoke || iso > s.lastInvoke) s.lastInvoke = iso
-        }
+      if (!fst.isFile() || fst.mtimeMs < cutoff) continue
+      let counts: Map<Skill, number>
+      try { counts = readInvocations(fp) } catch { continue }
+      if (counts.size === 0) continue
+      const iso = new Date(fst.mtimeMs).toISOString().slice(0, 10)
+      for (const [s, count] of counts) {
+        s.invokes += count
+        if (!s.lastInvoke || iso > s.lastInvoke) s.lastInvoke = iso
       }
     }
   }

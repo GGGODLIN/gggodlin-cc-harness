@@ -884,6 +884,47 @@ class FileSnapshotPrecheck(GateCase):
     self.assertIsNone(allowed)
     self.assertEqual(len(self.claim_files()), 1)
 
+  def test_rba_finished_workflow_journal_allowed_but_running_or_unknown_denied(self):
+    # 邊界案例：已結束 workflow 的 journal 不是活動對話紀錄；執行中、狀態不明或檔案異常仍擋。
+    root = Path(tempfile.mkdtemp(prefix=".claude-svgate-", dir=str(Path.home())))
+    try:
+      session_dir = root / "projects" / "-Users-x-proj" / "sess-1"
+      journals = {}
+      for run, status in (("wf_done-1", "completed"), ("wf_kill-2", "killed"), ("wf_live-3", None), ("wf_odd-4", "running"), ("wf_bad-5", "BROKEN")):
+        journal = session_dir / "subagents" / "workflows" / run / "journal.jsonl"
+        journal.parent.mkdir(parents=True)
+        journal.write_text('{"type":"launched"}\n')
+        journals[run] = journal
+        if status is None:
+          continue
+        run_file = session_dir / "workflows" / f"{run}.json"
+        run_file.parent.mkdir(parents=True, exist_ok=True)
+        run_file.write_text("{not json" if status == "BROKEN" else json.dumps({"status": status}))
+
+      def gate(prompt):
+        tool_input = {
+          "subagent_type": "skill-verify-auditor",
+          "description": "skill-verify:research-before-answer audit draft",
+          "prompt": prompt,
+        }
+        return self.verdict(self.run_gate("pre-agent", self.agent_payload(tool_input)))
+
+      for run in ("wf_live-3", "wf_odd-4", "wf_bad-5"):
+        verdict, reason = gate(f"證據在 {journals[run]} 第 3 行")
+        self.assertEqual(verdict, "deny", f"{run} must stay denied")
+        self.assertIn("活動對話紀錄檔", reason)
+      # 同一個 prompt 同時帶完成的 journal 與真的對話紀錄，仍要擋。
+      verdict, _ = gate(f"讀 {journals['wf_done-1']} 與 {session_dir.parent / 'sess-1.jsonl'}")
+      self.assertEqual(verdict, "deny")
+      self.assertEqual(self.claim_files(), [], "攔截不得消耗單次額度")
+      allowed, _ = gate(f"證據在 {journals['wf_done-1']} 第 3 行")
+      self.assertIsNone(allowed, "completed workflow journal must be allowed")
+      # 同回合第二次派工會被單次額度擋下，這裡只驗不是因為活動對話紀錄被擋。
+      _, reason = gate(f"證據在 {journals['wf_kill-2']} 第 3 行")
+      self.assertNotIn("活動對話紀錄檔", reason or "", "killed workflow journal must not be treated as live transcript")
+    finally:
+      shutil.rmtree(root, ignore_errors=True)
+
   def test_rba_post_agent_violations_emits_sidecar_sync_reminder_and_compliant_stays_silent(self):
     tool_input = {
       "subagent_type": "skill-verify-auditor",

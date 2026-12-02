@@ -1,6 +1,6 @@
 ---
 name: e2e-route
-description: Use when 自然語言要求探索／固化瀏覽器 E2E、擴案例、依文件與 code 確認應有行為、保護 fork 補丁或續做既有行為契約回歸；包含已指定 Playwright／TesterArmy、同題確認案例、重跑與改選工具，也用於手動 /e2e-route。Do not use for 使用者手動點名子 skill、單元或純 API 測試、一次性 UI 驗收、只修普通紅燈測試、工具研究、skill 設計或只討論未要求執行。
+description: Use when 自然語言要求探索／固化瀏覽器 E2E、擴案例、確認文件／fork 補丁行為或跑既有行為契約回歸（含已指定 Playwright／TesterArmy），或手動 /e2e-route。Do not use for 手動點名子 skill、純單測／API 測試、一次性 UI 驗收或普通紅燈除錯。
 ---
 
 # E2E 工具選擇

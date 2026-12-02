@@ -293,13 +293,38 @@ LIVE_TRANSCRIPT_JSONL_RE = re.compile(
 RBA_VIOLATION_RE = re.compile(r"(?m)^\s*(?:VERDICT:\s*VIOLATIONS\b|R\d+:\s*FAIL\b)")
 
 
+WORKFLOW_JOURNAL_RE = re.compile(r"^(?P<session_dir>.+)/subagents/workflows/(?P<run>wf_[A-Za-z0-9-]+)/journal\.jsonl$")
+WORKFLOW_TERMINAL_STATUSES = {"completed", "killed", "failed"}
+
+
+def is_finished_workflow_journal(raw_path):
+  # 已結束 workflow 的 journal 不再變動，不是活動對話紀錄（避免誤擋已結束 workflow journal）。
+  # journal.jsonl 在 workflow 執行中也會逐筆寫入；只有同 session 的 workflows/<run>.json 存在且狀態已結束才算完成。
+  # 判不出來一律當成活動紀錄（安全型 gate 的 fail closed）。
+  match = WORKFLOW_JOURNAL_RE.match(os.path.expanduser(raw_path))
+  if match is None:
+    return False
+  run_file = Path(match.group("session_dir")) / "workflows" / f"{match.group('run')}.json"
+  try:
+    metadata = run_file.lstat()
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+      return False
+    status = json.loads(run_file.read_text(encoding="utf-8")).get("status")
+  except (OSError, ValueError, AttributeError):
+    return False
+  return status in WORKFLOW_TERMINAL_STATUSES
+
+
 def validate_rba_no_live_transcript(skill, tool_input):
   if skill != "research-before-answer":
     return None
   prompt = tool_input.get("prompt")
   if not isinstance(prompt, str) or ".jsonl" not in prompt:
     return None
-  match = LIVE_TRANSCRIPT_JSONL_RE.search(prompt)
+  match = next(
+    (m for m in LIVE_TRANSCRIPT_JSONL_RE.finditer(prompt) if not is_finished_workflow_journal(m.group(0))),
+    None,
+  )
   if match is None:
     return None
   return (

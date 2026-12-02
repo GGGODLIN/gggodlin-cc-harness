@@ -1,0 +1,11 @@
+{
+  "name": "diff-lint-new",
+  "private": true,
+  "type": "module",
+  "description": "Report only type-aware lint violations a change introduces, compared with a git base.",
+  "dependencies": {
+    "eslint": "10.15.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.73.0"
+  }
+}

@@ -389,6 +389,9 @@ def parse_verdicts(content):
   for v in data['verdicts']:
     if v.get('verdict') not in ('keep', 'demote', 'kill'):
       raise RuntimeError(f'bad verdict value: {v.get("verdict")!r}')
+    # 沒有項目名的 kill／demote，gate 端永遠對不到去處，票會關不掉；當成判官回件壞掉、走未審路徑
+    if not isinstance(v.get('item'), str) or not v['item'].strip():
+      raise RuntimeError(f'verdict item missing or empty: {v!r}'[:200])
   return data
 
 

@@ -1627,6 +1627,19 @@ printf '%s\n' 'worktree version' >> "$REPO/agents/good.md"
 OUTPUT="$FIXTURE/only-same-path-staged.json"
 run_gate "$REPO" "git commit --only -m 'clobber staged' -- agents/good.md" "$OUTPUT"
 assert_denial_reason 'strict --only denies overwriting a path already staged in shared index' "$OUTPUT" 'already staged in shared index'
+assert_denial_reason 'already-staged denial warns against running git commit without pathspec' "$OUTPUT" 'do NOT run git commit without pathspec'
+assert_denial_reason 'already-staged denial mentions git restore --staged and git add -N for new files' "$OUTPUT" 'git add -N'
+
+OUTPUT="$FIXTURE/only-missing-path.json"
+run_gate "$REPO" "git commit --only -m 'missing path' -- agents/does-not-exist.md" "$OUTPUT"
+assert_denial_reason 'non-staged --only error also warns against pathspec-less commit' "$OUTPUT" 'do NOT run git commit without pathspec'
+if jq -r '.hookSpecificOutput.permissionDecisionReason // ""' "$OUTPUT" | grep -Fq 'git restore --staged'; then
+  echo "FAIL: non-staged --only error should not suggest git restore --staged" >&2
+  FAIL=$((FAIL + 1))
+else
+  echo "PASS: non-staged --only error does not suggest git restore --staged"
+  PASS=$((PASS + 1))
+fi
 
 # 11. P1-4 regression: skills/*/friction-log.md prose citing retired agent name is ignored by validator
 new_fixture

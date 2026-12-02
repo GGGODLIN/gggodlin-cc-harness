@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 HOOK = Path(__file__).with_name("auto-mode-inject.py")
 MODE = HOOK.parents[1] / "scripts" / "auto-mode" / "mode.py"
 sys.path.insert(0, str(MODE.parent))
-from decision import DOWNWEIGHTED_ACTIONS, WEB_GPT_PRO  # noqa: E402
+from decision import CONTEST_PUBLISHING_ACTIONS, DOWNWEIGHTED_ACTIONS, WEB_GPT_PRO  # noqa: E402
 SESSION = "11111111-1111-4111-8111-111111111111"
 EVENT = "22222222-2222-4222-8222-222222222222"
 
@@ -57,25 +58,73 @@ class InjectionTests(unittest.TestCase):
       return ""
     output = json.loads(result.stdout)["hookSpecificOutput"]
     self.assertEqual(output["hookEventName"], "UserPromptSubmit")
-    return output["additionalContext"]
+    context = output["additionalContext"]
+    self.assertTrue(context, "注入封包必須包含規則文字")
+    return context
 
   def test_injects_while_on_and_is_silent_while_off(self):
     self.assertEqual(self.submit(), "")
     self.set_mode(True)
     context = self.submit()
+    self.assertNotEqual(context, "")
     for text in (
         "自動模式已開啟", "decision.py decide", "選單標示的推薦", "既有的『沒回覆就走 X』預設",
         "兩者皆無就照一般模式問", "壓低清單優先", "留本機分支", "Codex Astra",
-        "預檢確認個人工作區", "records.py append", "同回合批次", "結案前", "records.py closeout",
+        "Pro 優先", "無個人 Pro 時允許公司備援走材料模式",
+        "records.py append", "同回合批次", "結案前", "records.py closeout",
         "呼叫 review-spec Tier 3 finalize 時帶 --task <本任務 task>", "壓低在前", "records.py stats",
         WEB_GPT_PRO, *DOWNWEIGHTED_ACTIONS,
     ):
       self.assertIn(text, context)
+    self.assertNotIn("確認個人工作區", context)
     self.env["HC_TERMINAL_ID"] = "fixture-terminal"
     self.set_mode(True)
     self.assertEqual(self.submit(), context)
     self.set_mode(False)
     self.assertEqual(self.submit(), "")
+
+  def test_injected_decide_example_runs_on_stdin(self):
+    self.set_mode(True)
+    context = self.submit()
+    command = re.search(
+      r"^python3 -IB ~/\.claude/scripts/auto-mode/decision\.py decide <<< '([^'\n]+)'$",
+      context, re.MULTILINE,
+    )
+    self.assertIsNotNone(command, "注入文字缺少可複製的一行 decide 範例")
+    example_json = command.group(1)
+    example = json.loads(example_json)
+    # 範例會被照抄；帶比賽前提欄位等於替對外送件預填「驗收已過」。
+    self.assertNotIn(example["action"], CONTEST_PUBLISHING_ACTIONS)
+    self.assertNotIn("local_acceptance", example)
+    self.assertNotIn("remaining_daily_submissions", example)
+    result = subprocess.run(
+      [sys.executable, "-IB", str(MODE.with_name("decision.py")), "decide"],
+      input=example_json + "\n", env=self.env, text=True, capture_output=True, timeout=5,
+    )
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertEqual(json.loads(result.stdout), {"decision": "allow-auto", "context_mode": None})
+
+  def test_injected_rule_covers_recommendations_and_human_approvals(self):
+    self.set_mode(True)
+    context = self.submit()
+    for topic, fragments in (
+        ("推薦", ("能推薦就標「推薦」", "只有偏好或取捨無從判斷時才省略")),
+        ("同則先做再問", ("同一則訊息中，先照推薦處理可自決的題並寫紀錄", "只問仍需真人回覆的題")),
+        ("放行後寫回", ("使用者放行被壓低的動作後，立即用", "寫回（執行前或同時）",
+                   "records.py review --id <該筆 ID> --reply changed --changed-value '<核准的動作>'")),
+        ("寄信與上游 PR", ("寄信照舊壓低", "同批一次列出所有草稿、寄件帳號與收件人",
+                        "使用者確認一次後整批寄出",
+                        "上游 PR 依 ~/.claude/rules/common/git-workflow.md「上游貢獻首次公開前先審再問」")),
+        ("保留停點", ("批次實驗挑補丁訪談", "retro 第 5 步主項", '"stop_kind": "reserved"',
+                    "照一般模式一題一題問")),
+        ("展示影片平台", ("contest-demo-video-upload 只用於上傳展示影片至指定平台，"
+                        "其他平台的影片上傳用 publish-outward（壓低）。",)),
+        ("真錢包", ("spend-money（壓低）涵蓋花錢與任何動用真錢包的操作（簽名、轉帳、儲值、主網部署、付費方案），"
+                  "即使不扣款也適用。",)),
+    ):
+      with self.subTest(topic=topic):
+        for fragment in fragments:
+          self.assertIn(fragment, context)
 
   def test_override_only_for_recommendation_or_default_not_downweighted(self):
     self.set_mode(True)
@@ -86,15 +135,20 @@ class InjectionTests(unittest.TestCase):
 
   def test_corrupt_or_unreadable_state_is_silent(self):
     self.set_mode(True)
-    self.assertIn("自動模式已開啟", self.submit())
+    context = self.submit()
+    self.assertNotEqual(context, "")
+    self.assertIn("自動模式已開啟", context)
     state = self.root / "logs" / "auto-mode" / "modes" / f"session-{SESSION}.json"
+    valid_state = state.read_text(encoding="utf-8")
     for corrupt in ('{"enabled":true,', '{"enabled":"true","applied_events":[]}'):
       with self.subTest(corrupt=corrupt):
         state.write_text(corrupt, encoding="utf-8")
         self.assertEqual(self.submit(), "")
-    state.write_text('{"enabled":true,"applied_events":[]}', encoding="utf-8")
+    state.write_text(valid_state, encoding="utf-8")
     state.chmod(0o644)
     self.assertEqual(self.submit(), "")
+    state.chmod(0o600)
+    self.assertEqual(self.submit(), context)
 
   def test_main_session_notification_turns_inject_while_on(self):
     self.set_mode(True)

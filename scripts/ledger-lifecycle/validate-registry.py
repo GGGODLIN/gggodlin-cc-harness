@@ -106,7 +106,11 @@ def validate_registry(registry: Any) -> list[dict[str, Any]]:
                             if not isinstance(value, str) or not value.strip():
                                 errors.append(diagnostic(index, f"{field}.value", "type", "value must be a non-empty string for state unit"))
                         elif unit_key in NUMERIC_UNITS:
-                            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                            if (
+                                isinstance(value, bool)
+                                or not isinstance(value, (int, float))
+                                or (isinstance(value, float) and not math.isfinite(value))
+                            ):
                                 errors.append(diagnostic(index, f"{field}.value", "type", "value must be a finite number for numeric unit"))
         action = entry.get("action")
         if pure_log:

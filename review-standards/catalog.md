@@ -27,6 +27,7 @@
 | pr-review-baseline-efficiency | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Efficiency——不必要的工作、漏掉的並行、熱路徑膨脹、重複的 no-op 更新、TOCTOU 預檢、記憶體、過寬的操作 | `review-standards/pr-review-baseline-efficiency.md` | 必套 |
 | pr-review-baseline-design-decay | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Design Decay——diff 看得到的維護性衰退：發散式修改、散彈式修改、依賴方向、過早抽象的三種形態、假 refactor、檔案規模 | `review-standards/pr-review-baseline-design-decay.md` | 必套 |
 | pr-review-baseline-dependency-bumps | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Dependency Bumps——diff 觸及 package.json、lockfile 或版本檔時：讀 changelog、一次一個依賴、看 lockfile diff | `review-standards/pr-review-baseline-dependency-bumps.md` | 必套 |
+| pr-review-baseline-failure-modes | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Failure Modes——依 diff 觸及表面套用 `~/.claude/references/failure-mode-taxonomy.md` 七類探針（優先掃 F1 時序快照過期含 F1.6、F5 多入口漂移、F2／F4／F6 邊界與失敗路徑） | `review-standards/pr-review-baseline-failure-modes.md` | 必套 |
 | python-security | 角色：python-reviewer。路徑樣式 `**/auth*/**`、`**/api/**`、`**/db/**`、`**/settings*.py`；主題：Python 碼碰到 SQL、shell、檔案路徑、eval／exec、反序列化、YAML、加密、憑證 | `review-standards/python-security.md` | 選用 |
 | python-error-handling | 角色：python-reviewer。路徑樣式 `**/*.py`；主題：try／except、資源釋放、吞掉失敗的流程 | `review-standards/python-error-handling.md` | 選用 |
 | python-typing-and-idioms | 角色：python-reviewer。路徑樣式 `**/*.py`；主題：型別標註、Pythonic 寫法、PEP 8 | `review-standards/python-typing-and-idioms.md` | 選用 |

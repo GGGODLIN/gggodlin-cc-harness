@@ -22,7 +22,7 @@ class CodeSearchRootGateTest(unittest.TestCase):
   def tearDown(self):
     shutil.rmtree(self.temp_root, ignore_errors=True)
 
-  def run_hook(self, command, tool_name='Bash', extra_env=None):
+  def run_hook(self, command, tool_name='Bash', extra_env=None, tool_input=None):
     env = {
       'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
       'HOME': os.environ.get('HOME', str(self.temp_root)),
@@ -34,7 +34,7 @@ class CodeSearchRootGateTest(unittest.TestCase):
       'hook_event_name': 'PreToolUse',
       'session_id': 'code-search-test',
       'tool_name': tool_name,
-      'tool_input': {'command': command},
+      'tool_input': {'command': command} if tool_input is None else tool_input,
     }
     res = subprocess.run(
       [sys.executable, '-I', str(HOOK)],
@@ -125,7 +125,7 @@ class CodeSearchRootGateTest(unittest.TestCase):
       ),
       (
         'for-loop-claude-projects-command-grep',
-        'for d in ~/.claude/projects ~/.claude-team-*/projects; do command grep -rl foo "$d"; done',
+        'for d in ~/.claude/projects ~/.claude-alt-*/projects; do command grep -rl foo "$d"; done',
       ),
       (
         'py-dash-c-rglob-claude-root',
@@ -322,7 +322,177 @@ class CodeSearchRootGateTest(unittest.TestCase):
       with self.subTest(label=label):
         self.assertEqual(self.run_hook(cmd), '')
 
+  def test_historical_home_subdirectory_scans_allow(self):
+    cases = {
+      'fixture-case-01': '''python3 - <<'PY'
+import os, json
+from pathlib import Path
+
+home = Path.home()
+
+print("=== E. ~/.pi/agent/extensions/*.ts headers ===")
+for name in ["length-resume.ts", "quota-retry.ts", "agent-state.ts"]:
+    p = home / ".pi/agent/extensions" / name
+    if p.exists():
+        lines = p.read_text(errors="replace").splitlines()
+        print(f"--- {name} ({len(lines)} lines) ---")
+        for l in lines[:18]:
+            print("  ", l)
+
+print("\\n=== F. ~/.config/example-app/mods vs installed.json & frame/ ===")
+happ = home / ".config/example-app"
+installed = json.loads((happ / "installed.json").read_text())
+mods = sorted(p.name for p in (happ / "mods").iterdir() if p.is_dir())
+not_in_installed = [m for m in mods if m not in installed]
+print(f"  mods total={len(mods)}, installed keys={len(installed)}, mods not in installed.json={not_in_installed}")
+for m in not_in_installed:
+    d = happ / "mods" / m
+    files = sorted(p.name for p in d.iterdir())[:8]
+    print(f"    {m}: {files}")
+
+print("\\n=== G. ~/.agents/skills vs ~/.claude/skills & ~/.pi/agent/skills & ~/.codex/skills ===")
+ag_skills = set(p.name for p in (home / ".agents/skills").iterdir())
+cl_skills = set(p.name for p in (home / ".claude/skills").iterdir())
+pi_skills = set(p.name for p in (home / ".pi/agent/skills").iterdir())
+cx_skills = set(p.name for p in (home / ".codex/skills").iterdir())
+print(f"  counts: .agents={len(ag_skills)}, .claude={len(cl_skills)}, .pi={len(pi_skills)}, .codex={len(cx_skills)}")
+ag_unreferenced = sorted(ag_skills - cl_skills - pi_skills - cx_skills)
+print(f"  .agents/skills not in .claude/.pi/.codex ({len(ag_unreferenced)}): {ag_unreferenced}")
+# Check if ~/.claude/skills has symlinks into ~/.agents/skills
+cl_to_ag = []
+for p in (home / ".claude/skills").iterdir():
+    if p.is_symlink() and ".agents" in os.readlink(p):
+        cl_to_ag.append(p.name)
+print(f"  .claude/skills symlinks into .agents ({len(cl_to_ag)}): {sorted(cl_to_ag)[:15]}")
+
+print("\\n=== H. ~/.claude-fresh & ~/.claude-test-fresh & ~/.claude.json.bak* ===")
+w27_dir = Path("/Users/example/Desktop/projects/example-repo/waves/wave27-example")
+for pat in [".claude-fresh", ".claude-test-fresh", ".claude.json.bak"]:
+    found = False
+    for f in w27_dir.rglob("*.md"):
+        if pat in f.read_text(errors="replace"):
+            found = True
+            break
+    print(f"  {pat} mentioned: {found}")
+PY''',
+      'fixture-case-02': '''python3 - <<'PY'
+import subprocess, re
+from pathlib import Path
+
+# 1. Search ccsi for actual Skill tool invocation or slash command usage
+r = subprocess.run(["ccsi", "search", '"[Skill] example-skill"', "-k", "10"], capture_output=True, text=True)
+print("=== ccsi [Skill] example-skill ===")
+print(r.stdout.strip() or "(0 hits)")
+
+r2 = subprocess.run(["ccsi", "search", '"/example-skill"', "-k", "10"], capture_output=True, text=True)
+print("=== ccsi /example-skill ===")
+print(r2.stdout.strip() or "(0 hits)")
+
+# 2. Check latest skill-trigger-health or local-analysis reports under ~/code/example-repo/
+si = Path.home() / "code/example-repo"
+hits = []
+for p in sorted(si.glob("output/**/skill-trigger*"), reverse=True)[:3]:
+    txt = p.read_text(errors="replace")
+    for i, line in enumerate(txt.splitlines(), 1):
+        if "example-skill" in line:
+            hits.append((str(p), i, line.strip()[:160]))
+print("=== example-repo skill-trigger reports ===")
+for h in hits[:10]:
+    print(" ", h)
+if not hits:
+    # check ~/.claude/logs/skill-* or ~/.claude/scripts/
+    r3 = subprocess.run(["command", "grep", "-rn", '"skill":"example-skill"', str(Path.home() / ".claude/logs")], capture_output=True, text=True)
+    print("  ~/.claude/logs skill invoke hits:", len(r3.stdout.splitlines()))
+    if r3.stdout.strip():
+        print(r3.stdout[:400])
+
+# 3. Check git log of ~/.claude/skills/example-skill
+g = subprocess.run(["git", "-C", str(Path.home() / ".claude"), "log", "--oneline", "-5", "--", "skills/example-skill"], capture_output=True, text=True)
+print("=== git log ~/.claude/skills/example-skill ===")
+print(g.stdout.strip())
+PY''',
+    }
+    for label, command in cases.items():
+      with self.subTest(label=label):
+        self.assertEqual(self.run_hook(command), '')
+
+  def test_single_existing_file_target_is_not_a_history_root(self):
+    # 邊界案例：根目錄比對放寬成 `.claude[^\s/]*` 後，
+    # 一般設定檔 ~/.claude.json 也被當成歷史根目錄。搜尋單一既存一般檔案不會遞迴，放行；其餘照擋。
+    home = self.temp_root / 'home'
+    (home / '.claude' / 'projects').mkdir(parents=True)
+    (home / '.claude-alt').mkdir()
+    (home / '.claude.json').write_text('{"fixture": 1}\n', encoding='utf-8')
+    (home / '.claude-linked.json').symlink_to(home / '.claude', target_is_directory=True)
+    env = {'HOME': str(home)}
+    allowed = {
+      'grep on ~/.claude.json': "command grep -rn -i 'fixture' ~/.claude.json 2>/dev/null | head",
+      'grep on $HOME/.claude.json': 'command grep -rn fixture "$HOME/.claude.json"',
+      'rg on ~/.claude.json': 'rg fixture ~/.claude.json',
+    }
+    for label, command in allowed.items():
+      with self.subTest(label=label):
+        self.assertEqual(self.run_hook(command, extra_env=env), '')
+    denied = {
+      'directory root': 'command grep -rn fixture ~/.claude',
+      'sibling config dir': 'command grep -rn fixture ~/.claude-alt',
+      'missing file stays fail-closed': 'command grep -rn fixture ~/.claude-missing.json',
+      'symlink to a directory': 'command grep -rn fixture ~/.claude-linked.json',
+      'file next to a directory root': 'command grep -rn fixture ~/.claude.json ~/.claude',
+    }
+    for label, command in denied.items():
+      with self.subTest(label=label):
+        output = self.run_hook(command, extra_env=env)
+        self.assertTrue(output)
+        self.assertEqual(json.loads(output)['hookSpecificOutput']['permissionDecision'], 'deny')
+
+  def test_home_walk_boundaries(self):
+    cases = [
+      # 程式碼不含 `.claude` 字樣時本 gate 不檢查；這次只縮小誤擋，不新增對整個家目錄遞迴的攔截。
+      ('home-rglob-legacy-allow', 'Path.home().rglob("*.jsonl")', False),
+      ('home-glob-legacy-allow', 'Path.home().glob("**/*.jsonl")', False),
+      ('home-alias-glob-legacy-allow', 'home = Path.home(); pattern = "**/*.jsonl"; home.glob(pattern=pattern)', False),
+      ('home-glob-claude', 'Path.home().glob(".claude/**/*")', True),
+      ('claude-rglob', '(Path.home() / ".claude").rglob("*.jsonl")', True),
+      ('claude-alias-rglob', 'home = Path.home(); root = home / ".claude"; root.rglob("*.jsonl")', True),
+      ('claude-projects-glob', '(Path.home() / ".claude" / "projects").glob("*.jsonl")', True),
+      ('claude-projects-dynamic-pattern', 'root = Path.home() / ".claude/projects"; root.glob(pattern())', True),
+      ('claude-variant-walk', 'root = Path.home() / ".claude-alt" / "projects"; os.walk(root)', True),
+      ('claude-variant-shallow-glob-legacy-allow', 'Path.home().glob(".claude-*/projects/*")', False),
+      ('codex-history-not-exempt-from-legacy-check', 'claude = Path.home() / ".claude"; (Path.home() / ".codex/sessions").rglob("*.jsonl")', True),
+      ('pi-history-not-exempt-from-legacy-check', 'claude = Path.home() / ".claude"; os.walk(Path.home() / ".pi/agent/sessions")', True),
+      ('history-lookup-policy-preserved', 'glob.glob(os.path.expanduser("~/.codex/sessions/2026/11/*/*.jsonl"))', False),
+      ('literal-module-home-policy-preserved', 'glob.glob("/Users/example/**/target.py", recursive=True)', False),
+      ('shallow-root-discovery-policy-preserved', 'Path.home().glob(".claude*/projects")', False),
+      ('mixed-roots', 'home = Path.home(); repo = home / "code/example"; repo.rglob("*.py"); (home / ".claude").rglob("*.jsonl")', True),
+      ('parent-traversal', 'root = Path.home() / "code" / ".." / ".claude"; root.rglob("*.jsonl")', True),
+      ('ambiguous-reassignment', 'root = Path.home() / "code"; root = Path.home() / ".claude"; root.rglob("*.jsonl")', True),
+      ('home-shallow', 'Path.home().glob("*.md")', False),
+      ('home-bounded-glob', 'Path.home().glob("code/example/**/*.py")', False),
+      ('claude-hooks-rglob', 'root = Path.home() / ".claude/hooks"; root.rglob("*.py")', False),
+      ('projects-name-in-repo', 'root = Path.home() / "code/example/projects"; root.rglob("*.py")', False),
+      # 邊界案例：只對歷史目錄查狀態，glob 落在家目錄具體子目錄。
+      ('nonrecursive-subdir-with-projects-stat', 'h = Path.home(); r = h / ".app/home/.config/app"; p = h / ".claude/projects"; p.exists(); sorted((r / "routing").glob("2026-11-2*.jsonl"))', False),
+      ('nonrecursive-projects-glob', 'h = Path.home(); p = h / ".claude/projects"; sorted(p.glob("*"))', True),
+      ('nonrecursive-claude-root-projects-pattern', 'h = Path.home(); sorted((h / ".claude").glob("projects/*/*.jsonl"))', True),
+      # 送審顧問反例：未展開的環境變數不能當成具體子目錄。
+      ('expandvars-unresolved-subdir', 'os.environ["D"] = ".claude/projects"; root = os.path.expandvars("$HOME/$D"); glob.glob(root + "/*")', True),
+      ('nonrecursive-codex-sessions-glob', 'claude = Path.home() / ".claude/projects"; sorted((Path.home() / ".codex/sessions").glob("*/*.jsonl"))', True),
+    ]
+    for label, code, deny in cases:
+      with self.subTest(label=label):
+        command = f"python3 - <<'PY'\nimport glob, os\nfrom pathlib import Path\n{code}\nPY"
+        out = self.run_hook(command)
+        if deny:
+          self.assertTrue(out)
+          self.assertEqual(json.loads(out)['hookSpecificOutput']['permissionDecision'], 'deny')
+        else:
+          self.assertEqual(out, '')
+
   def test_self_lifecycle_and_pathological_audit_targets(self):
+    for tool_name, target in (('Write', HOOK), ('Edit', Path(__file__).resolve())):
+      with self.subTest(lifecycle=tool_name):
+        self.assertEqual(self.run_hook('', tool_name=tool_name, tool_input={'file_path': str(target)}), '')
     self.assertEqual(
       self.run_hook('grep -rn "x" ~/.claude', extra_env={'CODE_SEARCH_GATE_DISABLE': '1'}),
       '',

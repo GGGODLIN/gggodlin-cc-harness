@@ -12,7 +12,7 @@ Threat model: 提示型、防漂移，只協助誠實但可能忘記回查 memor
   4. **第四腿 Experiential Jev (`:free`)**：前三腿失敗或冷卻時，直連 `https://api.experientiallabs.ai/v1/systemone` 問 `type-safe/jev-latest:free`（Keychain `experiential-api-key`，逾時 1.2 秒）。
   5. **第五腿 Drex（2026-10-17 加）**：前四腿皆失敗／冷卻時，同一題同一門檻改問 nace `drex-v2.0`（`https://console.nace.ai/v1/systemone`，Keychain `nace-api-key`，逾時 1.2 秒）。五腿都失敗才記 `unavailable`。選 v2.0 的依據與數字在 hook 檔頭註解。
 - `UserPromptSubmit` command hook：本機消費上一人類回合的 pending，送 `additionalContext`。不叫 API、不喚醒 idle session、不要求新回合只回 skip。通知／peer／工具結果不消費。
-- 手動 checkpoint 與自動消費共用 `memory_reminder_common.py` 的簡短記憶 checklist 與 `hooks/state/long_injected_<session>` 紀錄讀取。自動入口一律送簡短 checklist 並指路在需要寫入前先讀 `feedback_memory_cluster_maintenance.md` 的 Tier 1；完整 Tier 1 僅由手動 `checkpoint-judge.sh` 注入並記錄 `long_injected_<session>`。原手動觸發、block、Git closeout 與 trigger sentinel 不共用給自動入口。
+- 自動入口用 `memory_reminder_common.py` 的簡短記憶 checklist，指路在需要寫入前先讀 `feedback_memory_cluster_maintenance.md` 的 Tier 1。手動 `checkpoint-judge.sh` 只共用 `hooks/state/long_injected_<session>` 的讀取；它改用 Stop `additionalContext` 送 3～4 行指路短句，不再注入完整 Tier 1，也不再寫 `long_injected_<session>`。原手動觸發、Git closeout 與 trigger sentinel 不共用給自動入口。
 - agent 身分靠 payload `agent_id`／`agent_type` 與 subagents 路徑；不以 `CLAUDE_CODE_CHILD_SESSION` 排除，因為 Native 2.1.289 的 root SDK session 也帶 `1`（隔離 harness 已驗）。不是全部外部 worker CLI 的可靠身分識別。
 - 適用整機 Claude Code 主 session（2026-10-19 KEEP 結案後拿掉 trial 期間的個人目錄白名單與公司字樣過濾，比照 T1-evidence-level）；含金鑰／私鑰的敏感封包、使用者明示不要記、明確要求 memory／closeout、或觀察到 memory 寫入的回合不送。沒有語意 keyword 前置篩選。
 

@@ -96,11 +96,12 @@ status_for() {
   grep -F "$path" "$output" | awk '{print $1}' | sort -u | tr '\n' ','
 }
 
-mkdir -p "$TMP/wiki"
+mkdir -p "$TMP/wiki" "$TMP/glob-home/Desktop/projects/sample-bench-repo/scripts"
 : > "$TMP/wiki/a.md"
 : > "$TMP/wiki/b.md"
 : > "$TMP/wiki/c.md"
 : > "$TMP/wiki/cheap-coding-agent-subscription-landscape.md"
+: > "$TMP/glob-home/Desktop/projects/sample-bench-repo/scripts/bench_fixture.py"
 
 multi_hits=$(coverage_hits 'pointer → [[a]] + [[b]] wiki' "$TMP/wiki" | sort | tr '\n' ',')
 merged_hits=$(coverage_hits 'pointer → 已併入 [[c]]（2026-07-17）' "$TMP/wiki")
@@ -108,8 +109,8 @@ path_regex_line=$(grep -F "PATH_RE='" "$AUDIT")
 path_regex=$(printf '%s\n' "$path_regex_line" | sed -E "s/^PATH_RE='([^']+)'$/\\1/")
 marker_line=$(grep -F "/usr/bin/grep -qE '" "$AUDIT")
 marker_regex=$(printf '%s\n' "$marker_line" | sed -E "s/.*grep -qE '([^']+)'.*/\\1/")
-existing_glob='~/Desktop/projects/hook-llm-bench/scripts/bench_*.py'
-missing_glob='~/Desktop/projects/hook-llm-bench/scripts/no-such-bench_*.py'
+existing_glob='~/Desktop/projects/sample-bench-repo/scripts/bench_*.py'
+missing_glob='~/Desktop/projects/sample-bench-repo/scripts/no-such-bench_*.py'
 extracted_existing=$(printf 'source: %s\n' "$existing_glob" | grep -oE "$path_regex")
 extracted_missing=$(printf 'source: %s\n' "$missing_glob" | grep -oE "$path_regex")
 unmarked_retired=$(grep -RInE '/grill-me-one-shot|/memory-checkpoint' "$ROOT/memory" --include='*.md' --exclude-dir=archive \
@@ -151,7 +152,9 @@ printf '舊版 %s 已於 2026-08-18 退役；現行 %s\n' "$h_reverse_retired" "
 printf '歷史 %s；參照 ~/Library/Application Support；該 command 已於 2026-08-18 退役\n' "$h_library_retired" > "$h_memory/library.md"
 printf '歷史紀錄 %s/ 已於 2026-08-18 刪除\n' "$h_trailing_slash" > "$h_memory/trailing-slash.md"
 printf '報告 %s.{md,json}（歷史紀錄；兩個副檔名檔案仍存在）\n' "$h_brace_base" > "$h_memory/brace.md"
-HOME="$h_home" MEMORY_DIR="$h_memory" /bin/zsh "$h_script" > "$h_output"
+H_SHELL=/bin/zsh
+[ -x "$H_SHELL" ] || H_SHELL=/bin/bash
+HOME="$h_home" MEMORY_DIR="$h_memory" "$H_SHELL" "$h_script" > "$h_output"
 
 l_memory="$TMP/l-memory"
 l_output="$TMP/l-output.txt"
@@ -197,9 +200,9 @@ check_absent "retired plugin skill example removed" '[[superpowers:'
 check_eq "多 link coverage" "a,b," "$multi_hits"
 check_eq "已併入 coverage" "c" "$merged_hits"
 check_eq "existing glob 完整抽取" "$existing_glob" "$extracted_existing"
-check_eq "existing glob 判有效" "VALID" "$(path_state "$extracted_existing")"
+check_eq "existing glob 判有效" "VALID" "$(HOME="$TMP/glob-home" path_state "$extracted_existing")"
 check_eq "missing glob 完整抽取" "$missing_glob" "$extracted_missing"
-check_eq "missing glob 判死路徑" "DEAD" "$(path_state "$extracted_missing")"
+check_eq "missing glob 判死路徑" "DEAD" "$(HOME="$TMP/glob-home" path_state "$extracted_missing")"
 check_eq "已於日期後退役 marker 命中" "1" "$(printf '%s\n' '該 command 已於 2026-08-18 退役' | grep -cE "$marker_regex")"
 check_eq "未註記 active path 不命中" "0" "$(printf '%s\n' '現行 hook 路徑仍需存在' | grep -cE "$marker_regex" || true)"
 check_eq "同列 active path 範圍不命中" "0" "$(printf '%s\n' "$pressure_live_segment" | grep -cE "$marker_regex" || true)"
@@ -226,6 +229,10 @@ check_eq "L 不把跨目錄 target 當 local missing" "0" "$(grep -c 'shared.md'
 check_eq "L 不把 anchor wikilink 當 local missing" "0" "$(grep -c 'wiki-owner' "$l_output" || true)"
 check_text "M-1 共用詞界 BM25 排序" "詞界 BM25 規則取回"
 check_text "M-1 長尾交接 deep-check" "--siblings --with-scores"
+check_text "M-1 每日增量移交獨立通道" "memory-ripple-check.js"
+check_absent "M-1 舊每日 10 檔硬上限已移除" "每輪處理上限 10 個不同檔"
+check_text "M-1 鎖定 memory-channel-state 唯讀" '唯一寫入者是 `memory-ripple`'
+check_absent "M-1 舊寫入 last_ripple_ts 契約已移除" "本輪處理到的最後一個 ripple 事件 ts"
 
 printf '\n%s PASS / %s FAIL\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

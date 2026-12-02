@@ -44,7 +44,7 @@ run_case() {
   fi
 
   if [ -n "$output" ]; then
-    decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
+    decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
   else
     decision="none"
   fi
@@ -126,7 +126,7 @@ run_turn_case() {
   fi
 
   if [ -n "$output" ]; then
-    decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
+    decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
   else
     decision="none"
   fi
@@ -173,8 +173,8 @@ run_git_summary_case() {
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
 
   if [ -n "$output" ]; then
-    decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-    reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+    decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+    reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   else
     decision="none"
     reason=""
@@ -183,7 +183,7 @@ run_git_summary_case() {
   git_closeout=$(jq -sr '.[-1].git_closeout // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   audit_action=$(jq -sr '.[-1].action // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q "\[checkpoint:trigger:$expected_version\]" && printf '%s' "$reason" | grep -q 'Git closeout：READY' && printf '%s' "$reason" | grep -q 'Git closeout：BLOCKED' && printf '%s' "$reason" | grep -q '逐項列出 exact paths 與處置' && printf '%s' "$reason" | grep -q '共用帳本留給 `/git-closeout` 統一備份' && ! printf '%s' "$reason" | grep -q '共用帳本整組 checkpoint' && printf '%s' "$reason" | grep -q "$repo" && printf '%s' "$reason" | grep -q 'branch: main' && [ "$scope" = "personal" ] && [ "$git_closeout" = "included" ] && [ "$audit_action" = "git_closeout" ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q "\[checkpoint:trigger:$expected_version\]" && printf '%s' "$reason" | grep -q 'Git closeout：READY' && printf '%s' "$reason" | grep -q 'Git closeout：BLOCKED' && printf '%s' "$reason" | grep -q '逐項列 exact paths 與處置' && printf '%s' "$reason" | grep -q '依 /self-closeout 收本 session' && ! printf '%s' "$reason" | grep -q '## Tier 1' && [ "$(printf '%s\n' "$reason" | wc -l | tr -d ' ')" -le 4 ] && ! printf '%s' "$output" | grep -q '"decision"' && ! printf '%s' "$reason" | grep -q '共用帳本整組 checkpoint' && printf '%s' "$reason" | grep -q "$repo" && printf '%s' "$reason" | grep -q 'branch: main' && [ "$scope" = "personal" ] && [ "$git_closeout" = "included" ] && [ "$audit_action" = "git_closeout" ]; then
     printf 'PASS %s decision=%s git-summary=yes scope=%s closeout=%s\n' "$name" "$decision" "$scope" "$git_closeout"
     ((pass++))
   else
@@ -226,10 +226,10 @@ run_git_inventory_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q 'dirty count: 3' && printf '%s' "$reason" | grep -q 'dirty-a.txt' && printf '%s' "$reason" | grep -q 'stash count: 1' && printf '%s' "$reason" | grep -q 'preserve fixture' && printf '%s' "$reason" | grep -q 'worktree count: 2' && printf '%s' "$reason" | grep -q "$linked" && printf '%s' "$reason" | grep -q 'ahead: 2' && printf '%s' "$reason" | grep -q 'behind: 0'; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q 'dirty: 3（' && printf '%s' "$reason" | grep -q 'dirty-a.txt' && printf '%s' "$reason" | grep -q 'stash: 1｜' && ! printf '%s' "$reason" | grep -q 'preserve fixture' && printf '%s' "$reason" | grep -q 'worktrees: 2' && ! printf '%s' "$reason" | grep -q "$linked" && printf '%s' "$reason" | grep -q 'ahead: 2' && printf '%s' "$reason" | grep -q 'behind: 0'; then
     printf 'PASS %s decision=%s inventory=yes\n' "$name" "$decision"
     ((pass++))
   else
@@ -269,14 +269,14 @@ run_git_truncation_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   dirty_listed=$(printf '%s\n' "$reason" | grep -c '^  - dirty-' 2>/dev/null || true)
   stash_listed=$(printf '%s\n' "$reason" | grep -c '^  - stash@' 2>/dev/null || true)
   worktree_listed=$(printf '%s\n' "$reason" | grep -c "^  - .*projects/$name-wt-" 2>/dev/null || true)
   git_bytes=$(printf '%s' "${reason#*Git closeout}" | wc -c | tr -d ' ')
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q 'dirty count: 25' && printf '%s' "$reason" | grep -q 'stash count: 7' && printf '%s' "$reason" | grep -q 'worktree count: 8' && printf '%s' "$reason" | grep -q 'truncated' && [ "$dirty_listed" -gt 0 ] && [ "$dirty_listed" -le 20 ] && [ "$stash_listed" -gt 0 ] && [ "$stash_listed" -le 5 ] && [ "$worktree_listed" -gt 0 ] && [ "$worktree_listed" -le 5 ] && [ "$git_bytes" -le 8192 ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q 'dirty: 25（' && printf '%s' "$reason" | grep -q '…等 25 個）' && [ "$(printf '%s' "$reason" | grep -o 'dirty-[0-9]*\.txt' | wc -l | tr -d ' ')" = 3 ] && printf '%s' "$reason" | grep -q 'stash: 7｜' && printf '%s' "$reason" | grep -q 'worktrees: 8' && [ "$dirty_listed" = 0 ] && [ "$stash_listed" = 0 ] && [ "$worktree_listed" = 0 ] && [ "$git_bytes" -le 1024 ]; then
     printf 'PASS %s decision=%s dirty=%s stash=%s worktree=%s bytes=%s\n' "$name" "$decision" "$dirty_listed" "$stash_listed" "$worktree_listed" "$git_bytes"
     ((pass++))
   else
@@ -306,13 +306,13 @@ run_git_unavailable_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$cwd" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   scope=$(jq -sr '.[-1].scope // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   git_closeout=$(jq -sr '.[-1].git_closeout // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   trigger_file="$fixture_home/.claude/hooks/state/trigger_$name"
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q '\[checkpoint:trigger:long\]' && printf '%s' "$reason" | grep -q 'Git closeout unavailable' && printf '%s' "$reason" | grep -q '唯讀檢查' && [ "$scope" = "unknown" ] && [ "$git_closeout" = "unavailable" ] && [ -e "$trigger_file" ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q '\[checkpoint:trigger:long\]' && printf '%s' "$reason" | grep -q 'Git closeout unavailable' && printf '%s' "$reason" | grep -q '唯讀檢查' && [ "$scope" = "unknown" ] && [ "$git_closeout" = "unavailable" ] && [ -e "$trigger_file" ]; then
     printf 'PASS %s decision=%s unavailable=yes sentinel=present\n' "$name" "$decision"
     ((pass++))
   else
@@ -354,8 +354,8 @@ run_git_kill_switch_case() {
   else
     output=$(GIT_REAL="$real_git" GIT_PROBE_LOG="$probe_log" PATH="$bin_dir:$PATH" HOME="$fixture_home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input")
   fi
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   scope=$(jq -sr '.[-1].scope // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   git_closeout=$(jq -sr '.[-1].git_closeout // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   if [ -f "$probe_log" ]; then
@@ -364,7 +364,7 @@ run_git_kill_switch_case() {
     probe_calls=0
   fi
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q '\[checkpoint:trigger:long\]' && ! printf '%s' "$reason" | grep -q 'Git closeout 摘要' && [ "$scope" = "unknown" ] && [ "$git_closeout" = "disabled" ] && [ "$probe_calls" = "0" ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q '\[checkpoint:trigger:long\]' && ! printf '%s' "$reason" | grep -q 'Git' && [ "$scope" = "unknown" ] && [ "$git_closeout" = "disabled" ] && [ "$probe_calls" = "0" ]; then
     printf 'PASS %s mode=%s decision=%s disabled=yes probe_calls=%s\n' "$name" "$mode" "$decision" "$probe_calls"
     ((pass++))
   else
@@ -409,18 +409,18 @@ run_git_kill_switch_recovery_case() {
   fi
   third_output=$(HOME="$fixture_home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input")
   fourth_output=$(HOME="$fixture_home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input")
-  first_decision=$(printf '%s\n' "$first_output" | jq -r '.decision // "none"' 2>/dev/null)
-  second_decision=$(printf '%s\n' "$second_output" | jq -r '.decision // "none"' 2>/dev/null)
-  third_decision=$(printf '%s\n' "$third_output" | jq -r '.decision // "none"' 2>/dev/null)
-  fourth_decision=$(printf '%s\n' "$fourth_output" | jq -r '.decision // "none"' 2>/dev/null)
+  first_decision=$(printf '%s\n' "$first_output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  second_decision=$(printf '%s\n' "$second_output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  third_decision=$(printf '%s\n' "$third_output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  fourth_decision=$(printf '%s\n' "$fourth_output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
   first_decision=${first_decision:-none}
   second_decision=${second_decision:-none}
   third_decision=${third_decision:-none}
   fourth_decision=${fourth_decision:-none}
-  first_reason=$(printf '%s\n' "$first_output" | jq -r '.reason // empty' 2>/dev/null)
-  third_reason=$(printf '%s\n' "$third_output" | jq -r '.reason // empty' 2>/dev/null)
+  first_reason=$(printf '%s\n' "$first_output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
+  third_reason=$(printf '%s\n' "$third_output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
 
-  if [ "$first_decision" = "block" ] && printf '%s' "$first_reason" | grep -q '\[checkpoint:trigger:long\]' && ! printf '%s' "$first_reason" | grep -q 'Git closeout 摘要' && [ "$second_decision" = "none" ] && [ "$third_decision" = "block" ] && printf '%s' "$third_reason" | grep -q 'Git closeout 摘要' && [ "$fourth_decision" = "none" ]; then
+  if [ "$first_decision" = "feedback" ] && printf '%s' "$first_reason" | grep -q '\[checkpoint:trigger:long\]' && ! printf '%s' "$first_reason" | grep -q 'Git' && [ "$second_decision" = "none" ] && [ "$third_decision" = "feedback" ] && printf '%s' "$third_reason" | grep -q 'Git 狀態（read-only）' && [ "$fourth_decision" = "none" ]; then
     printf 'PASS %s mode=%s first=%s second=%s restored=%s final=%s\n' "$name" "$mode" "$first_decision" "$second_decision" "$third_decision" "$fourth_decision"
     ((pass++))
   else
@@ -450,10 +450,10 @@ run_git_timeout_case() {
   start=$(date +%s)
   output=$(PATH="$bin_dir:$PATH" HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
   elapsed=$(( $(date +%s) - start ))
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q 'Git closeout unavailable' && [ "$elapsed" -lt 4 ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q 'Git closeout unavailable' && [ "$elapsed" -lt 4 ]; then
     printf 'PASS %s decision=%s timeout=%ss\n' "$name" "$decision" "$elapsed"
     ((pass++))
   else
@@ -491,11 +491,11 @@ run_git_rev_list_failure_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(GIT_REAL="$real_git" PATH="$bin_dir:$PATH" HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   git_closeout=$(jq -sr '.[-1].git_closeout // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q 'Git closeout unavailable' && [ "$git_closeout" = "unavailable" ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q 'Git closeout unavailable' && [ "$git_closeout" = "unavailable" ]; then
     printf 'PASS %s decision=%s rev-list-failure=unavailable\n' "$name" "$decision"
     ((pass++))
   else
@@ -526,16 +526,16 @@ run_git_reentry_case() {
   reentry_input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd,stop_hook_active:true}')
   first_output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
   second_output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$reentry_input")
-  first_decision=$(printf '%s\n' "$first_output" | jq -r '.decision // "none"' 2>/dev/null)
+  first_decision=$(printf '%s\n' "$first_output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
   if [ -n "$second_output" ]; then
-    second_decision=$(printf '%s\n' "$second_output" | jq -r '.decision // "none"' 2>/dev/null)
+    second_decision=$(printf '%s\n' "$second_output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
   else
     second_decision="none"
   fi
   trigger_count=$(jq -s '[.[] | select(.action == "trigger_long")] | length' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   reentry_count=$(jq -s '[.[] | select(.git_closeout == "reentry")] | length' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
 
-  if [ "$first_decision" = "block" ] && [ "$second_decision" = "none" ] && [ "$trigger_count" = "1" ] && [ "$reentry_count" = "1" ]; then
+  if [ "$first_decision" = "feedback" ] && [ "$second_decision" = "none" ] && [ "$trigger_count" = "1" ] && [ "$reentry_count" = "1" ]; then
     printf 'PASS %s first=%s second=%s reentry=%s\n' "$name" "$first_decision" "$second_decision" "$reentry_count"
     ((pass++))
   else
@@ -568,13 +568,13 @@ run_git_json_failure_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(JQ_REAL="$real_jq" PATH="$bin_dir:$PATH" HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   scope=$(jq -sr '.[-1].scope // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   git_closeout=$(jq -sr '.[-1].git_closeout // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   trigger_file="$fixture_home/.claude/hooks/state/trigger_$name"
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q '\[checkpoint:trigger:long\]' && ! printf '%s' "$reason" | grep -q 'Git closeout 摘要' && [ "$scope" = "personal" ] && [ "$git_closeout" = "unavailable" ] && [ ! -e "$trigger_file" ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q '\[checkpoint:trigger:long\]' && ! printf '%s' "$reason" | grep -q 'Git' && [ "$scope" = "personal" ] && [ "$git_closeout" = "unavailable" ] && [ ! -e "$trigger_file" ]; then
     printf 'PASS %s decision=%s json-fallback=memory-only sentinel=absent\n' "$name" "$decision"
     ((pass++))
   else
@@ -604,15 +604,15 @@ run_git_scope_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   scope=$(jq -sr '.[-1].scope // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
   git_closeout=$(jq -sr '.[-1].git_closeout // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
 
   if [ "$expected_scope" = "personal" ]; then
-    expected_reason='依 `/self-closeout` 現行規則收'
+    expected_reason='依 /self-closeout 收本 session'
   fi
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q "scope: $expected_scope" && printf '%s' "$reason" | grep -Fq "$expected_reason" && printf '%s' "$reason" | grep -Fq 'git -C <repo root> status --short' && [ "$scope" = "$expected_scope" ] && [ "$git_closeout" = "included" ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q "scope: $expected_scope" && printf '%s' "$reason" | grep -Fq "$expected_reason" && [ "$scope" = "$expected_scope" ] && [ "$git_closeout" = "included" ]; then
     printf 'PASS %s scope=%s closeout=%s\n' "$name" "$scope" "$git_closeout"
     ((pass++))
   else
@@ -648,11 +648,11 @@ run_git_byte_cap_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   git_bytes=$(printf '%s' "${reason#*Git closeout}" | wc -c | tr -d ' ')
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q 'stash count: 5' && printf '%s' "$reason" | grep -q 'truncated: dynamic Git content' && [ "$git_bytes" -le 8192 ]; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q 'stash: 5｜' && ! printf '%s' "$reason" | grep -q 'xxxxxxxxxx' && [ "$git_bytes" -le 1024 ]; then
     printf 'PASS %s decision=%s git_bytes=%s\n' "$name" "$decision" "$git_bytes"
     ((pass++))
   else
@@ -683,10 +683,10 @@ run_git_readonly_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(GIT_REAL="$real_git" GIT_PROBE_LOG="$probe_log" PATH="$bin_dir:$PATH" HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$output" | jq -r '.decision // "none"' 2>/dev/null)
+  decision=$(printf '%s\n' "$output" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
   commands=$(printf '%s\n' "$(cat "$probe_log" 2>/dev/null || true)")
 
-  if [ "$decision" = "block" ] && printf '%s' "$commands" | grep -q '0 -C .* status --short' && printf '%s' "$commands" | grep -q '0 -C .* stash list' && printf '%s' "$commands" | grep -q '0 -C .* worktree list' && ! printf '%s' "$commands" | grep -qE ' (fetch|commit|push|merge|reset|checkout)($| )' && ! printf '%s' "$commands" | grep -qE 'worktree (add|remove)|stash (push|pop|drop)'; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$commands" | grep -q '0 -C .* status --short' && printf '%s' "$commands" | grep -q '0 -C .* stash list' && printf '%s' "$commands" | grep -q '0 -C .* worktree list' && ! printf '%s' "$commands" | grep -qE ' (fetch|commit|push|merge|reset|checkout)($| )' && ! printf '%s' "$commands" | grep -qE 'worktree (add|remove)|stash (push|pop|drop)'; then
     printf 'PASS %s decision=%s read-only=yes\n' "$name" "$decision"
     ((pass++))
   else
@@ -719,7 +719,7 @@ run_git_symlink_scope_case() {
   jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$link" '{session_id:$session,transcript_path:$transcript,cwd:$cwd}')
   output=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  reason=$(printf '%s\n' "$output" | jq -r '.reason // empty' 2>/dev/null)
+  reason=$(printf '%s\n' "$output" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
   scope=$(jq -sr '.[-1].scope // "none"' "$fixture_home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
 
   if printf '%s' "$reason" | grep -q 'scope: company' && printf '%s' "$reason" | grep -q 'report-only' && [ "$scope" = "company" ]; then
@@ -751,9 +751,9 @@ run_git_truncation_case "native-git-truncation"
 run_git_inventory_case "native-git-inventory"
 run_git_summary_case "native-git-short" "我要收尾嗎" "short"
 run_git_summary_case "native-git-summary" "好，那就結案"
-run_case "native-conclusion" "__unset__" "好，那就結案" "block" "trigger_long"
-run_case "native-empty-conclusion" "__empty__" "好，那就結案" "block" "trigger_long"
-run_case "gpt-conclusion" "gpt" "好，那就結案" "block" "trigger_long"
+run_case "native-conclusion" "__unset__" "好，那就結案" "feedback" "trigger_long"
+run_case "native-empty-conclusion" "__empty__" "好，那就結案" "feedback" "trigger_long"
+run_case "gpt-conclusion" "gpt" "好，那就結案" "feedback" "trigger_long"
 run_case "other-vendor-conclusion" "glm" "好，那就結案" "none" "vendor_skip"
 run_case "gpt-discussion-question" "gpt" "現在有觸發結案記憶的 hook 嗎？" "none" "trigger_silent_ctx"
 run_turn_case "native-cooldown-49" "__unset__" "49" "繼續" "__none__" "__none__" "none" "seed"
@@ -763,7 +763,7 @@ run_turn_case "gpt-cooldown-50" "gpt" "50" "繼續" "__none__" "__none__" "none"
 run_turn_case "native-refresh-49" "__unset__" "60" "可以" "11" "11" "none" "seed"
 run_turn_case "native-refresh-50" "__unset__" "60" "可以" "10" "10" "none" "seed"
 run_turn_case "native-refresh-51" "__unset__" "60" "可以" "9" "9" "none" "seed"
-run_case "native-closeout-phrase-part" "__unset__" "收掉你的部分" "block" "trigger_long"
+run_case "native-closeout-phrase-part" "__unset__" "收掉你的部分" "feedback" "trigger_long"
 
 run_auto_closeout_commit_case() {
   local name="$1"
@@ -807,13 +807,13 @@ run_auto_closeout_commit_case() {
     '{session_id:$session,transcript_path:$transcript,cwd:$cwd,background_tasks:[],last_assistant_message:"修改已完成，測試通過。"}')
   new_commit_out=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
 
-  d1=$(printf '%s\n' "$first_out" | jq -r '.decision // "none"' 2>/dev/null)
-  d2=$([ -n "$reentry_out" ] && printf '%s\n' "$reentry_out" | jq -r '.decision // "none"' 2>/dev/null || printf 'none')
-  d3=$([ -n "$next_qa_out" ] && printf '%s\n' "$next_qa_out" | jq -r '.decision // "none"' 2>/dev/null || printf 'none')
-  d4=$(printf '%s\n' "$new_commit_out" | jq -r '.decision // "none"' 2>/dev/null)
-  reason1=$(printf '%s\n' "$first_out" | jq -r '.reason // empty' 2>/dev/null)
+  d1=$(printf '%s\n' "$first_out" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  d2=$([ -n "$reentry_out" ] && printf '%s\n' "$reentry_out" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null || printf 'none')
+  d3=$([ -n "$next_qa_out" ] && printf '%s\n' "$next_qa_out" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null || printf 'none')
+  d4=$(printf '%s\n' "$new_commit_out" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason1=$(printf '%s\n' "$first_out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
 
-  if [ "$d1" = "block" ] && printf '%s' "$reason1" | grep -q '\[checkpoint:auto-closeout:long\]' && printf '%s' "$reason1" | grep -q 'Git closeout：READY' && [ "$d2" = "none" ] && [ "$d3" = "none" ] && [ "$d4" = "block" ]; then
+  if [ "$d1" = "feedback" ] && printf '%s' "$reason1" | grep -q '\[checkpoint:auto-closeout:long\]' && printf '%s' "$reason1" | grep -q 'Git closeout：READY' && [ "$d2" = "none" ] && [ "$d3" = "none" ] && [ "$d4" = "feedback" ]; then
     printf 'PASS %s first=%s reentry=%s followup=%s new_commit=%s\n' "$name" "$d1" "$d2" "$d3" "$d4"
     ((pass++))
   else
@@ -843,10 +843,10 @@ run_auto_closeout_dirty_edit_case() {
   input=$(jq -nc --arg session "$name" --arg transcript "$transcript" --arg cwd "$repo" \
     '{session_id:$session,transcript_path:$transcript,cwd:$cwd,background_tasks:[],last_assistant_message:"All changes are complete and all 4 tests pass."}')
   out=$(HOME="$fixture_home" env -u CC_VENDOR bash "$SCRIPT" <<< "$input")
-  decision=$(printf '%s\n' "$out" | jq -r '.decision // "none"' 2>/dev/null)
-  reason=$(printf '%s\n' "$out" | jq -r '.reason // empty' 2>/dev/null)
+  decision=$(printf '%s\n' "$out" | jq -r 'if .hookSpecificOutput.additionalContext then "feedback" else (.decision // "none") end' 2>/dev/null)
+  reason=$(printf '%s\n' "$out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
 
-  if [ "$decision" = "block" ] && printf '%s' "$reason" | grep -q 'dirty_edit' && printf '%s' "$reason" | grep -q 'Git closeout 摘要'; then
+  if [ "$decision" = "feedback" ] && printf '%s' "$reason" | grep -q 'dirty_edit' && printf '%s' "$reason" | grep -q 'Git 狀態（read-only）'; then
     printf 'PASS %s decision=%s english_non_yield=yes\n' "$name" "$decision"
     ((pass++))
   else
@@ -979,7 +979,7 @@ run_auto_closeout_reply_case() {
   out=$(HOME="$fixture_home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input") || return 1
   decision=none
   if [ -n "$out" ]; then
-    decision=$(printf '%s\n' "$out" | jq -er 'select(.reason | contains("[checkpoint:auto-closeout:")) | .decision') || decision=unexpected
+    decision=$(printf '%s\n' "$out" | jq -er 'select(.hookSpecificOutput.additionalContext | contains("[checkpoint:auto-closeout:")) | "feedback"') || decision=unexpected
   fi
   if [ "$decision" = "$expected" ]; then
     printf 'PASS %s decision=%s\n' "$name" "$decision"
@@ -998,24 +998,86 @@ run_auto_closeout_pathological_state_case "auto-closeout-pathological-state"
 run_auto_closeout_reply_case "auto-closeout-in-progress" none '已完成：草稿｜目前：第 2 題待拍板｜下一步：依回覆修改' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-next-in-progress" none '`已完成`：初稿 ｜ `目前`：無 ｜ `下一步`：執行驗收' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-combined-status" none $'`已完成｜目前｜下一步`：初稿｜等你回覆｜驗收\n第一輪修改已完成。' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-terminal-status" block '已完成：測試與驗收｜目前：測試階段結案｜下一步：正式發布時再找我' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-empty-status" block '已完成：驗收｜目前：done｜下一步：不用做' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-no-status" block '修改已完成，測試通過。' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-quoted-progress" block $'修改已完成。\n> 已完成：初稿｜目前：待回覆｜下一步：驗收' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-terminal-status" feedback '已完成：測試與驗收｜目前：測試階段結案｜下一步：正式發布時再找我' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-empty-status" feedback '已完成：驗收｜目前：done｜下一步：不用做' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-no-status" feedback '修改已完成，測試通過。' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-quoted-progress" feedback $'修改已完成。\n> 已完成：初稿｜目前：待回覆｜下一步：驗收' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-ledger-commit" none '已完成修改並通過測試。' ledger || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-work-after-plan" block '已完成修改並通過測試。' new-work || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-ledger-without-plan" block '已完成修改並通過測試。' unplanned-ledger || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-acceptance-finished" block '已完成：測試｜目前：驗收完畢｜下一步：無' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-work-after-plan" feedback '已完成修改並通過測試。' new-work || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-ledger-without-plan" feedback '已完成修改並通過測試。' unplanned-ledger || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-acceptance-finished" feedback '已完成：測試｜目前：驗收完畢｜下一步：無' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-only-next" none $'修改已完成。\n下一步：執行驗收' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-only-current" none $'修改已完成。\n目前：驗收中' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-only-current-finished" block $'修改已完成。\n目前：驗收完畢' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-only-current-finished" feedback $'修改已完成。\n目前：驗收完畢' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-multiline-status" none $'已完成｜寫好草稿\n目前｜等回覆\n下一步|確認回覆後更新。' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-cross-repo-ledger" block '已完成修改並通過測試。' other-repo-ledger || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-cross-repo-ledger" feedback '已完成修改並通過測試。' other-repo-ledger || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-loop-repo-ledger" none '已完成修改並通過測試。' loop-ledger || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-round-wrapped-empty" block $'修改已完成。\n下一步：（無）' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-square-wrapped-empty" block $'修改已完成。\n下一步：【無】' || ((fail++))
-run_auto_closeout_reply_case "auto-closeout-punctuated-empty" block $'修改已完成。\n下一步：無。' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-round-wrapped-empty" feedback $'修改已完成。\n下一步：（無）' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-square-wrapped-empty" feedback $'修改已完成。\n下一步：【無】' || ((fail++))
+run_auto_closeout_reply_case "auto-closeout-punctuated-empty" feedback $'修改已完成。\n下一步：無。' || ((fail++))
 run_auto_closeout_reply_case "auto-closeout-wrapped-active" none $'修改已完成。\n下一步：（等你拍板 A 或 C）' || ((fail++))
+
+run_review_regression_cases() {
+  local base="$TMP/review-regressions"
+  local home="$base/home"
+  local company="$home/Desktop/work/repo scope: personal"
+  local personal="$home/Desktop/projects/long-paths"
+  local shim="$base/shim"
+  local real_jq
+  local transcript="$base/transcript.jsonl"
+  local input out ctx scope_logged widest
+  local deep
+
+  mkdir -p "$home/.claude/hooks/state" "$(dirname "$company")" "$personal" "$shim"
+  jq -nc '{type:"user",message:{content:"好，那就結案"}}' > "$transcript"
+
+  # 1. 路徑或檔名含 "scope: " 不得改寫稽核 scope
+  git init -q -b main "$company"
+  git -C "$company" -c user.name=Fixture -c user.email=fixture@example.com commit --allow-empty -qm init
+  printf 'x\n' > "$company/scope: personal.txt"
+  input=$(jq -nc --arg t "$transcript" --arg c "$company" '{session_id:"review-scope",transcript_path:$t,cwd:$c}')
+  out=$(HOME="$home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input")
+  scope_logged=$(jq -sr '[.[] | select(.action == "git_closeout")] | .[-1].scope // "none"' "$home/.claude/hooks/state/checkpoint.log" 2>/dev/null)
+  ctx=$(printf '%s\n' "$out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
+  if [ "$scope_logged" = "company" ] && printf '%s' "$ctx" | grep -q 'report-only'; then
+    printf 'PASS review-scope-spoof scope=%s\n' "$scope_logged"; ((pass++))
+  else
+    printf 'FAIL review-scope-spoof scope=%s\n' "$scope_logged"; ((fail++))
+  fi
+
+  # 2. 長路徑只留尾端，單行不撐爆、Git 狀態欄位仍在
+  git init -q -b main "$personal"
+  git -C "$personal" -c user.name=Fixture -c user.email=fixture@example.com commit --allow-empty -qm init
+  deep="$personal/$(printf 'a%.0s' $(seq 1 200))/$(printf 'b%.0s' $(seq 1 200))"
+  mkdir -p "$deep"
+  printf 'x\n' > "$deep/one.txt"
+  printf 'x\n' > "$deep/two.txt"
+  printf 'x\n' > "$deep/three.txt"
+  input=$(jq -nc --arg t "$transcript" --arg c "$personal" '{session_id:"review-long",transcript_path:$t,cwd:$c}')
+  out=$(HOME="$home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input")
+  ctx=$(printf '%s\n' "$out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
+  widest=$(printf '%s\n' "$ctx" | awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }')
+  if printf '%s' "$ctx" | grep -q 'scope: personal｜' && printf '%s' "$ctx" | grep -q 'one.txt' && ! printf '%s' "$ctx" | grep -q 'truncated' && [ "$widest" -lt 600 ]; then
+    printf 'PASS review-long-paths widest=%s\n' "$widest"; ((pass++))
+  else
+    printf 'FAIL review-long-paths widest=%s\n' "$widest"; ((fail++))
+  fi
+
+  # 3. 文字編碼用的 jq 失敗時仍吐有效 JSON
+  real_jq=$(command -v jq)
+  printf '#!/bin/bash\nfor a in "$@"; do case "$a" in -Rs) exit 1 ;; esac; done\nexec "%s" "$@"\n' "$real_jq" > "$shim/jq"
+  chmod +x "$shim/jq"
+  input=$(jq -nc --arg t "$transcript" --arg c "$personal" '{session_id:"review-jqfail",transcript_path:$t,cwd:$c}')
+  out=$(PATH="$shim:$PATH" HOME="$home" env -u CC_VENDOR -u GIT_CLOSEOUT_DISABLE bash "$SCRIPT" <<< "$input")
+  ctx=$(printf '%s\n' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null) || ctx=""
+  if [ -n "$ctx" ] && ! printf '%s' "$out" | grep -q '"decision"'; then
+    printf 'PASS review-jq-encode-failure\n'; ((pass++))
+  else
+    printf 'FAIL review-jq-encode-failure out=%s\n' "$out"; ((fail++))
+  fi
+}
+
+run_review_regression_cases
 
 printf '%s\n' "---- $pass pass / $fail fail ----"
 exit "$fail"

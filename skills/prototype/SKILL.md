@@ -1,6 +1,6 @@
 ---
 name: prototype
-description: Build a throwaway prototype to answer a design question — a single shareable HTML file for state/logic questions (non-developers can drive it), or several structurally different UI variations switchable via URL param. Use when the user wants to sanity-check whether a state model or logic feels right, explore what a UI should look like, or a wayfinder prototype ticket needs resolving — triggers include "做個 prototype", "先試做看看", "這個狀態機感覺對不對", "UI 長怎樣先看幾個版本", "throwaway 驗證一下". Do not use when the design question is already settled or for building production features.
+description: Build a throwaway HTML prototype to sanity-check a design question (interactive state/logic or switchable UI variations). Use when exploring state models, trying UI variations, or resolving a wayfinder prototype ticket（做個 prototype／先試做驗證）. Do not use once design is settled or for production features.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/prototype/SKILL.md
 upstream-pinned: 6654f6b

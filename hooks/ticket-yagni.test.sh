@@ -19,7 +19,7 @@ check(){ if eval "$2"; then ok "$1"; else bad "$1" "$2"; fi; }
 # ---- fixtures ----
 mkdir -p "$MATT_TDD_ROOT/$SESSION/$RUN"
 cat > "$MATT_TDD_ROOT/$SESSION/$RUN/decision.json" <<EOF
-{"contract":"MATT_TDD_DECISION v1","status":"started","session_id":"$SESSION","run_id":"$RUN","tickets":[{"id":"09","decision":"required"},{"id":"03","decision":"required"},{"id":"12","decision":"waived"},{"id":"14","decision":"required"}]}
+{"contract":"MATT_TDD_DECISION v1","status":"started","session_id":"$SESSION","run_id":"$RUN","tickets":[{"id":"09","decision":"required"},{"id":"03","decision":"required"},{"id":"12","decision":"waived"},{"id":"14","decision":"required"},{"id":"15","decision":"required"},{"id":"16","decision":"required"},{"id":"18","decision":"required"}]}
 EOF
 REPO="$T/repo"; mkdir -p "$REPO/.scratch/feat/issues"
 git -C "$REPO" init -q; git -C "$REPO" config user.email t@t; git -C "$REPO" config user.name t
@@ -137,7 +137,7 @@ hook deliver "$(python3 -c 'import json;print(json.dumps({"hook_event_name":"Use
 check "D3 rewake-shaped notification (no task-id) silent" '[ $RC -eq 0 ] && [ -z "$OUT" ] && [ -z "$ERR" ]'
 STUB_MODE=kill hook deliver "$(notif abc123def0 completed $SESSION)"
 V09="$TICKET_YAGNI_ROOT/$SESSION/${RUN}__09/abc123def0"
-check "D4 registered delivery with kill -> exit 2 + summary" "[ \$RC -eq 2 ] && echo \"\$ERR\" | grep -q 'kill 1／demote 1' && echo \"\$ERR\" | grep -q 'Foo' && [ -f '$V09/verdict.json' ] && [ ! -e '$V09/pending.json' ]"
+check "D4 registered delivery with kill -> exit 2 + summary + destination reminder" "[ \$RC -eq 2 ] && echo \"\$ERR\" | grep -q 'kill 1／demote 1' && echo \"\$ERR\" | grep -q 'Foo' && echo \"\$ERR\" | grep -q '去處' && [ -f '$V09/verdict.json' ] && [ ! -e '$V09/pending.json' ]"
 STUB_MODE=kill hook deliver "$(notif abc123def0 completed $SESSION)"
 check "D5 same worker second delivery not re-reviewed" "[ \$RC -eq 0 ] && grep -q deliver-already-reviewed '$AUD'"
 hook register "$(reg_input 'Ticket 03 second worker' "$REPO" 'Async agent launched successfully. agentId: def456abc0 (internal)' $SESSION)"
@@ -153,21 +153,29 @@ echo "== gate =="
 DONE_LINE='**Status:** `completed`'
 hook gate "$(gate_input Edit "$REPO/src/app.py" "$DONE_LINE" $SESSION)"
 check "G1 non-ticket file silent" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
-hook gate "$(gate_input Edit "$T09" '- [x] done wiring' $SESSION)'"
+hook gate "$(gate_input Edit "$T09" '- [x] done wiring' $SESSION)"
 check "G2 boundary: 'done' outside Status line silent" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
 hook gate "$(gate_input Edit "$T09" "$DONE_LINE" other-session)"
 check "G3 non-implement session silent" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
 hook gate "$(gate_input Edit "$REPO/.scratch/feat/issues/05-none.md" "$DONE_LINE" $SESSION)"
 check "G4 ticket not in decision silent" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
 hook gate "$(gate_input Edit "$T09" "$DONE_LINE" $SESSION)"
-check "G5 verdict with kill -> deny with item list, Verification Log guidance, no single-deny bypass wording" "[ \$RC -eq 0 ] && echo \"\$OUT\" | grep -q '\"permissionDecision\": \"deny\"' && echo \"\$OUT\" | grep -q 'kill Foo' && echo \"\$OUT\" | grep -q 'Verification Log' && ! echo \"\$OUT\" | grep -q '這個 deny 只出現一次' && [ -f '$V09/delivered' ]"
+check "G5 verdict with kill -> deny with item list, per-item destination guidance, no single-deny bypass wording, no delivered state file" "[ \$RC -eq 0 ] && echo \"\$OUT\" | grep -q '\"permissionDecision\": \"deny\"' && echo \"\$OUT\" | grep -q 'kill Foo' && echo \"\$OUT\" | grep -q 'demote bar' && echo \"\$OUT\" | grep -q 'Verification Log' && echo \"\$OUT\" | grep -q '承接票' && echo \"\$OUT\" | grep -q '不涉原義務' && ! echo \"\$OUT\" | grep -q '這個 deny 只出現一次' && [ ! -e '$V09/delivered' ]"
 hook gate "$(gate_input Edit "$T09" "$DONE_LINE" $SESSION)"
-check "G6a immediate identical retry without repo or Verification Log progress -> still deny" "[ \$RC -eq 0 ] && echo \"\$OUT\" | grep -q '\"permissionDecision\": \"deny\"' && grep -q 'gate-deny-verdict-retry' '$AUD'"
-hook gate "$(gate_input Edit "$T09" "$DONE_LINE" $SESSION)"
-check "G6b third identical retry -> still deny with escalated count" "[ \$RC -eq 0 ] && echo \"\$OUT\" | grep -q '\"permissionDecision\": \"deny\"' && echo \"\$OUT\" | grep -q '已連擋 3 次'"
-DONE_WITH_VLOG=$(printf '%s\n\n## Verification Log\n\n- 2026-11-14 YAGNI disposition: Foo/bar kept per Story 1.' "$DONE_LINE")
-hook gate "$(gate_input Edit "$T09" "$DONE_WITH_VLOG" $SESSION)"
-check "G6c Edit adding Verification Log disposition -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+check "G6a immediate identical retry without destinations -> still deny" "[ \$RC -eq 0 ] && echo \"\$OUT\" | grep -q '\"permissionDecision\": \"deny\"' && [ \$(grep -c 'gate-deny-verdict' '$AUD') -ge 2 ]"
+vlog_edit(){ printf '%s\n\n## Verification Log\n\n%s' "$DONE_LINE" "$1"; }
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- 2026-11-14 YAGNI disposition: Foo/bar kept per Story 1.')" $SESSION)"
+check "G6b known-bad: generic disposition line naming items without destination category -> deny" 'echo "$OUT" | grep -q deny'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo` → 不涉原義務：票原文只要求 Wire config')" $SESSION)"
+check "G6b2 boundary: only Foo has a destination -> deny listing bar, not Foo" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "demote bar" && ! echo "$OUT" | grep -q "kill Foo"'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo` → 替代斷言：
+- demote `bar` → 承接票：')" $SESSION)"
+check "G6b3 boundary: destination category with empty content after colon -> deny" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "kill Foo"'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo` → 不涉原義務：多餘的管理類別
+- demote `barista` → 承接票：10')" $SESSION)"
+check "G6b4 boundary: item name inside a longer identifier does not count" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "demote bar"'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo`、demote `bar` → 不涉原義務：票原文只要求 Wire config，兩項都是 worker 自加')" $SESSION)"
+check "G6c known-good: one grouped line gives both items a destination -> allow + audit" "[ \$RC -eq 0 ] && [ -z \"\$OUT\" ] && grep -q '\"progress\": \"disposition\"' '$AUD'"
 # Isolated repo fixture to test git working-tree, git HEAD, checkbox-only boundary, and inspect error without touching $REPO ($SNAP_BEFORE)
 PROG="$T/prog-repo"; mkdir -p "$PROG/.scratch/feat/issues"
 git -C "$PROG" init -q; git -C "$PROG" config user.email t@t; git -C "$PROG" config user.name t
@@ -203,36 +211,121 @@ print(json.dumps({"hook_event_name":"PreToolUse","session_id":s,"cwd":cwd,"tool_
 EOF
 }
 hook gate "$(prog_gate "$PROG")"
-check "G6d prog first deny records baseline" 'echo "$OUT" | grep -q deny'
+check "G6d prog first deny" 'echo "$OUT" | grep -q deny'
 sed -i '' 's/- \[ \] Item A/- [x] Item A/' "$PROG_T09"
 hook gate "$(prog_gate "$PROG")"
 check "G6e boundary: editing ticket checkbox outside Verification Log does NOT unlock gate" 'echo "$OUT" | grep -q deny'
 printf 'class Foo:\n  pass\n' > "$PROG/mod.py"
 hook gate "$(prog_gate "$PROG")"
-check "G6f trimming dirty file in working tree unlocks gate" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
-# Reset delivered to test git HEAD progression
-rm -f "$TICKET_YAGNI_ROOT/$PROG_SESS/${RUN}__09/prog090001/delivered"
-hook gate "$(prog_gate "$PROG")"
+check "G6f reverse: trimming dirty file without destinations no longer unlocks gate" 'echo "$OUT" | grep -q deny'
 git -C "$PROG" commit -am "trim extra" -q
 hook gate "$(prog_gate "$PROG")"
-check "G6g new git commit (HEAD change) unlocks gate" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
-# Test pathological delivered (symlink & FIFO) and git inspect failure policy
-DELIV_P="$TICKET_YAGNI_ROOT/$PROG_SESS/${RUN}__09/prog090001/delivered"
-rm -f "$DELIV_P"; ln -s "$AUD" "$DELIV_P"
+check "G6g reverse: new git commit without destinations no longer unlocks gate" 'echo "$OUT" | grep -q deny'
+cp "$PROG_T09" "$T/prog-t09-before-vlog.md"
+printf '\n## Verification Log\n\n- kill `Foo` → 保留：核心類別，誤判\n- demote `bar` → 替代斷言：tests/test_mod.py:12\n' >> "$PROG_T09"
 hook gate "$(prog_gate "$PROG")"
-check "P3 delivered as symlink: denied fail-closed, target untouched" 'echo "$OUT" | grep -q deny && grep -q gate-deny-bad-delivered "$AUD"'
-rm -f "$DELIV_P"; mkfifo "$DELIV_P"
-( printf '%s' "$(prog_gate "$PROG")" | python3 "$HOOK" gate >"$T/p4.out" 2>&1; echo $? > "$T/p4.rc" ) &
-P4PID=$!; for i in 1 2 3 4 5 6; do kill -0 $P4PID 2>/dev/null || break; sleep 0.5; done
-if kill -0 $P4PID 2>/dev/null; then kill $P4PID 2>/dev/null; RC=124; else RC=$(cat "$T/p4.rc"); OUT=$(cat "$T/p4.out"); fi
-check "P4 delivered as FIFO: no hang, denied fail-closed" '[ $RC -eq 0 ] && echo "$OUT" | grep -q deny'
-rm -f "$DELIV_P"
-hook gate "$(prog_gate "$PROG")"
-rm -rf "$PROG/.git"
+check "G6g2 destinations already on disk before the Status edit -> allow on that attempt (no forced first deny)" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+check "G6g3 gate writes no delivered state file" "! find '$TICKET_YAGNI_ROOT/$PROG_SESS' -name delivered | grep -q ."
+cp "$T/prog-t09-before-vlog.md" "$T/prog-t09-target.md"; rm -f "$PROG_T09"; ln -s "$T/prog-t09-target.md" "$PROG_T09"
 TICKET_YAGNI_FAIL_OPEN=1 hook gate "$(prog_gate "$PROG")"
-check "G6h git inspect error with FAIL_OPEN=1 -> allow + audit" '[ $RC -eq 0 ] && [ -z "$OUT" ] && grep -q gate-allow-fail-open-inspect "$AUD"'
+check "G6h ticket file unreadable (symlink) with FAIL_OPEN=1 -> allow + audit" '[ $RC -eq 0 ] && [ -z "$OUT" ] && grep -q gate-allow-fail-open-inspect "$AUD"'
 TICKET_YAGNI_FAIL_OPEN=0 hook gate "$(prog_gate "$PROG")"
-check "G6i git inspect error with FAIL_OPEN=0 -> deny" 'echo "$OUT" | grep -q deny'
+check "G6i ticket file unreadable with FAIL_OPEN=0 -> deny" 'echo "$OUT" | grep -q deny'
+check "G6i2 unreadable ticket: symlink target untouched" 'cmp -s "$T/prog-t09-target.md" "$T/prog-t09-before-vlog.md"'
+prog_custom(){ python3 - "$PROG_T09" "$PROG_SESS" "$PROG" "$1" <<'EOF'
+import json,sys
+f,s,cwd,tool=sys.argv[1:]
+vlog="## Verification Log\n\n- kill `Foo`、demote `bar` → 承接票：16\n"
+if tool=='MultiEdit':
+  ti={"file_path":f,"edits":[{"old_string":"**Status:** `ready-for-agent`","new_string":"**Status:** `completed`\n\n"+vlog}]}
+else:
+  ti={"file_path":f,"content":"# 09\n\n**Status:** `completed`\n\n"+vlog}
+print(json.dumps({"hook_event_name":"PreToolUse","session_id":s,"cwd":cwd,"tool_name":tool,"tool_input":ti}))
+EOF
+}
+TICKET_YAGNI_FAIL_OPEN=0 hook gate "$(prog_custom MultiEdit)"
+check "G6j unreadable ticket + MultiEdit fragments carrying destinations, FAIL_OPEN=0 -> deny" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "fail-closed"'
+TICKET_YAGNI_FAIL_OPEN=0 hook gate "$(prog_custom Write)"
+check "G6k unreadable ticket + Write full content with destinations, FAIL_OPEN=0 -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+T15="$REPO/.scratch/feat/issues/15-cross-view.md"; printf '# 15\n\n**Status:** `ready-for-agent`\n' > "$T15"
+mkdir -p "$TICKET_YAGNI_ROOT/$SESSION/${RUN}__15/manual"
+printf '%s' '{"verdicts":[{"item":"reject_cross_view","verdict":"kill","basis":"a","ticket_quote":"兩種 JSON 視圖都命中時拒絕自動修補","reason":"簡化版只需同視圖"},{"item":"helper_cache","verdict":"demote","basis":"c","ticket_quote":"none","reason":"快取沒有驗收要求"}],"counts":{"keep":0,"demote":1,"kill":1}}' > "$TICKET_YAGNI_ROOT/$SESSION/${RUN}__15/manual/verdict.json"
+gate15(){ python3 - "$T15" "$1" "$SESSION" "$REPO" <<'EOF'
+import json,sys
+f,new,s,cwd=sys.argv[1:]
+print(json.dumps({"hook_event_name":"PreToolUse","session_id":s,"cwd":cwd,"tool_name":"Edit","tool_input":{"file_path":f,"old_string":"**Status:** `ready-for-agent`","new_string":new}}))
+EOF
+}
+hook gate "$(gate15 "$(vlog_edit '- kill `reject_cross_view` → 不涉原義務：看起來多餘
+- demote `helper_cache` → 不涉原義務：快取是 worker 自加')")"
+check "G19 known-bad: basis a item cannot be closed as 不涉原義務" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "reject_cross_view" && echo "$OUT" | grep -q "basis a"'
+hook gate "$(gate15 "$(vlog_edit '- kill `reject_cross_view` → 承接票：.scratch/feat/issues/16-cross-view.md
+- demote `helper_cache` → 不涉原義務：快取是 worker 自加')")"
+check "G20 known-good: basis a item with a follow-up ticket -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+hook gate "$(gate15 "$(vlog_edit '- kill `reject_cross_view` → 不涉原義務：本票沒要求；demote `helper_cache` → 承接票：16')")"
+check "G21 known-bad: basis a item cannot borrow a later item's destination on the same line" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "kill reject_cross_view" && ! echo "$OUT" | grep -q "demote helper_cache"'
+hook gate "$(gate15 "$(vlog_edit '- kill `reject_cross_view` → 不涉原義務：參考既有承接票：16；demote `helper_cache` → 不涉原義務：x')")"
+check "G21b known-bad: category word inside the explanation does not count (既有承接票)" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "kill reject_cross_view"'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo` → 替代斷言：test_foo，只驗 Foo，bar 的原驗收待補')" $SESSION)"
+check "G21c known-bad: item named only in a later explanation has no destination" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "demote bar" && ! echo "$OUT" | grep -q "kill Foo"'
+hook gate "$(gate15 "$(vlog_edit '- kill `reject_cross_view` → 尚未豁免：等核准；demote `helper_cache` → 不涉原義務：x')")"
+check "G22 known-bad: 尚未豁免 is not a 豁免 destination" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "kill reject_cross_view"'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo`、demote `bar` → 承接票　：　16')" $SESSION)"
+check "G23 known-good: full-width spaces around the colon with content -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo`、demote `bar` → 承接票：　')" $SESSION)"
+check "G23b boundary: only full-width space after the colon -> deny" 'echo "$OUT" | grep -q deny'
+hook gate "$(gate_input Edit "$T09" "$(printf '%s\n\n## **Verification Log**\n\n%s' "$DONE_LINE" '- kill `Foo`、demote `bar` → **承接票**：16')" $SESSION)"
+check "G24 known-good: bold heading and bold category -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '- kill `Foo`、demote `bar` → **承接票：**')" $SESSION)"
+check "G24b boundary: bold markers alone are not destination content -> deny" 'echo "$OUT" | grep -q deny'
+FENCE_BAD=$(printf '%s\n\n## Format example\n\n```markdown\n## Verification Log\n- kill `Foo`、demote `bar` → 承接票：16\n```\n\n## Verification Log\n\n- unfinished' "$DONE_LINE")
+hook gate "$(gate_input Edit "$T09" "$FENCE_BAD" $SESSION)"
+check "G26 known-bad: a fenced template above the real log does not count" 'echo "$OUT" | grep -q deny'
+FENCE_GOOD=$(printf '%s\n\n## Format example\n\n```markdown\n## Verification Log\n- example\n```\n\n## Verification Log\n\n- kill `Foo`、demote `bar` → 承接票：16' "$DONE_LINE")
+hook gate "$(gate_input Edit "$T09" "$FENCE_GOOD" $SESSION)"
+check "G26b known-good: fenced heading earlier does not hide the real log" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+hook gate "$(gate_input Edit "$T09" "$(vlog_edit '<!-- - kill `Foo`、demote `bar` → 承接票：16 -->
+- todo')" $SESSION)"
+check "G26c known-bad: destination inside an HTML comment does not count" 'echo "$OUT" | grep -q deny'
+value_only(){ python3 - "$1" "$2" "$3" "$SESSION" "$REPO" <<'EOF'
+import json,sys
+tool,f,old,s,cwd=sys.argv[1:]
+new=old.replace('ready-for-agent','completed')
+ti={"file_path":f}
+if tool=='Edit': ti.update({"old_string":old,"new_string":new})
+else: ti.update({"edits":[{"old_string":old,"new_string":new}]})
+print(json.dumps({"hook_event_name":"PreToolUse","session_id":s,"cwd":cwd,"tool_name":tool,"tool_input":ti}))
+EOF
+}
+hook gate "$(value_only Edit "$T09" 'ready-for-agent')"
+check "G27 known-bad: Edit replacing only the Status value is still gated (pre-existing bypass)" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -q "kill Foo"'
+hook gate "$(value_only MultiEdit "$T09" 'ready-for-agent')"
+check "G27b known-bad: MultiEdit replacing only the Status value is still gated" 'echo "$OUT" | grep -q deny'
+T18="$REPO/.scratch/feat/issues/18-done.md"; printf '# 18\n\n**Status:** `completed`\n\n- [ ] follow-up\n' > "$T18"
+mkdir -p "$TICKET_YAGNI_ROOT/$SESSION/${RUN}__18/manual"
+printf '%s' '{"verdicts":[{"item":"Zed","verdict":"kill","basis":"c","ticket_quote":"none","reason":"x"}],"counts":{"keep":0,"demote":0,"kill":1}}' > "$TICKET_YAGNI_ROOT/$SESSION/${RUN}__18/manual/verdict.json"
+hook gate "$(python3 - "$T18" "$SESSION" "$REPO" <<'EOF'
+import json,sys
+f,s,cwd=sys.argv[1:]
+print(json.dumps({"hook_event_name":"PreToolUse","session_id":s,"cwd":cwd,"tool_name":"Edit","tool_input":{"file_path":f,"old_string":"- [ ] follow-up","new_string":"- [x] follow-up"}}))
+EOF
+)"
+check "G27c boundary: editing a checkbox on an already-completed ticket stays silent" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+T16="$REPO/.scratch/feat/issues/16-config.md"; printf '# 16\n\n**Status:** `ready-for-agent`\n' > "$T16"
+mkdir -p "$TICKET_YAGNI_ROOT/$SESSION/${RUN}__16/manual"
+printf '%s' '{"verdicts":[{"item":"FILE:src/config.json","verdict":"kill","basis":"c","ticket_quote":"none","reason":"x"},{"item":"two\nwords","verdict":"demote","basis":"c","ticket_quote":"none","reason":"y"}],"counts":{"keep":0,"demote":1,"kill":1}}' > "$TICKET_YAGNI_ROOT/$SESSION/${RUN}__16/manual/verdict.json"
+gate16(){ python3 - "$T16" "$1" "$SESSION" "$REPO" <<'EOF'
+import json,sys
+f,new,s,cwd=sys.argv[1:]
+print(json.dumps({"hook_event_name":"PreToolUse","session_id":s,"cwd":cwd,"tool_name":"Edit","tool_input":{"file_path":f,"old_string":"**Status:** `ready-for-agent`","new_string":new}}))
+EOF
+}
+hook gate "$(gate16 "$(vlog_edit '- kill `FILE:src/config.json.bak` → 保留：備份供比對
+- demote `two words` → 承接票：16')")"
+check "G25 known-bad: a longer path with the same prefix does not count for FILE item" 'echo "$OUT" | grep -q deny && echo "$OUT" | grep -qF "kill FILE:src/config.json（" && ! echo "$OUT" | grep -q "demote two"'
+hook gate "$(gate16 "$(vlog_edit '- kill `FILE:src/config.json` → 不涉原義務：設定檔沒被票要求.
+- demote `two words` → 承接票：16')")"
+check "G25b known-good: exact FILE path and a multi-line item written on one line -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
 hook gate "$(gate_input Edit "$T03" "$DONE_LINE" $SESSION)"
 check "G7 latest worker has error.json -> fail-open allow + audit" "[ \$RC -eq 0 ] && [ -z \"\$OUT\" ] && grep -q gate-allow-fail-open-error '$AUD'"
 hook register "$(reg_input 'Ticket 03 pending worker' "$REPO" 'Async agent launched successfully. agentId: pend010000 (internal)' $SESSION)"

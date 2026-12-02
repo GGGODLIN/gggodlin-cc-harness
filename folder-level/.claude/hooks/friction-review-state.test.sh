@@ -1,15 +1,27 @@
 #!/bin/bash
 set -u
 
-HELPER="$HOME/Desktop/projects/.claude/hooks/friction-review-state.py"
-FIX=$(mktemp -d)
+HOOKS_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+HELPER="$HOOKS_DIR/friction-review-state.py"
+FIX=$(mktemp -d "${TMPDIR:-/tmp}/friction-review-state.XXXXXX") || exit 1
+trap 'rm -rf "$FIX"' EXIT
+export HOME="$FIX/home" TMPDIR="$FIX/tmp" PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$HOME" "$TMPDIR" || exit 1
+
+utc_at() {
+  python3 -c 'from datetime import datetime, timezone; import sys; print(datetime.fromtimestamp(int(sys.argv[1]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
+}
+
+file_mode() {
+  python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$1"
+}
+
 PASS=0
 FAIL=0
 NOW_EPOCH=$(date -u '+%s')
-CLAIMED_AT=$(date -u -r $((NOW_EPOCH - 3600)) '+%Y-%m-%dT%H:%M:%SZ')
-EXPIRES_AT=$(date -u -r $((NOW_EPOCH + 82800)) '+%Y-%m-%dT%H:%M:%SZ')
+CLAIMED_AT=$(utc_at "$((NOW_EPOCH - 3600))")
+EXPIRES_AT=$(utc_at "$((NOW_EPOCH + 82800))")
 VALID_LOCK="<!-- friction-review-lock:v1 session=test-session claimed_at=${CLAIMED_AT} expires_at=${EXPIRES_AT} -->"
-trap 'rm -rf "$FIX"' EXIT
 
 pass() {
   printf 'PASS: %s\n' "$1"
@@ -70,17 +82,17 @@ p.write_text(p.read_text().replace('session=test-session', 'session=other-sessio
 PY
 if validate "$FIX/owner-changed.md" "$BASE_SNAP"; then fail 'owner 改變會被拒絕'; else pass 'owner 改變會被拒絕'; fi
 
-EXPIRED_CLAIM=$(date -u -r $((NOW_EPOCH - 90000)) '+%Y-%m-%dT%H:%M:%SZ')
-EXPIRED_AT=$(date -u -r $((NOW_EPOCH - 3600)) '+%Y-%m-%dT%H:%M:%SZ')
+EXPIRED_CLAIM=$(utc_at "$((NOW_EPOCH - 90000))")
+EXPIRED_AT=$(utc_at "$((NOW_EPOCH - 3600))")
 make_fixture "$FIX/expired.md" "<!-- friction-review-lock:v1 session=test-session claimed_at=${EXPIRED_CLAIM} expires_at=${EXPIRED_AT} -->"
 if validate "$FIX/expired.md" "$(snapshot_of "$FIX/expired.md")"; then fail '過期鎖會被拒絕'; else pass '過期鎖會被拒絕'; fi
 
-FUTURE_CLAIM=$(date -u -r $((NOW_EPOCH + 3600)) '+%Y-%m-%dT%H:%M:%SZ')
-FUTURE_EXPIRY=$(date -u -r $((NOW_EPOCH + 90000)) '+%Y-%m-%dT%H:%M:%SZ')
+FUTURE_CLAIM=$(utc_at "$((NOW_EPOCH + 3600))")
+FUTURE_EXPIRY=$(utc_at "$((NOW_EPOCH + 90000))")
 make_fixture "$FIX/future-claim.md" "<!-- friction-review-lock:v1 session=test-session claimed_at=${FUTURE_CLAIM} expires_at=${FUTURE_EXPIRY} -->"
 if validate "$FIX/future-claim.md" "$(snapshot_of "$FIX/future-claim.md")"; then fail '未來 claimed_at 會被拒絕'; else pass '未來 claimed_at 會被拒絕'; fi
 
-SHORT_EXPIRY=$(date -u -r $((NOW_EPOCH + 79200)) '+%Y-%m-%dT%H:%M:%SZ')
+SHORT_EXPIRY=$(utc_at "$((NOW_EPOCH + 79200))")
 make_fixture "$FIX/invalid-window.md" "<!-- friction-review-lock:v1 session=test-session claimed_at=${CLAIMED_AT} expires_at=${SHORT_EXPIRY} -->"
 if validate "$FIX/invalid-window.md" "$(snapshot_of "$FIX/invalid-window.md")"; then fail '非 24 小時鎖會被拒絕'; else pass '非 24 小時鎖會被拒絕'; fi
 
@@ -229,8 +241,8 @@ run_transform "$FIX/company-pending.md" "$(snapshot_of "$FIX/company-pending.md"
 if run_transform "$FIX/company-pending.md" "$(snapshot_of "$FIX/company-pending.md")" "$(op_json landed '- [pending_implementation proposal_source=trial-review:file-3@test; user_decision=approved@test; implementation=N-A（等待公司側落地）] alpha' '- [proposal_source=trial-review:file-3@test; user_decision=approved@test; implementation=def456:path] alpha → landed')" --release-lock >/dev/null 2>&1; then fail 'pending 無鎖不得結案'; else pass 'pending 無鎖不得結案'; fi
 
 NEW_NOW_EPOCH=$(date -u '+%s')
-NEW_CLAIMED_AT=$(date -u -r $((NEW_NOW_EPOCH - 1800)) '+%Y-%m-%dT%H:%M:%SZ')
-NEW_EXPIRES_AT=$(date -u -r $((NEW_NOW_EPOCH + 84600)) '+%Y-%m-%dT%H:%M:%SZ')
+NEW_CLAIMED_AT=$(utc_at "$((NEW_NOW_EPOCH - 1800))")
+NEW_EXPIRES_AT=$(utc_at "$((NEW_NOW_EPOCH + 84600))")
 python3 - "$FIX/company-pending.md" "$NEW_CLAIMED_AT" "$NEW_EXPIRES_AT" <<'PY'
 from pathlib import Path
 import sys
@@ -243,7 +255,7 @@ landed_ops=$(op_json landed '- [pending_implementation proposal_source=trial-rev
 run_transform "$FIX/company-pending.md" "$(snapshot_of "$FIX/company-pending.md")" "$landed_ops" --release-lock >/dev/null
 if ! grep -q 'pending_implementation.*alpha' "$FIX/company-pending.md" && grep -q 'implementation=def456:path.*alpha' "$FIX/company-pending.md"; then pass 'pending 重新認領後取得 implementation 結案'; else fail 'pending 重新認領後取得 implementation 結案'; fi
 
-RETIRE_FIXTURE="$HOME/Desktop/projects/.claude/hooks/fixtures/friction-retire/workflow-general.md"
+RETIRE_FIXTURE="$HOOKS_DIR/fixtures/friction-retire/workflow-general.md"
 RETIRE_FILE="$FIX/retire-boundary/workflow-general.md"
 mkdir -p "$(dirname "$RETIRE_FILE")"
 cp "$RETIRE_FIXTURE" "$RETIRE_FILE"
@@ -294,7 +306,7 @@ else
   fail 'retire 拒絕 archive-dir symlink 且不寫入外部或主檔'
 fi
 
-SEGMENT_FIXTURE_ROOT="$HOME/Desktop/projects/.claude/hooks/fixtures/friction-retire"
+SEGMENT_FIXTURE_ROOT="$HOOKS_DIR/fixtures/friction-retire"
 SEGMENT_FILE="$FIX/retire-segment/workflow-general.md"
 SEGMENT_ARCHIVE="$FIX/retire-segment/archive"
 mkdir -p "$(dirname "$SEGMENT_FILE")" "$SEGMENT_ARCHIVE"
@@ -460,8 +472,8 @@ lock = f'<!-- friction-review-lock:v1 session=test-session claimed_at={claimed_a
 path.write_text(path.read_text().replace('LOCK_PLACEHOLDER', lock, 1))
 PY
 PERM_SNAP=$(snapshot_of "$PERM_FILE")
-PERM_BEFORE=$(stat -f '%Lp' "$PERM_FILE")
-if python3 "$HELPER" retire --file "$PERM_FILE" --archive-dir "$PERM_ARCHIVE" --session test-session --snapshot "$PERM_SNAP" --older-than 90d --as-of 2026-08-23 >/dev/null 2>&1 && [ "$PERM_BEFORE" = "$(stat -f '%Lp' "$PERM_FILE")" ]; then
+PERM_BEFORE=$(file_mode "$PERM_FILE") || exit 1
+if python3 "$HELPER" retire --file "$PERM_FILE" --archive-dir "$PERM_ARCHIVE" --session test-session --snapshot "$PERM_SNAP" --older-than 90d --as-of 2026-08-23 >/dev/null 2>&1 && [ "$PERM_BEFORE" = "$(file_mode "$PERM_FILE")" ]; then
   pass 'retire 保留主檔權限'
 else
   fail 'retire 保留主檔權限'
@@ -835,7 +847,17 @@ CS_SCAN1="$FIX/cs1/dot-claude"
 CS_WORK1="$FIX/cs1/Desktop/work/acme"
 mkdir -p "$CS_SCAN1/friction" "$CS_SCAN1/skills/demo" "$CS_SCAN1/pr-review" "$CS_WORK1/docs/owner"
 printf '# protocol\n\n## 待折\n- 2026-01-01 [pending_implementation proposal_source=user@x; user_decision=approved@y; implementation=N-A（等待公司側落地）] should-be-excluded\n' > "$CS_SCAN1/friction/PROTOCOL.md"
-printf '# drift\n\n## 待折\n- 2026-11-10 [source_ref=session:s1#1; signal_type=agent-observation; target=rule:~/.claude/commands/advisor.md; feedback_quote=N-A; why="private"] 未拍板私人項不進公司彙整\n\n## 休眠\n- 2026-10-20 [source_ref=session:s0#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/a.md] 休眠公司項 [dormant since=2026-10-21; wake-when=重現時再看]\n\n## 已折／已否決\n' > "$CS_SCAN1/friction/doc-drift.md"
+cat > "$CS_SCAN1/friction/doc-drift.md" <<EOF
+# drift
+
+## 待折
+- 2026-11-10 [source_ref=session:s1#1; signal_type=agent-observation; target=rule:~/.claude/commands/advisor.md; feedback_quote=N-A; why="private"] 未拍板私人項不進公司彙整
+
+## 休眠
+- 2026-10-20 [source_ref=session:s0#1; target=rule:$CS_WORK1/acme-dashboard-v2/docs/a.md] 休眠公司項 [dormant since=2026-10-21; wake-when=重現時再看]
+
+## 已折／已否決
+EOF
 printf '# harness-friction without sections yet\n純說明段落無待折標題\n' > "$CS_WORK1/docs/owner/harness-friction.md"
 CS1_OUT=$(python3 "$HELPER" company-summary --scan-home "$CS_SCAN1" --work-root "$CS_WORK1")
 CS1_RC=$?
@@ -850,33 +872,33 @@ fi
 CS_SCAN2="$FIX/cs2/dot-claude"
 CS_WORK2="$FIX/cs2/Desktop/work/acme"
 mkdir -p "$CS_SCAN2/friction" "$CS_SCAN2/skills/pr-helper" "$CS_SCAN2/pr-review" "$CS_WORK2/docs/owner"
-cat > "$CS_SCAN2/friction/doc-drift.md" <<'EOF'
+cat > "$CS_SCAN2/friction/doc-drift.md" <<EOF
 # doc-drift
 
 ## 待折
-- 2026-11-05 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/workflow.md] dash 1
+- 2026-11-05 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#1; target=rule:$CS_WORK2/acme-dashboard-v2/docs/workflow.md] dash 1
 - 2026-10-18 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#2; target=rule:~/Desktop/work/acme/acme-dashboard-v2/.github/workflows/ci.yml] dash 2
-- 2026-11-02 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#3; target=rule:~/Desktop/work/acme/acme-saas-v2-service/src/a.ts] saas 1
-- 2026-11-08 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#4; target=rule:~/Desktop/work/acme/acme-iot-data-pipeline/CLAUDE.md] pipe 1
-- 2026-11-09 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#5; target=rule:~/Desktop/work/acme/CLAUDE.md] acme root 1
-- 2026-11-21 [source_ref=session:s1#6; signal_type=agent-observation; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/pages/kiosk.md; feedback_quote=N-A; why="unreviewed company item"] 未審公司項納入未審待決
+- 2026-11-02 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#3; target=rule:$CS_WORK2/acme-saas-v2-service/src/a.ts] saas 1
+- 2026-11-08 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#4; target=rule:$CS_WORK2/acme-iot-data-pipeline/CLAUDE.md] pipe 1
+- 2026-11-09 [pending_implementation proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s1#5; target=rule:$CS_WORK2/CLAUDE.md] acme root 1
+- 2026-11-21 [source_ref=session:s1#6; signal_type=agent-observation; target=rule:$CS_WORK2/acme-dashboard-v2/docs/pages/kiosk.md; feedback_quote=N-A; why="unreviewed company item"] 未審公司項納入未審待決
 
 ## 休眠
-- 2026-10-01 [source_ref=session:s0#1; target=rule:~/Desktop/work/acme/acme-saas-v2-service/README.md] 公司休眠 1 [dormant since=2026-10-02; wake-when=重現時再看]
+- 2026-10-01 [source_ref=session:s0#1; target=rule:$CS_WORK2/acme-saas-v2-service/README.md] 公司休眠 1 [dormant since=2026-10-02; wake-when=重現時再看]
 - 2026-10-02 [source_ref=session:s0#2; target=workflow] 私人休眠不計入公司休眠 [dormant since=2026-10-03; wake-when=重現時再看]
 
 ## 已折／已否決
-- 2026-10-10 [proposal_source=trial-review:file-3@s0; user_decision=rejected@2026-11-10T01:00:00Z; implementation=N-A] [source_ref=session:s0#3; target=rule:~/Desktop/work/acme/acme-dashboard-v2/README.md] 否決項不算已落地
+- 2026-10-10 [proposal_source=trial-review:file-3@s0; user_decision=rejected@2026-11-10T01:00:00Z; implementation=N-A] [source_ref=session:s0#3; target=rule:$CS_WORK2/acme-dashboard-v2/README.md] 否決項不算已落地
 - 2026-10-12 [proposal_source=trial-review:file-3@s0; user_decision=approved@2026-11-10T01:00:00Z; implementation=commit:1112223] [source_ref=session:s0#4; target=workflow] 私人已落地不算公司處理紀錄
 EOF
-cat > "$CS_SCAN2/pr-review/friction.md" <<'EOF'
+cat > "$CS_SCAN2/pr-review/friction.md" <<EOF
 # pr-review
 
 ## 待折
 - 2026-11-07 [pending_implementation proposal_source=user@s2; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s2#1; target=command:pr-review] 無路徑歸 company-other
 
 ## 休眠
-- 2026-10-05 [source_ref=session:s2#2; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/b.md] 公司休眠 2 [dormant since=2026-10-06; wake-when=重現時再看]
+- 2026-10-05 [source_ref=session:s2#2; target=rule:$CS_WORK2/acme-dashboard-v2/docs/b.md] 公司休眠 2 [dormant since=2026-10-06; wake-when=重現時再看]
 
 ## 已折／已否決
 EOF
@@ -922,16 +944,16 @@ fi
 CS_SCAN3="$FIX/cs3/dot-claude"
 CS_WORK3="$FIX/cs3/Desktop/work/acme"
 mkdir -p "$CS_SCAN3/friction" "$CS_WORK3/docs/owner"
-cat > "$CS_SCAN3/friction/doc-drift.md" <<'EOF'
+cat > "$CS_SCAN3/friction/doc-drift.md" <<EOF
 # doc-drift
 
 ## 待折
-- 2026-11-10 [pending_implementation proposal_source=trial-review:file-3@s3; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s3#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/workflow.md] dash pending
+- 2026-11-10 [pending_implementation proposal_source=trial-review:file-3@s3; user_decision=approved@2026-11-11T06:00:00Z; implementation=N-A（等待公司側落地）] [source_ref=session:s3#1; target=rule:$CS_WORK3/acme-dashboard-v2/docs/workflow.md] dash pending
 
 ## 已折／已否決
-- 2026-10-01 [proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-06T09:12:34Z; implementation=commit:abc1234] [source_ref=session:s1#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/old.md] 優先取 approved@ 日期而非捕捉日
-- 2026-11-04 [proposal_source=user@s2; user_decision=approved@manual-msg-id; implementation=pr:acmeInc/acme-saas-v2-service#251] [source_ref=session:s2#1; target=rule:~/Desktop/work/acme/acme-saas-v2-service/README.md] approved 無日期時退回行首日期
-- 2026-11-11 [proposal_source=user@s4; user_decision=rejected@2026-11-11T10:00:00Z; implementation=N-A] [source_ref=session:s4#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/rej.md] rejected 不得覆蓋最新落地日
+- 2026-10-01 [proposal_source=trial-review:file-3@s1; user_decision=approved@2026-11-06T09:12:34Z; implementation=commit:abc1234] [source_ref=session:s1#1; target=rule:$CS_WORK3/acme-dashboard-v2/docs/old.md] 優先取 approved@ 日期而非捕捉日
+- 2026-11-04 [proposal_source=user@s2; user_decision=approved@manual-msg-id; implementation=pr:acmeInc/acme-saas-v2-service#251] [source_ref=session:s2#1; target=rule:$CS_WORK3/acme-saas-v2-service/README.md] approved 無日期時退回行首日期
+- 2026-11-11 [proposal_source=user@s4; user_decision=rejected@2026-11-11T10:00:00Z; implementation=N-A] [source_ref=session:s4#1; target=rule:$CS_WORK3/acme-dashboard-v2/docs/rej.md] rejected 不得覆蓋最新落地日
 EOF
 cat > "$CS_WORK3/docs/owner/harness-friction.md" <<'EOF'
 # harness-friction

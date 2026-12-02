@@ -37,13 +37,9 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
-import stat
 import sys
-import time
-from pathlib import Path
 
-SENTINEL = Path(os.environ.get('DOTENV_READ_GATE_SENTINEL', '~/.claude/hooks/dotenv-read-gate.off')).expanduser()
+DEFAULT_SENTINEL = '.claude/hooks/dotenv-read-gate.off'
 LOG_LIMIT = 512 * 1024
 
 SAFE_SUFFIXES = (
@@ -66,14 +62,28 @@ METADATA_COMMANDS = frozenset({
 GIT_SAFE_SUBCOMMANDS = frozenset({
   'status', 'ls-files', 'check-ignore', 'rm', 'mv', 'add', 'restore', 'checkout',
 })
+GIT_DIFF_METADATA_FLAGS = frozenset({
+  '--name-only', '--name-status', '--stat', '--numstat', '--shortstat',
+})
+GIT_DIFF_METADATA_MODIFIERS = frozenset({
+  '--cached', '--staged', '--no-index', '--merge-base', '--no-ext-diff',
+  '--no-textconv', '--no-color', '--relative', '--compact-summary', '-z',
+})
+GIT_DIFF_METADATA_VALUE_OPTIONS = {
+  '--diff-filter': r'[ACDMRTUXBacdmrtuxb]+',
+  '--stat-width': r'[0-9]+',
+  '--stat-name-width': r'[0-9]+',
+  '--stat-graph-width': r'[0-9]+',
+  '--stat-count': r'[0-9]+',
+}
 
 
-CONTROL_BIDI_RE = re.compile(r'[\x00-\x1f\x7f‪-‮⁦-⁩]')
-STDERR_REDIRECT_RE = re.compile(r'(?:^|\s)(?:(?:[12&]?>/dev/null)|2>&1)(?=\s|$)')
-SAFE_TEXT_HEREDOC_OPENER_RE = re.compile(
+CONTROL_BIDI = r'[\x00-\x1f\x7f‪-‮⁦-⁩]'
+STDERR_REDIRECT = r'(?:^|\s)(?:(?:[12&]?>/dev/null)|2>&1)(?=\s|$)'
+SAFE_TEXT_HEREDOC_OPENER = (
   r'^(?P<prefix>\s*[^<#|\r\n`]*\S)\s*(?<!\\)<<(?P<strip_tabs>-)?\s*\'(?P<delimiter>[^\'\r\n]+)\'(?P<suffix>\s*(?:>>?\s*[^\s;&|<>]+)?)\s*$'
 )
-SAFE_HEREDOC_CMD_RE = re.compile(
+SAFE_HEREDOC_CMD = (
   r'^\s*(?:'
   r'git\s+(?:-C\s+\S+\s+)?commit\b.*-F\s*-'
   r'|gh\s+(?:pr|issue)\s+(?:create|edit|comment)\b'
@@ -87,9 +97,69 @@ SAFE_STREAM_FILTER_HEADS = frozenset({
 FIND_UNSAFE_FLAGS = frozenset({
   '-exec', '-execdir', '-ok', '-okdir', '-delete', '-fls', '-fprint', '-fprint0', '-fprintf',
 })
+GREP_SHORT_FLAGS = frozenset('EFGHILPachilnoqsvwx')
+RG_SHORT_FLAGS = (GREP_SHORT_FLAGS - {'E'}) | {'S'}
+GREP_LONG_FLAGS = frozenset({
+  '--basic-regexp', '--extended-regexp', '--fixed-strings', '--perl-regexp',
+  '--count', '--files-with-matches', '--files-without-match', '--quiet', '--silent',
+  '--ignore-case', '--line-number', '--no-line-number', '--invert-match',
+  '--with-filename', '--no-filename', '--only-matching', '--no-messages',
+  '--text', '--word-regexp', '--line-regexp', '--line-buffered',
+})
+GREP_LONG_COUNTS = frozenset({'--after-context', '--before-context', '--context', '--max-count'})
+GREP_FILE_FILTER_FLAGS = frozenset({'--include', '--exclude', '--exclude-dir', '--label'})
+GREP_KEY_FLAGS = frozenset({
+  '-E', '-G', '-H', '-I', '-P', '-e', '-h', '-i', '-m', '-n', '-o', '-s', '-w', '-x',
+  '--basic-regexp', '--extended-regexp', '--perl-regexp', '--regexp', '--max-count',
+  '--ignore-case', '--line-number', '--no-line-number', '--with-filename', '--no-filename',
+  '--only-matching', '--no-messages', '--word-regexp', '--line-regexp', '--color=never',
+})
+GREP_COUNT_FLAGS = frozenset({
+  '-c', '-l', '-q', '--count', '--files-with-matches', '--files-without-match', '--quiet', '--silent',
+})
+GREP_CONTEXT_FLAGS = frozenset({'-A', '-B', '-C', '--after-context', '--before-context', '--context'})
+KEY_NAME_SEQUENCE = r'(?:[A-Za-z0-9_]|\[(?:A-Z|a-z|0-9|\[:(?:alpha|alnum):\]|[A-Za-z0-9_])+\][*+?]?)+'
+KEY_NAME_PATTERN = re.compile(
+  rf'\^(?:{KEY_NAME_SEQUENCE}|\({KEY_NAME_SEQUENCE}\)'
+  r'|\([A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)+\))='
+)
+PLAIN_SHELL_VAR = re.compile(r'\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})')
+
+
+def recovery_sentinel():
+  override = os.environ.get('DOTENV_READ_GATE_SENTINEL')
+  home = os.environ.get('HOME')
+  if override is None and home and os.path.isabs(home):
+    default_path = os.path.join(home, DEFAULT_SENTINEL)
+    if os.path.normpath(default_path) == default_path:
+      return default_path
+  from pathlib import Path
+
+  return Path('~/' + DEFAULT_SENTINEL if override is None else override).expanduser()
+
+
+def sentinel_exists(sentinel):
+  if sys.version_info >= (3, 13):
+    return os.path.exists(sentinel)
+  try:
+    os.stat(sentinel)
+  except (FileNotFoundError, ValueError):
+    return False
+  except OSError as error:
+    from errno import EBADF, ELOOP, ENOTDIR
+
+    # Match Python 3.9 Path.exists() POSIX suppression set.
+    if error.errno in (EBADF, ELOOP, ENOTDIR):
+      return False
+    raise
+  return True
 
 
 def append_audit(session_id: str, tool_name: str, target: str) -> None:
+  import stat
+  import time
+  from pathlib import Path
+
   audit_path = Path(
     os.environ.get(
       'DOTENV_READ_GATE_AUDIT',
@@ -98,10 +168,10 @@ def append_audit(session_id: str, tool_name: str, target: str) -> None:
   ).expanduser()
   row = {
     'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-    'session': CONTROL_BIDI_RE.sub('', str(session_id or ''))[:128],
-    'tool': CONTROL_BIDI_RE.sub('', str(tool_name or ''))[:32],
+    'session': re.sub(CONTROL_BIDI, '', str(session_id or ''))[:128],
+    'tool': re.sub(CONTROL_BIDI, '', str(tool_name or ''))[:32],
     'outcome': 'deny',
-    'target': CONTROL_BIDI_RE.sub('', str(target or ''))[:256],
+    'target': re.sub(CONTROL_BIDI, '', str(target or ''))[:256],
   }
   try:
     audit_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -130,7 +200,7 @@ def append_audit(session_id: str, tool_name: str, target: str) -> None:
 def hook_deny(reason: str, session_id: str = '', tool_name: str = '', target: str = '') -> None:
   if tool_name or target:
     append_audit(session_id, tool_name, target)
-  clean_reason = CONTROL_BIDI_RE.sub('', reason)
+  clean_reason = re.sub(CONTROL_BIDI, '', reason)
   print(json.dumps({
     'hookSpecificOutput': {
       'hookEventName': 'PreToolUse',
@@ -143,11 +213,11 @@ def hook_deny(reason: str, session_id: str = '', tool_name: str = '', target: st
 def is_protected_dotenv_path(raw_path: str) -> bool:
   if not raw_path or not isinstance(raw_path, str):
     return False
-  cleaned = CONTROL_BIDI_RE.sub('', raw_path).strip().strip('\'"`').rstrip('/')
+  cleaned = re.sub(CONTROL_BIDI, '', raw_path).strip().strip('\'"`').rstrip('/')
   if not cleaned:
     return False
   base = os.path.basename(cleaned).lower()
-  if not base or any(base.endswith(suf) for suf in SAFE_SUFFIXES):
+  if '.env' not in base or base.endswith(SAFE_SUFFIXES):
     return False
   if base == '.env' or base.startswith('.env.'):
     return True
@@ -163,9 +233,10 @@ def strip_safe_text_heredoc(command: str) -> str:
     return command
   lines = command.splitlines(keepends=True)
   out = lines.copy()
+  opener = re.compile(SAFE_TEXT_HEREDOC_OPENER)
   idx = 0
   while idx < len(lines):
-    m = SAFE_TEXT_HEREDOC_OPENER_RE.match(lines[idx].rstrip('\r\n'))
+    m = opener.match(lines[idx].rstrip('\r\n'))
     if not m:
       idx += 1
       continue
@@ -178,7 +249,7 @@ def strip_safe_text_heredoc(command: str) -> str:
     if '$(' in suffix or '`' in suffix or '|' in suffix:
       idx += 1
       continue
-    cmd_m = SAFE_HEREDOC_CMD_RE.match(last_clause)
+    cmd_m = re.match(SAFE_HEREDOC_CMD, last_clause)
     if not cmd_m:
       idx += 1
       continue
@@ -217,13 +288,16 @@ def strip_safe_text_heredoc(command: str) -> str:
 
 
 def extract_dotenv_tokens(text: str) -> list[str]:
+  # Control and bidi characters can form a match when removed from a token.
+  if text.isprintable() and '.env' not in text.lower():
+    return []
   tokens = re.findall(r'[^\s;&|()<>`"\'=，。、；：！？（）「」『』【】〔〕《》—]+', text)
   cleaned_tokens = [tok.rstrip('.,:;!?') for tok in tokens]
   return [tok for tok in cleaned_tokens if tok and is_protected_dotenv_path(tok)]
 
 
 def strip_benign_stderr_redirects(text: str) -> str:
-  return STDERR_REDIRECT_RE.sub(' ', text).strip()
+  return re.sub(STDERR_REDIRECT, ' ', text).strip()
 
 
 def split_top_level_pipes(clause: str) -> list[str] | None:
@@ -273,12 +347,18 @@ def split_top_level_clauses(command: str) -> list[str] | None:
   buf: list[str] = []
   quote: str | None = None
   escaped = False
+  word_start = True
+  comments_supported = True
   i = 0
   while i < len(command):
     ch = command[i]
     if escaped:
       buf.append(ch)
       escaped = False
+      if ch == '\n':
+        comments_supported = False
+      else:
+        word_start = False
       i += 1
       continue
     if ch == '\\' and quote != "'":
@@ -289,29 +369,41 @@ def split_top_level_clauses(command: str) -> list[str] | None:
     if quote is not None:
       if ch == quote:
         quote = None
+      elif quote == '"' and (ch == '`' or command.startswith(('$(', '${', '$['), i)):
+        comments_supported = False
       buf.append(ch)
       i += 1
       continue
     if ch in ("'", '"'):
       quote = ch
+      word_start = False
       buf.append(ch)
       i += 1
       continue
-    if command[i : i + 2] in ('&&', '||'):
-      seg = ''.join(buf).strip()
-      if seg:
-        clauses.append(seg)
-      buf = []
+    if ch == '#' and word_start and comments_supported:
+      i = command.find('\n', i)
+      if i < 0:
+        break
+      continue
+    pair = command[i : i + 2]
+    # Contexts this scanner does not parse may give # a different meaning.
+    if ch in '(`' or pair in ('<<', '${', '$[', "$'"):
+      comments_supported = False
+    if pair in ('>&', '&>', '<&', '|&'):
+      buf.append(pair)
+      word_start = True
       i += 2
       continue
-    if ch in (';', '\n'):
+    if pair in ('&&', '||') or ch in (';', '\n', '&'):
       seg = ''.join(buf).strip()
       if seg:
         clauses.append(seg)
       buf = []
-      i += 1
+      word_start = True
+      i += 2 if pair in ('&&', '||') else 1
       continue
     buf.append(ch)
+    word_start = ch in ' \t|<>'
     i += 1
   if quote is not None or escaped:
     return None
@@ -362,59 +454,67 @@ def has_unquoted_shell_meta(text: str, allow_subshell: bool = False) -> bool:
   return quote is not None or escaped
 
 
-def _parse_grep_args(tokens: list[str], start_idx: int) -> tuple[bool, list[str], bool]:
-  """回傳 (ok, file_targets, has_recursive_or_file_pattern)。ok=False 表示語法不可安全分類。"""
-  has_pattern_flag = False
-  has_unsafe_flag = False
+def _parse_grep_args(tokens: list[str], start_idx: int) -> tuple[list[str], list[str], set[str]] | None:
+  """回傳 (patterns, file_targets, flags)，只辨識參數數量已知的選項。"""
+  ripgrep = os.path.basename(tokens[start_idx - 1]) == 'rg'
+  short_flags = RG_SHORT_FLAGS if ripgrep else GREP_SHORT_FLAGS
+  patterns: list[str] = []
   positionals: list[str] = []
-  after_dd = False
-  idx = start_idx
-  while idx < len(tokens):
-    tok = tokens[idx]
-    if after_dd:
-      positionals.append(tok)
-      idx += 1
-      continue
+  flags: set[str] = set()
+  args = iter(tokens[start_idx:])
+  for tok in args:
     if tok == '--':
-      after_dd = True
-      idx += 1
+      positionals.extend(args)
+      break
+    if not tok.startswith('-') or tok == '-':
+      positionals.append(tok)
       continue
-    if tok in ('-e', '--regexp'):
-      has_pattern_flag = True
-      idx += 2
-      continue
-    if tok in ('-f', '--file'):
-      has_unsafe_flag = True
-      idx += 2
-      continue
-    if tok in ('-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '--label', '--color', '--colour', '--include', '--exclude', '--exclude-dir'):
-      idx += 2
-      continue
+    # grep 實作可能在第一個運算元就停止解析選項。
+    if positionals:
+      return None
     if tok.startswith('--'):
-      if tok in ('--recursive', '--dereference-recursive') or tok.startswith(('--file=',)):
-        has_unsafe_flag = True
-      elif tok.startswith('--regexp='):
-        has_pattern_flag = True
-      idx += 1
-      continue
-    if tok.startswith('-') and len(tok) > 1:
-      flags = tok[1:]
-      if any(ch in flags for ch in ('r', 'R', 'f')):
-        has_unsafe_flag = True
-      if 'e' in flags:
-        has_pattern_flag = True
-        if flags.endswith('e'):
-          idx += 2
+      flag, sep, value = tok.partition('=')
+      if flag == '--color' or (flag == '--colour' and not ripgrep):
+        if not sep and not ripgrep:
+          flags.add(flag)
           continue
-      idx += 1
-      continue
-    positionals.append(tok)
-    idx += 1
-  if has_pattern_flag:
-    return (True, positionals, has_unsafe_flag)
-  if not positionals:
-    return (False, [], has_unsafe_flag)
-  return (True, positionals[1:], has_unsafe_flag)
+        choices = ('always', 'auto', 'never', 'ansi') if ripgrep else ('always', 'auto', 'never')
+        when = value if sep else next(args, None)
+        if when not in choices:
+          return None
+        flags.add(f'--color={when}')
+        continue
+      flags.add(flag)
+      if not sep and (flag in GREP_LONG_FLAGS or (ripgrep and flag == '--smart-case')):
+        continue
+      if flag == '--binary-files' and not ripgrep:
+        if (value if sep else next(args, None)) not in ('binary', 'text', 'without-match'):
+          return None
+        continue
+      if flag == '--regexp' or flag in GREP_LONG_COUNTS or (flag in GREP_FILE_FILTER_FLAGS and not ripgrep):
+        value = value if sep else next(args, None)
+        if value is None or (flag in GREP_LONG_COUNTS and not re.fullmatch(r'[0-9]+', value)):
+          return None
+        if flag == '--regexp':
+          patterns.append(value)
+        continue
+      return None
+    for end, option in enumerate(tok[1:], start=2):
+      flags.add(f'-{option}')
+      if option in 'eABCm':
+        value = tok[end:] or next(args, None)
+        if value is None or (option != 'e' and not re.fullmatch(r'[0-9]+', value)):
+          return None
+        if option == 'e':
+          patterns.append(value)
+        break
+      if option not in short_flags:
+        return None
+  if patterns:
+    return patterns, positionals, flags
+  if positionals:
+    return positionals[:1], positionals[1:], flags
+  return None
 
 
 def _is_stdin_only_sed(tokens: list[str], start_idx: int) -> bool:
@@ -464,6 +564,8 @@ def _is_stdin_only_sed(tokens: list[str], start_idx: int) -> bool:
 
 
 def is_safe_stream_filter(stage: str) -> bool:
+  import shlex
+
   clean = strip_benign_stderr_redirects(stage)
   if not clean or has_unquoted_shell_meta(clean):
     return False
@@ -485,8 +587,8 @@ def is_safe_stream_filter(stage: str) -> bool:
     return True
   # 下游若提及 .env 字樣，只放行「保證純讀 stdin、無輸入檔案參數」的 grep/egrep/rg/sed
   if head in ('grep', 'egrep', 'rg'):
-    ok, targets, has_unsafe = _parse_grep_args(tokens, idx + 1)
-    return ok and not has_unsafe and len(targets) == 0
+    parsed = _parse_grep_args(tokens, idx + 1)
+    return parsed is not None and not parsed[1]
   if head == 'sed':
     return _is_stdin_only_sed(tokens, idx + 1)
   return False
@@ -506,64 +608,43 @@ def is_key_stripper_stage(stage: str) -> bool:
   return False
 
 
-def is_count_or_files_only_grep(stage: str) -> bool:
-  clean = strip_benign_stderr_redirects(stage)
-  try:
-    tokens = shlex.split(clean)
-  except ValueError:
-    return False
-  idx = 0
-  if idx < len(tokens) and tokens[idx] == 'command':
-    idx += 1
-  if idx >= len(tokens):
-    return False
-  base = os.path.basename(tokens[idx])
-  if base not in ('grep', 'egrep', 'rg'):
-    return False
-  has_safe_mode = False
-  for tok in tokens[idx + 1 :]:
-    if tok == '--':
-      break
-    if tok in ('--count', '--files-with-matches', '--files-without-match', '--quiet', '--silent'):
-      has_safe_mode = True
-      continue
-    if tok.startswith('--'):
-      if tok.startswith(('--context', '--after-context', '--before-context', '--file')):
-        return False
-      continue
-    if tok.startswith('-') and len(tok) > 1:
-      flags = tok[1:]
-      if any(ch in flags for ch in ('A', 'B', 'C', 'f')):
-        return False
-      if any(ch in flags for ch in ('c', 'l', 'L', 'q')) and re.fullmatch(r'[EcHilLnqswFx]+', flags):
-        has_safe_mode = True
-  return has_safe_mode
-
-
 def is_safe_key_list_pipeline(clause: str) -> bool:
+  import shlex
+
   clean_clause = strip_benign_stderr_redirects(clause)
   if any(ch in clean_clause for ch in ('`', '$(', '<', '>')):
     return False
   parts = split_top_level_pipes(clean_clause)
   if not parts or any(not p for p in parts):
     return False
-  first = parts[0]
-  only_lhs_grep = re.match(
-    r'^(?:command\s+)?(?:grep|egrep|rg)\s+(?=(?:-[oEhIin]+\s+)*-[oEhIin]*o[oEhIin]*\s+)(?:-[oEhIin]+\s+)+[\'"]\^[A-Za-z0-9_-]*(?:\[[A-Za-z0-9_-]+\][\*\+\?]?)+=[\'"]\s+\S+\s*$',
-    first,
-  )
-  if only_lhs_grep or is_count_or_files_only_grep(first):
+  try:
+    tokens = shlex.split(parts[0])
+  except ValueError:
+    return False
+  idx = 1 if tokens and tokens[0] == 'command' else 0
+  if idx >= len(tokens):
+    return False
+  head = os.path.basename(tokens[idx])
+  if head not in ('grep', 'egrep', 'rg'):
+    return False
+  parsed = _parse_grep_args(tokens, idx + 1)
+  if parsed is None:
+    return False
+  patterns, targets, flags = parsed
+  # 純 $NAME／${NAME} 視同字面路徑：值含空白或以 - 開頭屬刻意構造（檔頭第 10 行），且 key-only 管線只印名字。
+  # 其他展開（${x:-…}、$@、$1）、萬用字元與大括號展開可能變成多個檔或執行指令，仍拒絕。
+  if any(any(ch in PLAIN_SHELL_VAR.sub('', target) for ch in '${*?[') for target in targets):
+    return False
+  counts_or_files_only = flags & GREP_COUNT_FLAGS or (head != 'rg' and '-L' in flags)
+  if counts_or_files_only and not flags & GREP_CONTEXT_FLAGS:
     return all(is_safe_stream_filter(st) for st in parts[1:])
-  if len(parts) < 2:
+  if not flags <= GREP_KEY_FLAGS or not all(KEY_NAME_PATTERN.fullmatch(p) for p in patterns):
     return False
-  reader, stripper = parts[0], parts[1]
-  if not re.match(r'^(?:command\s+)?(?:grep|egrep|rg|cat)\b', reader):
-    return False
-  if re.search(r'\s-(?:[vABC]|-invert-match|-context|-after-context|-before-context)\b', reader):
-    return False
-  if not is_key_stripper_stage(stripper):
-    return False
-  return all(is_safe_stream_filter(st) for st in parts[2:])
+  if flags & {'-o', '--only-matching'}:
+    return all(is_safe_stream_filter(st) for st in parts[1:])
+  return len(parts) >= 2 and is_key_stripper_stage(parts[1]) and all(
+    is_safe_stream_filter(st) for st in parts[2:]
+  )
 
 
 def is_safe_allowlist_grep(clause: str) -> bool:
@@ -590,6 +671,8 @@ def is_safe_allowlist_grep(clause: str) -> bool:
 
 
 def is_safe_jq_json_clause(clause: str) -> bool:
+  import shlex
+
   clean_clause = strip_benign_stderr_redirects(clause)
   if has_unquoted_shell_meta(clean_clause):
     return False
@@ -645,6 +728,8 @@ def is_safe_jq_json_clause(clause: str) -> bool:
 
 
 def is_safe_grep_non_dotenv_targets(clause: str) -> bool:
+  import shlex
+
   clean_clause = strip_benign_stderr_redirects(clause)
   if has_unquoted_shell_meta(clean_clause):
     return False
@@ -663,21 +748,24 @@ def is_safe_grep_non_dotenv_targets(clause: str) -> bool:
   head = os.path.basename(tokens[idx])
   if head not in ('grep', 'egrep', 'rg'):
     return False
-  ok, targets, has_unsafe = _parse_grep_args(tokens, idx + 1)
-  if not ok or has_unsafe or not targets:
+  parsed = _parse_grep_args(tokens, idx + 1)
+  if parsed is None or not parsed[1]:
     return False
+  _, targets, _ = parsed
   for target in targets:
     if any(ch in target for ch in ('$', '*', '?', '[')):
       return False
     if is_protected_dotenv_path(target):
       return False
     base = os.path.basename(target.rstrip('/')).lower()
-    if not any(base.endswith(suf) for suf in SAFE_SUFFIXES):
+    if not base.endswith(SAFE_SUFFIXES):
       return False
   return all(is_safe_stream_filter(st) for st in parts[1:])
 
 
 def is_safe_echo_clause(clause: str) -> bool:
+  import shlex
+
   clean_clause = strip_benign_stderr_redirects(clause)
   if has_unquoted_shell_meta(clean_clause, allow_subshell=True):
     return False
@@ -757,7 +845,30 @@ def is_safe_echo_clause(clause: str) -> bool:
   return all(is_safe_stream_filter(st) for st in parts[1:])
 
 
+def _is_metadata_only_git_diff(args: list[str]) -> bool:
+  has_metadata_mode = False
+  options = iter(args)
+  for tok in options:
+    if tok == '--':
+      break
+    if tok in GIT_DIFF_METADATA_FLAGS or re.fullmatch(r'--stat=\d+(?:,\d+){0,2}', tok):
+      has_metadata_mode = True
+      continue
+    flag, sep, value = tok.partition('=')
+    if flag in GIT_DIFF_METADATA_VALUE_OPTIONS:
+      if not re.fullmatch(GIT_DIFF_METADATA_VALUE_OPTIONS[flag], value if sep else next(options, '')):
+        return False
+      continue
+    if tok in GIT_DIFF_METADATA_MODIFIERS or re.fullmatch(r'--relative=[A-Za-z0-9_./-]*', tok):
+      continue
+    if tok.startswith('-') or any(ch in tok for ch in '${*?['):
+      return False
+  return has_metadata_mode
+
+
 def is_safe_metadata_clause(clause: str) -> bool:
+  import shlex
+
   clean_clause = strip_benign_stderr_redirects(clause)
   if has_unquoted_shell_meta(clean_clause):
     return False
@@ -768,7 +879,10 @@ def is_safe_metadata_clause(clause: str) -> bool:
   downstream = parts[1:]
   if downstream and not all(is_safe_stream_filter(st) for st in downstream):
     return False
-  tokens = [t.strip('\'"') for t in re.findall(r'[^\s]+', first) if t.strip('\'"')]
+  try:
+    tokens = shlex.split(first)
+  except ValueError:
+    return False
   if not tokens:
     return not downstream
   idx = 0
@@ -789,19 +903,27 @@ def is_safe_metadata_clause(clause: str) -> bool:
   if head == 'cmp' and not downstream:
     return any(flag in rest for flag in ('-s', '--silent', '--quiet'))
   if head == 'git':
+    if any(token != 'command' for token in tokens[:idx]):
+      return False
+    safe_diff_prefix = idx <= 1
     sub_idx = 0
     while sub_idx < len(rest) and rest[sub_idx].startswith('-'):
-      if rest[sub_idx] in ('-C', '-c', '--git-dir', '--work-tree'):
+      flag = rest[sub_idx]
+      if flag == '--config-env' or flag.startswith(('-c', '--config-env=')):
+        return False
+      if flag in ('-C', '--git-dir', '--work-tree'):
         sub_idx += 2
-      else:
-        sub_idx += 1
+        continue
+      if flag not in ('--no-pager', '-P', '--no-optional-locks') and not flag.startswith(('--git-dir=', '--work-tree=')):
+        safe_diff_prefix = False
+      sub_idx += 1
     if sub_idx >= len(rest):
       return False
     sub = rest[sub_idx]
     if sub in GIT_SAFE_SUBCOMMANDS:
       return True
-    if sub == 'diff' and any(flag in rest for flag in ('--name-only', '--stat', '--numstat', '--shortstat')):
-      return True
+    if sub == 'diff' and safe_diff_prefix:
+      return _is_metadata_only_git_diff(rest[sub_idx + 1:])
   return False
 
 
@@ -831,8 +953,9 @@ def check_bash_command(command: str) -> str | None:
 
 
 def main() -> int:
+  sentinel = recovery_sentinel()
   try:
-    if os.environ.get('DOTENV_READ_GATE_OFF') == '1' or SENTINEL.exists():
+    if os.environ.get('DOTENV_READ_GATE_OFF') == '1' or sentinel_exists(sentinel):
       return 0
     raw = sys.stdin.read()
     if not raw or not raw.strip():

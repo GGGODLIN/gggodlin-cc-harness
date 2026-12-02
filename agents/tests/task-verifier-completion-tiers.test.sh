@@ -1,8 +1,9 @@
 #!/bin/bash
 set -u
 
-# 預設行為不變（$HOME/.claude）；測 worktree 或隔離副本時用 REVIEW_STANDARDS_ROOT 指定，不必寫死使用者路徑。
-AGENT="${REVIEW_STANDARDS_ROOT:-$HOME/.claude}/agents/task-verifier.md"
+# 預設取本檔所在 checkout 根目錄；測 worktree 或隔離副本時也可用 REVIEW_STANDARDS_ROOT 指定，不必寫死使用者路徑。
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+AGENT="${REVIEW_STANDARDS_ROOT:-${CLAUDE_DIR:-$SCRIPT_ROOT}}/agents/task-verifier.md"
 PASS=0
 FAIL=0
 

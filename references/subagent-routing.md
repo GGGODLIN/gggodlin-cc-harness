@@ -183,7 +183,7 @@ sentinel 關閉時，general-purpose 沿用 prompt 或 description 的分類 tok
 
 T2-routing-gate hook 強制 enforce；互動式 `routed-mech` 即使 sentinel 關閉，仍只接受 description 的 `<mech-ok>`。
 
-- `subagent_type` 為 specialized agent（deep-explore / code-reviewer / docs-lookup / chrome-fetcher / parallel-search / url-fetcher / claude-code-guide 等）→ E1 自動 pass、不需 token；`routed-mech` 是唯一例外，仍需 description 的 `<mech-ok>`
+- `subagent_type` 為 specialized agent（deep-explore / code-reviewer / docs-lookup / chrome-fetcher / parallel-search / url-fetcher / social-scout / claude-code-guide 等）→ E1 自動 pass、不需 token；`routed-mech` 是唯一例外，仍需 description 的 `<mech-ok>`
 - Workflow 內 `agent()` call → 完全不 fire hook、不需 token（2026-06-21 B probe 實證 workflow agent escape PreToolUse:Agent hook）
 
 實際 routing 仍由 main 自決：token 只強制過 gate、不指定具體 model。但 main 為 Fable 時多一道檢查（fable-gate 注入 `CC_FABLE_MAIN=1`）：general-purpose 派工**未指定 model → deny**，需顯式指定（判斷 → opus、機械/實作 → sonnet）或在 description 標 `<fable-ok>`（僅限失敗升級終級；prompt 內同名文字不算授權）。effort 無 tool 參數、在 prompt 內寫「以 xhigh 深度推理」等指示。
@@ -205,10 +205,12 @@ read-only Agent 只讀既有 detached worktree 時，不要為了隔離再傳 `i
 await agent('合論 + 寫信心區間', { schema: SYNTH_SCHEMA, agentType: 'routed-judge' })
 // 實作
 await agent('寫純新檔 + 完整 spec', { agentType: 'routed-impl' })
-// 機械（fetch + 結構化抽取、大量 chunk）
-await agent('fetch + extract claims', { agentType: 'routed-mech' })
+// 機械（僅限輸入完整、零搜尋／零查證的批次抽取或格式轉換；給搜尋會觸發 MECH_SCOPE_REJECT）
+await agent('依固定 schema 整理已提供的原文批次', { agentType: 'routed-mech' })
 // haiku-OK 機械（純翻譯 / 格式轉換）→ 同一個 routed-mech 再加 per-call model
 await agent('翻譯這段', { agentType: 'routed-mech', model: 'haiku' })
+// 搜尋與抓頁專用 agent 範例（完整路由表見 workflow-hardening §8）
+await agent('掃描 X / HN / Reddit 近期討論', { agentType: 'social-scout' })
 ```
 
 - 2026-09-29 probe 實證（workflow `wf_1d4eecfa-e86`，transcript 的 `message.model` 與 `effort` 欄）：`agentType` 會套用定義檔的 model＋effort（mech → sonnet/medium、judge → opus/high、impl → sonnet/high，session effort 為 medium 時照樣），per-call `model` 會覆蓋 model、effort 仍取定義檔。
@@ -217,7 +219,7 @@ await agent('翻譯這段', { agentType: 'routed-mech', model: 'haiku' })
 - 例外：specialized agent（`url-fetcher`、`chrome-fetcher` 等）照用自己的 `agentType`。只在非 Anthropic vendor session 跑、刻意繼承 main 的 workflow 會被下方 gate 擋；真要跑就暫時用停用開關，不另設放行標記。
 - 機械 gate：`~/.claude/hooks/workflow-routing-gate.py`（PreToolUse:Workflow）會擋「opts 物件字面值裡沒有 model／agentType／spread」與「單參數 `agent(x)`」，deny 訊息指回本段。**明文不保證**：opts 用變數或 helper 傳入的呼叫看不透、照放；寫了 agentType 但分類選錯照放。
 
-Workflow specific 細節（哪些 phase 算機械 / Search vs Fetch downgrade target）見 `~/.claude/skills/workflow-hardening/SKILL.md` §8。
+Workflow specific 細節（哪些 phase 算機械、專用搜尋／抓頁 agent 選路）見 `~/.claude/skills/workflow-hardening/SKILL.md` §8。
 
 ### C. Specialized agent（main 派非 general-purpose）
 
@@ -297,7 +299,7 @@ Trace log: `~/.claude/hooks/T2-routing-gate.trace.log`
 ## 引用本檔的位置
 
 - `~/.claude/CLAUDE.md`「Subagent 模型選擇」段 → 1 行 pointer 指此
-- `~/.claude/skills/workflow-hardening/SKILL.md` §8 → 三分類定義 pointer、保留 workflow-specific Search/Fetch detail
+- `~/.claude/skills/workflow-hardening/SKILL.md` §8 → 三分類定義 pointer、保留 workflow-specific 專用搜尋／抓頁與機械選路細節
 - T2-routing-gate hook permissionDecisionReason → 1 行 pointer
 
 修改三分類定義或 token 機制 → **改本檔、不改各 echo 處**。

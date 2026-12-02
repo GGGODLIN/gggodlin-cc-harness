@@ -2,6 +2,18 @@
 
 公開版 harness 的變更紀錄。每一節對應一次發布；「Unreleased」是已整備、尚未推上公開 repo 的候選。只記對讀者有意義的變動，不逐檔列 diff。
 
+## 2026-12-02
+
+### 新增
+- **五支通用流程技能**：新增 `skills/create-verify/`（建立專案級可重跑實機驗證入口）、`skills/multi-qa/`（多裝置多角色平行探索式 QA，含背景 daemon 與預設人物檔）、`skills/repo-guard/`（把單一 repo 重複寫碼錯固化成結構約束）、`skills/review-brainstorm/`（六席早期構想對抗審查與契約測試）與 `skills/sharpen/`（先唯讀查第一手材料再回來對齊需求）。
+- **增量型別檢查與自動模式 Stop 守門員**：新增 `scripts/diff-lint/diff-lint-new.mjs`（含 `package.json`／`package-lock.json`，只回報本次改動新引入的 TypeScript 型別違規，已接進 `/self-closeout` 與 `/pr-review`）、`hooks/auto-mode-stop.py`（搭配安裝說明與測試，於 Stop 階段核對自動模式停點），以及 `scripts/daily-local-pending-write.py` 與 `social-info/scripts/local-analysis/session_jsonl.py`（共用 session JSONL 探索與時間解析模組）。
+- **`/pr-review` 模組化參考檔與失敗模式基準**：新增 `references/pr-review/` 下 9 份按需載入子規範（CC／Codex／Gemini・Web 派工、跨軸複查、Formal Spec Gate、多目標準備與報告範本）、`references/codex-rescue.md`、`review-standards/pr-review-baseline-failure-modes.md` 與對應 3 支模組契約測試。
+
+### 變更
+- **大規模規則與提示詞消融瘦身**：對常駐規則、核心 commands（`pr-review`、`review-spec`、`advisor`、`self-closeout`、`git-closeout`、`memory-audit`、`rules-slim`、`save-session`、`workflow-monitor`）、高頻 skills 與 50+ 則常駐 description 進行行為驗證後的消融壓縮，大幅降低日常 context 負擔，同時維持既有契約測試通過。
+- **守門員與腳本加固與加速**：修復 property tests 抓出的 13 處腳本邊界 bug、修補 `hooks/dotenv-read-gate.py` 漏網與 `hooks/always-on-size-gate.py` 編輯抑制邏輯、加速熱路徑 `PreToolUse` hook 與 `scripts/closeout-provenance.py`，並要求 `hooks/ticket-yagni.py` 裁剪票據前逐項填寫去處。
+- **本機分析與上游技能同步**：將公開發布候選檢查自 `/daily-local` 獨立拆出，更新 `workflows/local-analysis.js` 與 `hooks/daily-local-analysis-trigger.sh`，並同步 9 支上游 skill 同時保留既有在地補丁。
+
 ## 2026-11-25
 
 ### 新增

@@ -60,6 +60,56 @@ assert_grep "stage 3 requires 5-category test suite" '五類回歸測試.*7 天 
 assert_grep "stage 3 requires trials/active.md registration" 'trials/active\.md'
 assert_grep "LESSONS.md records self-verify decision" 'skill-verify-auditor' "$LESSONS"
 
+assert_clauses() {
+  local label="$1"
+  local section="$2"
+  local pattern
+  local missing=0
+  shift 2
+  for pattern in "$@"; do
+    if ! command grep -qE "$pattern" <<< "$section"; then
+      printf '  Unmatched clause: %s\n' "$pattern"
+      missing=1
+    fi
+  done
+  if (( missing )); then
+    printf 'FAIL: %s\n' "$label"
+    FAIL=$((FAIL + 1))
+  else
+    printf 'PASS: %s\n' "$label"
+    PASS=$((PASS + 1))
+  fi
+}
+
+# Check normative clauses where they are applied, rather than keywords in headings or summaries.
+stage_2="$(awk '/^## / { active = /^## 階段 2/ } active' "$SKILL")"
+stage_3="$(awk '/^## / { active = /^## 階段 3/ } active' "$SKILL")"
+
+assert_clauses "background and hidden jobs require Discord with a narrow visible-TUI exception" "$stage_2" \
+  '^[[:space:]]+- 無可見 TUI 的純背景工廠或隱藏排程任務(都)?必須接入 Discord 異常告警。' \
+  '執行期.*macOS Keychain 讀取 webhook.*禁止.*明文.*plist.*命令列參數.*日誌.*收據' \
+  '已成功開出可見 TUI 分頁後，分頁內互動失敗免另發 Discord 告警。' \
+  '開頁前.*終態失敗.*過窗仍缺.*產物.*仍須告警。'
+
+assert_clauses "all three anomalies alert and a legitimate skip stays quiet" "$stage_2" \
+  'Discord 告警涵蓋下列三種異常' \
+  '^[[:space:]]+1\. 非零退出[、／]崩潰[、／]逾時' \
+  '^[[:space:]]+2\. 退出 `?0`? (但|卻)缺當輪新鮮非空產物.*不可用.*舊檔.*充當當輪完成' \
+  '無待辦.*(須|要).*標為 `skipped`.*不發告警' \
+  '^[[:space:]]+3\. 排程逾期未跑.*保留.*未送達.*異常.*不得.*隔日.*成功.*覆蓋'
+
+assert_clauses "same-round fallback stays quiet until terminal or overdue, then deduplicates per event" "$stage_2" \
+  '同輪備援的 `retry_pending` 僅在尚有剩餘重試次數且未達截止時間時成立，其間維持安靜。' \
+  '重試耗盡.*轉入終態.*或.*過窗仍缺.*產物.*發送 Discord 告警。' \
+  '同一事件.*去重.*只確認送達一次。'
+
+assert_clauses "receipt and state verification forbid calculating, storing or comparing content hashes" "$stage_3" \
+  '^[[:space:]]+- 禁止在收據、狀態檔.*計算、儲存或比對.*內容雜湊.*sha256.*md5.*checksum.*digest.*驗證產物。'
+
+assert_clauses "before launch a controlled scheduler failure requires Discord readback and cleanup" "$stage_3" \
+  '^[[:space:]]+- .*上線前須由真實 `launchd` 排程執行身分觸發一次受控異常.*從 Discord 頻道讀回確認.*清理測試紀錄。' \
+  '僅跑 `--dry-run`.*本機替身.*不算通過。'
+
 # Verify helper script runs cleanly on --help
 if python3 -B "$SCRIPT" --help >/dev/null 2>&1; then
   printf 'PASS: inventory-existing-automations.py --help exits 0\n'

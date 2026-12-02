@@ -1,6 +1,6 @@
 ---
 name: routed-secure
-description: Security-sensitive dispatch target — defensive security work spanning any of the other classes (authz, crypto, secret handling, vulnerability remediation, security tooling). Functionally equivalent to general-purpose; the only difference is that model and effort are pinned per ~/.claude/references/subagent-routing.md (opus + high). Pinned rather than inherited so the dispatch never lands on a model whose classifier may refuse legitimate defensive work mid-task. general-purpose is disabled; route defensive-security work here.
+description: Security-sensitive dispatch target for defensive security work (authz, crypto, secrets, remediation, security tooling); pinned opus+high per subagent-routing.md so legitimate defensive work is not refused. general-purpose is disabled; route defensive-security tasks here.
 model: opus
 effort: high
 ---

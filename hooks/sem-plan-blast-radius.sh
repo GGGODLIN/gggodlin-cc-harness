@@ -2,7 +2,7 @@
 # PostToolUse(Write|Edit): openspec tasks 落檔 → 對 tasks 要 Modify 的既有檔算 sem
 # blast radius，注入 execute 前提醒。盯輸出路徑、graceful skip（無 sem / 非 git /
 # parse 失敗一律 exit 0 不擋流程），與 review-spec-tier1-nudge.sh 同 pattern。
-# 補強而非依賴：sem 不在照樣跑。對應工具: sem (Ataraxy-Labs/sem)。trial — review 2026-06-22。
+# 補強而非依賴：sem 不在照樣跑。對應工具: sem (Ataraxy-Labs/sem)。常態接線（2026-07-06 KEEP 結案）。
 set -euo pipefail
 export SEM_CACHE_DIR="${SEM_CACHE_DIR:-${HOME:-/tmp}/.cache/sem}"
 

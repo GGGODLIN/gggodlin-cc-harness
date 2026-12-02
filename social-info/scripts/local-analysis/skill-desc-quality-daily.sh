@@ -153,7 +153,7 @@ STATE_COMMIT_FIXTURE_END
 
 這仍算 audit 成功完成：照 state commit recipe 先提交 scan-start cutoff，再原子更新完整 seen snapshot；不需要列空的 fail / pass / actions 段。
 
-# Discriminative 判準（reuse hook-llm-bench T3 spec）
+# Discriminative 判準（reuse sample-bench-repo T3 spec）
 
 對每個 changed SKILL.md：
 1. 用 awk 抽 frontmatter `description:` 段（包含 multiline `|` / `>` literal block）

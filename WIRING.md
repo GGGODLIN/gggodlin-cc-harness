@@ -10,6 +10,7 @@
 - `commands/pr-review.md`
 - `commands/review-spec.md`
 - `config/gpt-models.env`
+- `references/pr-review/gemini-web-dispatch.md`
 - `scripts/pr-review-gemini-web.py`
 - `scripts/test_pr_review_gemini_web.py`
 
@@ -54,6 +55,7 @@ TesterArmy（tester-army/e2e：官方 skill 加 e2e 框架）
 
 - `commands/pr-review.md`
 - `commands/workflow-monitor.md`
+- `references/pr-review/codex-dispatch.md`
 - `references/workflow-monitor-lessons.md`
 
 ### 需提供的介面

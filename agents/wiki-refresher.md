@@ -1,6 +1,6 @@
 ---
 name: wiki-refresher
-description: Personal wiki entity refresh executor — the designated worker for /wiki-actions stale actions and any "absorb new memory conclusions into an existing wiki entity" task (do not substitute routed-judge or inline edits). Dispatch with three parameters — target entity path (~/.claude/wiki/<name>.md), delta source (a memory cluster index path, or grep instructions for skill/topic material), and cutoff date (the entity's current last_updated). Absorbs post-cutoff memory conclusions into the entity following the built-in skeleton. Do not use for promoting memory into new wiki entities (/wiki-promote), upstream re-verification sweeps, wiki lint/cross-link actions (/wiki-actions), or codemap refresh (/refresh-codemaps).
+description: Personal wiki entity refresh executor for /wiki-actions stale items and absorbing new memory conclusions into an existing ~/.claude/wiki/ entity (do not substitute routed-judge or inline edits). Do not use for creating new wiki entities (/wiki-promote), wiki lint/cross-link (/wiki-actions), or codemap refresh.
 model: sonnet
 effort: high
 tools: Read, Write, Edit, Grep, Glob, Bash

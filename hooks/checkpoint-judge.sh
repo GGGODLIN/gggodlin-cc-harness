@@ -11,7 +11,9 @@
 #   1. 字串比對不承諾完整語意理解，只認常見完成字樣、狀態行與結尾問句；會攔到未放進程式碼區塊（```）或引言（>）的完成敘述文字
 #      （替代路徑：依 /self-closeout 完成收尾、輸出 Git closeout：READY／BLOCKED，或在狀態行明寫目前／下一步）。
 #   2. 不防主動規避（如偽造完成標記或句尾塞問號）；背景任務執行中、結尾有待答問題或 subagent Stop 一律放行。
-#   3. 與 opus-chinese-stop.py（僅注入 additionalContext、不 block）同輪並存時不互讓、不跳過。
+#   3. 與 opus-chinese-stop.py（同樣只注入 additionalContext）同輪並存時不互讓、不跳過。
+#   4. 輸出走 Stop hookSpecificOutput.additionalContext（CC 2.1.163+；畫面標 Stop hook feedback、不標 hook error），
+#      內容仍會顯示給使用者，故只放 3～4 行指路短句；記憶規範全文不內嵌，由模型讀 RULE_FILE。
 #
 # Surface 四分表：
 # - Locked: ~/.claude/hooks/checkpoint-judge.sh、~/.claude/hooks/checkpoint-judge.test.sh、~/.claude/hooks/memory_reminder_common.py
@@ -156,15 +158,22 @@ classify_context() {
   echo "short"
 }
 
-# 與自動入口共用記憶規範；helper 出錯不抹掉手動要求。
-build_long_reason() {
-  python3 "$MEMORY_HELPER" long --prefix "$1" 2>/dev/null ||
-    printf '%s\n\n先查既有 memory；寫前讀 %s 的 Tier 1，決定更新／新增／skip。' "$1" "$RULE_FILE" | jq -Rs .
+# Stop 回饋會原文顯示在使用者畫面，只放指路短句；規範全文由模型自己讀 RULE_FILE。
+build_memory_reason() {
+  local empty='沒東西要記就略過。'
+  [ "${2:-}" = "manual" ] && empty='沒東西要記就只回 "skip"。'
+  printf '%s\n記憶：先查既有 memory；要寫才讀 %s 的 Tier 1。%s' "$1" "$RULE_FILE" "$empty" | jq -Rs .
 }
 
-build_short_reason() {
-  python3 "$MEMORY_HELPER" short --prefix "$1" --last-long "$LAST_LONG" 2>/dev/null ||
-    printf '%s\n\n先查既有 memory；寫前讀 %s 的 Tier 1，決定更新／新增／skip。' "$1" "$RULE_FILE" | jq -Rs .
+# $1 已是 JSON 字串；改回 decision:block 會讓畫面標成 hook error。
+# 上游 jq 編碼失敗時 $1 為空，直接插值會吐出無效 JSON、提醒整個失效。
+emit_stop_feedback() {
+  local text="$1"
+  case "$text" in
+    '"'*'"') ;;
+    *) text='"[checkpoint] 結束前先做記憶回看；如有修改或提交，再依 /self-closeout 做 Git closeout。"' ;;
+  esac
+  printf '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":%s}}\n' "$text"
 }
 
 git_path_in_root() {
@@ -381,6 +390,57 @@ kill_probe_tree() {
   kill "$parent" 2>/dev/null
 }
 
+# 把多行唯讀摘要壓成一行；完整清單由模型照指示自己跑 git status。
+git_compact_status() {
+  local summary="$1"
+  local line key value section=""
+  local scope="unknown" root="" branch="" dirty=0 stash=0 worktrees=0 ahead=0 behind=0
+  local paths="" shown=0 extra=""
+  while IFS= read -r line; do
+    case "$line" in
+      'dirty paths:') section=dirty; continue ;;
+      'stash entries:'|'worktrees:') section=other; continue ;;
+      '  - '*)
+        if [ "$section" = "dirty" ]; then
+          value="${line#  - }"
+          case "$value" in
+            'truncated: '*) ;;
+            *)
+              # 長路徑留尾端檔名，避免一行撐爆畫面或觸發整行截斷。
+              [ "${#value}" -gt 80 ] && value="…${value: -79}"
+              if [ "$shown" -lt 3 ]; then
+                paths="${paths:+${paths}、}${value}"
+                shown=$((shown + 1))
+              fi
+              ;;
+          esac
+        fi
+        continue
+        ;;
+    esac
+    key="${line%%: *}"
+    value="${line#*: }"
+    case "$key" in
+      scope) scope="$value" ;;
+      'repo root') root="$value" ;;
+      branch) branch="$value" ;;
+      'dirty count') dirty="$value" ;;
+      'stash count') stash="$value" ;;
+      'worktree count') worktrees="$value" ;;
+      'cached tracking ref ahead') ahead="$value" ;;
+      'cached tracking ref behind') behind="$value" ;;
+    esac
+  done <<EOF
+$summary
+EOF
+  if [[ "$dirty" =~ ^[0-9]+$ ]] && [ "$dirty" -gt "$shown" ] && [ "$shown" -gt 0 ]; then
+    extra="…等 ${dirty} 個"
+  fi
+  [ -n "$paths" ] && paths="（${paths}${extra}）"
+  printf 'Git 狀態（read-only）scope: %s｜repo: %s｜branch: %s｜dirty: %s%s｜ahead: %s｜behind: %s｜stash: %s｜worktrees: %s' \
+    "$scope" "$root" "$branch" "$dirty" "$paths" "$ahead" "$behind" "$stash" "$worktrees"
+}
+
 build_git_closeout_reason() {
   local probe_dir
   local summary_file
@@ -426,17 +486,17 @@ build_git_closeout_reason() {
   scope=$(printf '%s\n' "$summary" | grep '^scope: ' 2>/dev/null | head -1 | sed 's/^scope: //')
   case "$scope" in
     company|unknown)
-      fixed='Git closeout 固定要求（report-only）：只執行 read-only `git -C <repo root> status --short`、`git -C <repo root> diff -- <exact paths>` 與 `git -C <repo root> diff --cached -- <exact paths>`；不得 commit、push、merge、刪 branch、PR merge 或 worktree removal。先列 exact paths，再重新執行 fresh git status 與 git diff；pre-existing dirty、stash 與不明歸屬只回報，不由 hook mutation。'
+      fixed='Git（report-only）：只跑唯讀 git status／diff 並列 exact paths；不得 commit、push、merge、刪 branch 或移除 worktree。'
       ;;
     *)
-      fixed='Git closeout 固定要求：先列出 exact paths，再重新執行 read-only `git -C <repo root> status --short`、`git -C <repo root> diff -- <exact paths>` 與 `git -C <repo root> diff --cached -- <exact paths>`；依 `/self-closeout` 現行規則收：共用帳本留給 `/git-closeout` 統一備份、個人 trunk 連同既有 commit 一起 push，其餘只處理能確認屬於本 session 的項目。final 必須以 `Git closeout：READY` 或 `Git closeout：BLOCKED` 開頭，並逐項列出 exact paths 與處置。pre-existing dirty、stash、merge、刪 branch、PR merge、worktree removal 與不明歸屬只回報，不由 hook mutation。'
+      fixed='Git：依 /self-closeout 收本 session 的項目；final 以 `Git closeout：READY` 或 `Git closeout：BLOCKED` 開頭並逐項列 exact paths 與處置，pre-existing dirty、stash 與不明歸屬只回報。'
       ;;
   esac
-  full=$(printf '%s\n\n%s' "$fixed" "$summary") || {
+  full=$(printf '%s\n%s' "$fixed" "$(git_compact_status "$summary")") || {
     rm -rf "$probe_dir"
     return 1
   }
-  reason=$(git_cap_summary "$full" | jq -Rs .) || {
+  reason=$(git_cap_summary "$full" | jq -Rs 'rtrimstr("\n")') || {
     rm -rf "$probe_dir"
     return 1
   }
@@ -446,7 +506,7 @@ build_git_closeout_reason() {
 
 build_git_unavailable_reason() {
   local scope="$1"
-  printf 'Git closeout unavailable（scope: %s）\nGit 狀態未驗證：請手動執行唯讀檢查，不得宣稱 clean。hook 不執行 fetch、連網或 mutation。' "$scope" | jq -Rs .
+  printf 'Git closeout unavailable（scope: %s）：狀態未驗證，請手動唯讀檢查，不得宣稱 clean。' "$scope" | jq -Rs .
 }
 
 git_closeout_disabled() {
@@ -849,21 +909,17 @@ if echo "$LAST_USER" | grep -qiE '收尾|結案|收掉.{0,6}部分|save[-_ ]?ses
     else
       if GIT_REASON=$(build_git_closeout_reason); then
         GIT_STATUS="included"
-        GIT_SCOPE=$(printf '%s\n' "$GIT_REASON" | jq -r 'split("\n")[] | select(startswith("scope: ")) | sub("^scope: "; "")' 2>/dev/null | tail -1)
+        GIT_SCOPE=$(printf '%s\n' "$GIT_REASON" | jq -r '[scan("（read-only）scope: ([a-z]+)｜")[0]] | first // empty' 2>/dev/null)
         [ -z "$GIT_SCOPE" ] && GIT_SCOPE="unknown"
       else
         GIT_REASON=$(build_git_unavailable_reason "$GIT_SCOPE" 2>/dev/null || true)
       fi
     fi
 
-    if [ "$VERSION" = "long" ]; then
-      MEMORY_REASON=$(build_long_reason "[checkpoint:trigger:long] User trigger phrase → 強制 memory check。")
-    else
-      MEMORY_REASON=$(build_short_reason "[checkpoint:trigger:short] User trigger phrase 命中 ambiguous context。")
-    fi
+    MEMORY_REASON=$(build_memory_reason "[checkpoint:trigger:${VERSION}] 你提到收尾／記錄，結束前先做下列檢查。" manual)
 
     if [ "$GIT_STATUS" != "disabled" ] && [ -n "$GIT_REASON" ]; then
-      if REASON=$(jq -n --argjson memory "$MEMORY_REASON" --argjson git "$GIT_REASON" '$memory + "\n\n" + $git'); then
+      if REASON=$(jq -n --argjson memory "$MEMORY_REASON" --argjson git "$GIT_REASON" '$memory + "\n" + $git'); then
         :
       else
         GIT_STATUS="unavailable"
@@ -886,14 +942,13 @@ if echo "$LAST_USER" | grep -qiE '收尾|結案|收掉.{0,6}部分|save[-_ ]?ses
       fi
     fi
     if [ "$VERSION" = "long" ]; then
-      python3 "$MEMORY_HELPER" mark-long --session "$SESSION_ID" --turns "$USER_TURNS" 2>/dev/null || true
       log "trigger_long" ",\"user_turns\":$USER_TURNS,\"scope\":\"$GIT_SCOPE\",\"git_closeout\":\"$GIT_STATUS\""
     else
       log "trigger_short" ",\"user_turns\":$USER_TURNS,\"last_long\":$LAST_LONG,\"scope\":\"$GIT_SCOPE\",\"git_closeout\":\"$GIT_STATUS\""
     fi
     log "git_closeout" ",\"scope\":\"$GIT_SCOPE\",\"status\":\"$GIT_STATUS\",\"git_closeout\":\"$GIT_STATUS\""
 
-    printf '{"decision":"block","reason":%s}\n' "$REASON"
+    emit_stop_feedback "$REASON"
     exit 0
   else
     log "trigger_dedup" ",\"user_turns\":$USER_TURNS,\"last_trigger\":$LAST_TRIGGER,\"git_closeout\":\"reentry\""
@@ -925,7 +980,7 @@ if ! git_closeout_disabled; then
         REASON_OK=1
         if GIT_REASON=$(build_git_closeout_reason); then
           GIT_STATUS="included"
-          GIT_SCOPE=$(printf '%s\n' "$GIT_REASON" | jq -r 'split("\n")[] | select(startswith("scope: ")) | sub("^scope: "; "")' 2>/dev/null | tail -1)
+          GIT_SCOPE=$(printf '%s\n' "$GIT_REASON" | jq -r '[scan("（read-only）scope: ([a-z]+)｜")[0]] | first // empty' 2>/dev/null)
           [ -z "$GIT_SCOPE" ] && GIT_SCOPE="unknown"
         else
           GIT_REASON=$(build_git_unavailable_reason "$GIT_SCOPE" 2>/dev/null || true)
@@ -933,14 +988,13 @@ if ! git_closeout_disabled; then
 
         if [ "$LAST_LONG" = "0" ] || [ "$USER_TURNS" -gt "$((LAST_LONG + REFRESH_WINDOW))" ]; then
           AUTO_VERSION="long"
-          MEMORY_REASON=$(build_long_reason "[checkpoint:auto-closeout:long] 偵測到本場已完成修改／提交並回報完成（${AUTO_KIND}），請補做記憶與 Git closeout 檢查。")
         else
           AUTO_VERSION="short"
-          MEMORY_REASON=$(build_short_reason "[checkpoint:auto-closeout:short] 偵測到本場已完成修改／提交並回報完成（${AUTO_KIND}），請補做記憶與 Git closeout 檢查。")
         fi
+        MEMORY_REASON=$(build_memory_reason "[checkpoint:auto-closeout:${AUTO_VERSION}] 本場有修改／提交並回報完成（${AUTO_KIND}），結束前先做下列檢查。")
 
         if [ -n "$GIT_REASON" ]; then
-          if REASON=$(jq -n --argjson memory "$MEMORY_REASON" --argjson git "$GIT_REASON" '$memory + "\n\n" + $git'); then
+          if REASON=$(jq -n --argjson memory "$MEMORY_REASON" --argjson git "$GIT_REASON" '$memory + "\n" + $git'); then
             :
           else
             GIT_STATUS="unavailable"
@@ -957,13 +1011,10 @@ if ! git_closeout_disabled; then
           [ ! -L "$TRIGGER_SENTINEL" ] && [ ! -p "$TRIGGER_SENTINEL" ] && echo "$USER_TURNS" > "$TRIGGER_SENTINEL"
           detect_auto_closeout record "${USER_TURNS}:${AUTO_SEQ}" </dev/null >/dev/null 2>&1 || true
         fi
-        if [ "$AUTO_VERSION" = "long" ]; then
-          python3 "$MEMORY_HELPER" mark-long --session "$SESSION_ID" --turns "$USER_TURNS" 2>/dev/null || true
-        fi
         log "auto_closeout" ",\"user_turns\":$USER_TURNS,\"kind\":\"$AUTO_KIND\",\"work_seq\":$AUTO_SEQ,\"scope\":\"$GIT_SCOPE\",\"git_closeout\":\"$GIT_STATUS\""
         log "git_closeout" ",\"scope\":\"$GIT_SCOPE\",\"status\":\"$GIT_STATUS\",\"git_closeout\":\"$GIT_STATUS\""
 
-        printf '{"decision":"block","reason":%s}\n' "$REASON"
+        emit_stop_feedback "$REASON"
         exit 0
       fi
     fi

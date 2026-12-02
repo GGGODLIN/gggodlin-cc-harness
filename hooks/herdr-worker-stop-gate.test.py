@@ -480,6 +480,39 @@ sys.exit(2)
     )
     self.assertEqual(ok.stdout.strip(), "")
 
+  def test_py39_compatibility_and_large_payload_speed(self):
+    import tempfile
+    import time
+
+    self.write_terminals([
+      {"address": "t210", "name": "py39-worker", "parent": "t10", "state": "live", "agent": "claude-code", "status": "done", "turn": 1},
+    ])
+    # Verify /usr/bin/python3 (3.9) blocks active child, honors question exemption, and handles 1MB payload fast.
+    py39 = Path("/usr/bin/python3")
+    if py39.exists():
+      with tempfile.TemporaryDirectory() as py39_td:
+        py39_dir = Path(py39_td)
+        (py39_dir / "python3").symlink_to(py39)
+        blocked = self.run_gate(
+          payload={"hook_event_name": "Stop", "session_id": "sess-py39-blk", "last_assistant_message": "完成。"},
+          extra_env={"PATH": f"{py39_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+        )
+        self.assertEqual(json.loads(blocked.stdout)["decision"], "block")
+        q_ok = self.run_gate(
+          payload={"hook_event_name": "Stop", "session_id": "sess-py39-q", "last_assistant_message": "要繼續嗎？"},
+          extra_env={"PATH": f"{py39_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+        )
+        self.assertEqual(q_ok.stdout.strip(), "")
+
+    t0 = time.monotonic()
+    big = self.run_gate(
+      payload={"hook_event_name": "Stop", "session_id": "sess-1mb", "last_assistant_message": "x" * 1_000_000 + "？"},
+    )
+    elapsed = time.monotonic() - t0
+    self.assertEqual(big.returncode, 0)
+    self.assertEqual(big.stdout.strip(), "")
+    self.assertLess(elapsed, 1.0)
+
 
 if __name__ == "__main__":
   unittest.main()

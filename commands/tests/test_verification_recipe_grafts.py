@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +23,7 @@ class VerificationRecipeGrafts(unittest.TestCase):
     cls.reference = (ROOT / REFERENCE).read_text()
     cls.e2e = (ROOT / 'skills/e2e-explore-then-batch/SKILL.md').read_text()
     cls.implement = (ROOT / 'skills/implement/SKILL.md').read_text()
-    cls.review = (ROOT / 'commands/pr-review.md').read_text()
+    cls.review = load_pr_review_command(ROOT / 'commands/pr-review.md')
 
   def test_e2e_both_exit_paths_read_the_shared_recipe(self):
     for start, end in (

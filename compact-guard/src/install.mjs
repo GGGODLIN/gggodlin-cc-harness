@@ -1,4 +1,4 @@
-import { constants } from "node:fs"
+import { constants, realpathSync } from "node:fs"
 import {
   chmod,
   lstat,
@@ -368,7 +368,24 @@ export const mergeHooks = (settings, { vendor, command }) => {
 
 const shellQuote = value => `'${value.replaceAll("'", `'"'"'`)}'`
 
-const commandForProject = projectDir => `${shellQuote(process.execPath)} ${shellQuote(resolve(projectDir, "bin", "compact-guard.mjs"))}`
+export const stableNodeExecutable = (execPath = process.execPath, realpathFn = realpathSync) => {
+  // Homebrew resolves process.execPath into a versioned Cellar directory that breaks on brew upgrade;
+  // collapse back to <prefix>/bin/node only when that symlink actually resolves to the same binary.
+  const cellarMatch = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/node\/[^/]+\/bin\/(node(?:\.exe)?)$/u.exec(execPath)
+  if (cellarMatch !== null) {
+    const stable = `${cellarMatch[1]}/bin/${cellarMatch[2]}`
+    try {
+      if (realpathFn(stable) === execPath) {
+        return stable
+      }
+    } catch {
+      // Fall back to execPath if the stable symlink is absent or unreadable.
+    }
+  }
+  return execPath
+}
+
+const commandForProject = projectDir => `${shellQuote(stableNodeExecutable())} ${shellQuote(resolve(projectDir, "bin", "compact-guard.mjs"))}`
 
 const normalizeNow = now => {
   const value = typeof now === "function" ? now() : now

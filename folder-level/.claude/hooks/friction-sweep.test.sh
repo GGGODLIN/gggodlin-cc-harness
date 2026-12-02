@@ -3,9 +3,13 @@
 # 跑法：bash ~/Desktop/projects/.claude/hooks/friction-sweep.test.sh
 # 案例：零命中不輸出 / 門檻邊界 N-1 不報、N 報 / 計數正確 / 導向 trial-review / 噪音目錄不誤掃 / 時間制段不受影響
 set -u
-HOOK="$HOME/Desktop/projects/.claude/hooks/trial-review.sh"
-FIX="$(mktemp -d)"
-trap 'rm -rf "$FIX"; rm -f /tmp/trial-review-session-fricttest-*' EXIT
+HOOKS_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+HOOK="$HOOKS_DIR/trial-review.sh"
+FIX=$(mktemp -d "${TMPDIR:-/tmp}/friction-sweep.XXXXXX") || exit 1
+trap 'rm -rf "$FIX"' EXIT
+export HOME="$FIX/home" TMPDIR="$FIX/tmp" TRIAL_REVIEW_MARKER_DIR="$FIX/tmp"
+mkdir -p "$HOME/Desktop/projects/.claude/trials" "$TMPDIR" || exit 1
+unset FRICTION_STATE_DIR FRICTION_THRESHOLD TRIAL_REVIEW_QUERY_ONLY
 PASS=0; FAIL=0; SKIP=0
 
 run_hook() { # $1=session_id $2=scan_home
@@ -108,20 +112,21 @@ assert "噪音目錄不誤掃" no "$OUT"
 # 時間制段仍讀 $HOME 下的 ledger。沒有到期 trial 的日子 hook 整支 exit 0 不輸出，baseline 必然為空，
 # 舊版把這種日子一律判 FAIL。現在先獨立判斷「今天真的沒有到期 trial」再決定 SKIP 或 FAIL，
 # 兩者的差別靠 ledger 本身而不是靠 hook 輸出（hook 在 set +e 下崩潰也可能 exit 0，不能當訊號）。
-REAL_LEDGER="$HOME/Desktop/projects/.claude/trials/active.md"
 TODAY_ISO=$(date +%Y-%m-%d)
-DUE_TODAY=0
-if [ -f "$REAL_LEDGER" ]; then
-  DUE_TODAY=$(grep -c "^## .*($TODAY_ISO" "$REAL_LEDGER" 2>/dev/null | tr -d ' ')
-fi
-T_BASE=$(run_hook c6a "$FIX/h1" | jq -r '.systemMessage' | grep -v -e '^🧰' -e '^🧾')
-T_HIT=$(run_hook c6b "$FIX/h3" | jq -r '.systemMessage' | grep -v -e '^🧰' -e '^🧾')
-if [ -z "$T_BASE" ] && [ "$DUE_TODAY" = "0" ]; then
-  echo "SKIP: 今天真實 ledger 無到期 trial，時間制段本來就沒輸出，case 6 無可比對基準"
-  SKIP=$((SKIP+1))
-elif [ -z "$T_BASE" ]; then
-  echo "FAIL: baseline 為空但 ledger 有 $DUE_TODAY 筆今日到期 trial（hook 可能崩潰）"; FAIL=$((FAIL+1))
+printf '# Active Trials\n\n## time-fixture (%s)\n' "$TODAY_ISO" > "$HOME/Desktop/projects/.claude/trials/active.md"
+mkfl "$FIX/h6/.claude/friction/workflow-general.md" 3
+BASE_OUTPUT=$(run_hook c6a "$FIX/h1")
+HIT_OUTPUT=$(run_hook c6b "$FIX/h6")
+assert "時間制對照組無摩擦提醒" no "$BASE_OUTPUT"
+assert "時間制實驗組確實觸發摩擦提醒" yes "$HIT_OUTPUT"
+T_BASE=$(printf '%s\n' "$BASE_OUTPUT" | jq -r '.systemMessage' | grep -v -e '^🧰' -e '^🧾')
+T_HIT=$(printf '%s\n' "$HIT_OUTPUT" | jq -r '.systemMessage' | grep -v -e '^🧰' -e '^🧾')
+if [ -z "$T_BASE" ]; then
+  echo "FAIL: baseline 為空但 fixture 有今日到期 trial（hook 可能崩潰）"; FAIL=$((FAIL+1))
+elif ! printf '%s\n' "$T_BASE" | grep -q 'time-fixture（今天到期'; then
+  echo "FAIL: baseline 缺少今日到期的 fixture"; FAIL=$((FAIL+1))
 elif [ "$T_BASE" = "$T_HIT" ]; then echo "PASS: 時間制段不受影響"; PASS=$((PASS+1)); else echo "FAIL: 時間制段被影響"; diff <(echo "$T_BASE") <(echo "$T_HIT"); FAIL=$((FAIL+1)); fi
+printf '# Active Trials\n' > "$HOME/Desktop/projects/.claude/trials/active.md"
 
 # === case 7: 項目級通知水位（2026-09-12）===
 # 計數分母＝待折段中尚未通知過的項目；水位跟著項目內容 hash 走、不跟著檔案走。
@@ -274,15 +279,15 @@ assert "具名檔不存在時其餘掃描照常" yes "$OUT"
 # === case 8c: 公司側未審條目與 harness-friction.md 不計入全域個人待折門檻 ===
 H8C="$FIX/h8c"
 mkdir -p "$H8C/.claude/friction" "$H8C/Desktop/work/acme/docs/owner"
-cat > "$H8C/.claude/friction/doc-drift.md" <<'EOF'
+cat > "$H8C/.claude/friction/doc-drift.md" <<EOF
 # doc-drift
 
 ## 待折
-- 2026-11-21 [source_ref=session:s1#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/a.md] 公司未審 1
+- 2026-11-21 [source_ref=session:s1#1; target=rule:$H8C/Desktop/work/acme/acme-dashboard-v2/docs/a.md] 公司未審 1
 - 2026-11-21 [source_ref=session:s1#2; target=rule:~/Desktop/work/acme/acme-saas-v2-service/docs/b.md] 公司未審 2
-- 2026-11-21 [source_ref=session:s1#3; target=rule:~/Desktop/work/acme/acme-iot-data-pipeline/docs/c.md] 公司未審 3
+- 2026-11-21 [source_ref=session:s1#3; target=rule:$H8C/Desktop/work/acme/acme-iot-data-pipeline/docs/c.md] 公司未審 3
 - 2026-11-21 [source_ref=session:s1#4; target=rule:~/.claude/commands/advisor.md] 個人未審 1
-- 2026-11-21 [source_ref=session:s1#5; target=rule:~/Desktop/projects/foo/README.md] 個人未審 2
+- 2026-11-21 [source_ref=session:s1#5; target=rule:$H8C/Desktop/projects/foo/README.md] 個人未審 2
 
 ## 已折／已否決
 EOF
@@ -300,16 +305,16 @@ OUT=$(run_hook c8c_a "$H8C")
 assert "公司未審 3 項＋個人 2 項＋harness-friction 3 項不觸發白天全域門檻" no "$OUT"
 OUT=$(run_hook_q c8c_b "$H8C")
 assert "公司未審 3 項＋個人 2 項＋harness-friction 3 項不觸發唯讀預檢全域門檻" no "$OUT"
-cat > "$H8C/.claude/friction/doc-drift.md" <<'EOF'
+cat > "$H8C/.claude/friction/doc-drift.md" <<EOF
 # doc-drift
 
 ## 待折
-- 2026-11-21 [source_ref=session:s1#1; target=rule:~/Desktop/work/acme/acme-dashboard-v2/docs/a.md] 公司未審 1
+- 2026-11-21 [source_ref=session:s1#1; target=rule:$H8C/Desktop/work/acme/acme-dashboard-v2/docs/a.md] 公司未審 1
 - 2026-11-21 [source_ref=session:s1#2; target=rule:~/Desktop/work/acme/acme-saas-v2-service/docs/b.md] 公司未審 2
-- 2026-11-21 [source_ref=session:s1#3; target=rule:~/Desktop/work/acme/acme-iot-data-pipeline/docs/c.md] 公司未審 3
+- 2026-11-21 [source_ref=session:s1#3; target=rule:$H8C/Desktop/work/acme/acme-iot-data-pipeline/docs/c.md] 公司未審 3
 - 2026-11-21 [source_ref=session:s1#4; target=rule:~/.claude/commands/advisor.md] 個人未審 1
-- 2026-11-21 [source_ref=session:s1#5; target=rule:~/Desktop/projects/foo/README.md] 個人未審 2
-- 2026-11-21 [source_ref=session:s1#6; target=rule:~/Desktop/projects/bar/README.md] 個人未審 3
+- 2026-11-21 [source_ref=session:s1#5; target=rule:$H8C/Desktop/projects/foo/README.md] 個人未審 2
+- 2026-11-21 [source_ref=session:s1#6; target=rule:$H8C/Desktop/projects/bar/README.md] 個人未審 3
 
 ## 已折／已否決
 EOF
@@ -339,13 +344,14 @@ class OpeningAdvice(unittest.TestCase):
     self.ledger = self.root / 'active.md'
     self.detail = self.root / 'active/demo-2026-01-01.md'
     self.session = 'opening-test-' + uuid.uuid4().hex
-    self.addCleanup(lambda: Path('/tmp/trial-review-session-' + self.session).unlink(missing_ok=True))
+    self.marker_dir = self.home / 'marker-tmp'
+    self.marker_dir.mkdir(parents=True)
     self.ledger.write_text('## demo (2026-01-01)\n- started: 2026-01-01\n- status: 觀察中\n- detail: active/demo-2026-01-01.md\n')
     self.detail.write_text('detail-key: active/demo-2026-01-01.md\ndetail-title: demo\n\n')
 
   def run_hook(self):
     before = (self.ledger.read_bytes(), self.detail.read_bytes())
-    result = subprocess.run(['/bin/bash', hook], input=json.dumps({'session_id': self.session, 'cwd': str(self.home / 'Desktop/projects')}), text=True, capture_output=True, env={**os.environ, 'HOME': str(self.home), 'FRICTION_SCAN_HOME': str(self.home), 'FRICTION_STATE_DIR': str(self.home / 'state')})
+    result = subprocess.run(['/bin/bash', hook], input=json.dumps({'session_id': self.session, 'cwd': str(self.home / 'Desktop/projects')}), text=True, capture_output=True, env={**os.environ, 'HOME': str(self.home), 'TRIAL_REVIEW_MARKER_DIR': str(self.marker_dir), 'FRICTION_SCAN_HOME': str(self.home), 'FRICTION_STATE_DIR': str(self.home / 'state')})
     self.assertEqual(result.returncode, 0, result.stderr)
     self.assertEqual(before, (self.ledger.read_bytes(), self.detail.read_bytes()))
     return json.loads(result.stdout)['systemMessage'] if result.stdout.strip() else ''

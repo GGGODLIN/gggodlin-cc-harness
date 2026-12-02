@@ -42,7 +42,13 @@ def expect_archive_failure(fn, message):
 def load_helper():
   spec = importlib.util.spec_from_file_location('trial_archive_resources', HELPER)
   module = importlib.util.module_from_spec(spec)
-  spec.loader.exec_module(module)
+  # Execute local helper without writing __pycache__ into the repo checkout.
+  previous = sys.dont_write_bytecode
+  try:
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(module)
+  finally:
+    sys.dont_write_bytecode = previous
   return module
 
 

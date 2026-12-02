@@ -1,8 +1,9 @@
 #!/bin/bash
 set -u
 
-AGENT="$HOME/.claude/agents/routed-impl.md"
-IMPLEMENT="$HOME/.claude/skills/implement/SKILL.md"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+AGENT="$ROOT/agents/routed-impl.md"
+IMPLEMENT="$ROOT/skills/implement/SKILL.md"
 PASS=0
 FAIL=0
 

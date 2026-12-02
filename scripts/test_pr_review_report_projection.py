@@ -1211,6 +1211,14 @@ FIRST_PAYLOAD
     self.assertIn("rule-id · `src/App.tsx:7` · 改用穩定 key · Should Fix", main)
 
   @unittest.skipUnless(MODULE_PATH.is_file(), "projection helper not implemented")
+  def test_type_aware_diff_lint_new_findings_are_preserved(self):
+    module = load_module()
+    source = minimal_report() + "\n## 型別新增違規機械掃描\n\n- @typescript-eslint/no-misused-promises · `src/a.ts:12` · 改成同步回呼並接住拒絕 · Should Fix\n"
+    main = module.project_report(source, "pr-1-review.audit.md", require_schema=True)
+    self.assertIn("## 型別新增違規機械掃描", main)
+    self.assertIn("@typescript-eslint/no-misused-promises · `src/a.ts:12` · 改成同步回呼並接住拒絕 · Should Fix", main)
+
+  @unittest.skipUnless(MODULE_PATH.is_file(), "projection helper not implemented")
   def test_non_finding_comment_label_does_not_enter_payload_validation(self):
     module = load_module()
     source = minimal_report() + "\n## 本輪限制（沒做的部分）\n\n**Comment**: 欄位格式未驗證。\n"

@@ -1,7 +1,8 @@
 #!/bin/bash
 set -u
 
-SKILL="$HOME/.claude/skills/debugging/SKILL.md"
+SKILL_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || exit 1
+SKILL="$SKILL_DIR/SKILL.md"
 PASS=0
 FAIL=0
 

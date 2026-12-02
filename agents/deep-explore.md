@@ -1,6 +1,6 @@
 ---
 name: deep-explore
-description: "Context-aware search, locate, grep, and inventory-mapping agent. Use when search/explore task needs CLAUDE.md rules, project memory, or alignment with existing inventory/spec/voice. Inherits full project context (unlike the built-in Explore agent, which runs with zero context). Prefer this over built-in Explore for any context-dependent search. Read-only: it has Bash for inspection commands only and must not create, modify, move or delete anything except new scratch files under /tmp, kill processes (the one exception: TaskStop on background task IDs it started itself), or run tests/builds — a task that needs side effects belongs to routed-impl, or routed-secure when the side effects touch real data or credentials."
+description: "Context-aware read-only search, locate, grep, and inventory-mapping agent. Use when exploration needs CLAUDE.md rules, project memory, or alignment with existing specs/inventory; prefer over built-in Explore (zero context). No edits, builds, or tests — use routed-impl or routed-secure for side effects."
 tools: ["Read", "Grep", "Glob", "Bash", "TaskStop"]
 model: sonnet
 effort: high

@@ -1,9 +1,10 @@
 #!/bin/bash
 set -uo pipefail
 
-STATE="$HOME/.claude/commands/state-update.md"
-SAVE="$HOME/.claude/commands/save-session.md"
-RESUME="$HOME/.claude/commands/resume-session.md"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STATE="$ROOT/commands/state-update.md"
+SAVE="$ROOT/commands/save-session.md"
+RESUME="$ROOT/commands/resume-session.md"
 PASS=0
 FAIL=0
 
@@ -27,9 +28,9 @@ line_of() {
   grep -nF -- "$2" "$1" | cut -d: -f1 | head -1
 }
 
-check "state frontmatter 保持第一行" test "$(python3 -c "print(open('$STATE').readline().rstrip())")" = "---"
-check "save frontmatter 保持第一行" test "$(python3 -c "print(open('$SAVE').readline().rstrip())")" = "---"
-check "resume frontmatter 保持第一行" test "$(python3 -c "print(open('$RESUME').readline().rstrip())")" = "---"
+check "state frontmatter 保持第一行" test "$(python3 -c 'import sys; print(open(sys.argv[1]).readline().rstrip())' "$STATE")" = "---"
+check "save frontmatter 保持第一行" test "$(python3 -c 'import sys; print(open(sys.argv[1]).readline().rstrip())' "$SAVE")" = "---"
+check "resume frontmatter 保持第一行" test "$(python3 -c 'import sys; print(open(sys.argv[1]).readline().rstrip())' "$RESUME")" = "---"
 check "state 標示契約測試跑法" has "$STATE" "beads-task-graph.test.sh"
 check "save 標示契約測試跑法" has "$SAVE" "beads-task-graph.test.sh"
 check "resume 標示契約測試跑法" has "$RESUME" "beads-task-graph.test.sh"

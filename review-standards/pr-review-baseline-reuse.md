@@ -1,6 +1,6 @@
 # pr-review-baseline-reuse
 
-`/pr-review` 的跨面向基準清單之一（Reuse）。這份基準分五組（reuse、quality、efficiency、design-decay、dependency-bumps），由 `/pr-review` 派出時五組一起套；本組帶共通說明。文中的 Step 2.7、Step 2.9 指 `/pr-review` 的步驟：派工 prompt 會帶搜尋工具與 blast radius。
+`/pr-review` 的跨面向基準清單之一（Reuse）。這份基準分六組（reuse、quality、efficiency、design-decay、dependency-bumps、failure-modes），由 `/pr-review` 派出時六組一起套；本組帶共通說明。文中的 Step 2.7、Step 2.9 指 `/pr-review` 的步驟：派工 prompt 會帶搜尋工具與 blast radius。
 
 ## 適用
 

@@ -584,6 +584,28 @@ class PrReviewGeminiWebTest(unittest.TestCase):
           [(target["target_identity"], "src/example.py", 7)] if usable else [],
         )
 
+  def test_collect_holds_a_still_running_seat_instead_of_failing_it(self):
+    finalized = run_cli(TARGETS_SCRIPT, "finalize", {
+      "preparation_path": self.prepared["preparation_path"],
+      "selection": [{"seat": "agy", "angle": "Gemini Pro"}],
+    })
+    packet = run_cli(SCRIPT, "materials", self.channel_payload(
+      "gemini-pro", preparation_path=finalized["preparation_path"], confirmation=True))
+    result = run_cli(SCRIPT, "collect", {"packet_path": packet["packet_path"], "seat_result": {
+      "seat_id": "pr-review-gemini-pro", "status": "still_running", "opinion_usable": False, "answer": "暫時判斷",
+      "checks": {"turn_ended": {"passed": False, "running": True}, "terminal_cleanup": {"passed": True}},
+    }})
+    self.assertEqual(result["status"], "PENDING")
+    self.assertEqual(result["reason"], "seat-still-running")
+    self.assertEqual(result["findings"], [])
+    self.assertEqual(result["failed_channels"], [])
+    merged = run_cli(SCRIPT, "merge", {"channel_results": [result]})
+    self.assertEqual(merged["status"], "PENDING")
+    self.assertEqual(merged["pending_channels"], [{"channel": "gemini-pro", "reason": "seat-still-running"}])
+    plain = run_cli(SCRIPT, "collect", {"packet_path": packet["packet_path"], "reply": {"status": "pending"}})
+    self.assertEqual(plain["status"], "FAILED")
+    self.assertEqual(plain["failed_channels"], [{"channel": "gemini-pro", "reason": "error"}])
+
   def test_collect_preserves_failed_seat_checks_and_rejects_malformed_results(self):
     finalized = run_cli(TARGETS_SCRIPT, "finalize", {
       "preparation_path": self.prepared["preparation_path"],

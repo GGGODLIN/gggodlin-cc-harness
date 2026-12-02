@@ -3,16 +3,19 @@
 import os
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ.get("CLAUDE_ROOT_OVERRIDE") or Path(__file__).resolve().parents[2])
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", ROOT / "commands/pr-review.md"))
 
 
 class PrReviewCcGroupContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
 
   def section(self, start, end):
     left = self.command.index(start)

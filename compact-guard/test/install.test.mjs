@@ -9,6 +9,7 @@ import {
   install,
   mergeHooks,
   removeHooks,
+  stableNodeExecutable,
   uninstall
 } from "../src/install.mjs"
 
@@ -609,3 +610,21 @@ test("invalid hook structure fails validation without modifying the target", asy
   assert.equal(report.targets[0].status, "failed")
   assert.equal(await readFile(claudePath, "utf8"), before)
 })
+
+test("stableNodeExecutable collapses Homebrew Cellar node path to stable symlink when realpath matches", () => {
+  const cellar = "/opt/homebrew/Cellar/node/26.0.0/bin/node"
+  assert.equal(
+    stableNodeExecutable(cellar, p => (p === "/opt/homebrew/bin/node" ? cellar : p)),
+    "/opt/homebrew/bin/node"
+  )
+  // Does not collapse when stable symlink points to a different version or versioned formula
+  assert.equal(
+    stableNodeExecutable(cellar, () => "/opt/homebrew/Cellar/node/27.0.0/bin/node"),
+    cellar
+  )
+  assert.equal(
+    stableNodeExecutable("/opt/homebrew/Cellar/node@22/22.12.0/bin/node", p => p),
+    "/opt/homebrew/Cellar/node@22/22.12.0/bin/node"
+  )
+})
+

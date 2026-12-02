@@ -55,7 +55,7 @@
         "~/Desktop/projects/cli-foundry/docs/owner/STATE.md",
         "~/Desktop/projects/example-owner-blog/docs/owner/STATE.md",
         "~/Desktop/projects/harbor-3arm/docs/owner/STATE.md",
-        "~/Desktop/projects/hook-llm-bench/docs/owner/STATE.md",
+        "~/Desktop/projects/sample-bench-repo/docs/owner/STATE.md",
         "~/Desktop/projects/hv-clone/docs/owner/STATE.md",
         "~/Desktop/projects/interview-tour-2026/docs/owner/STATE.md",
         "~/Desktop/projects/memory-backlog-research/docs/owner/STATE.md",
@@ -175,7 +175,7 @@
           "value": 64
         }
       ],
-      "action": "提醒把已否決或已併入的條目搬到歸檔，觀察中留在主檔",
+      "action": "提醒把已否決、已升格或已併入的條目搬到歸檔，觀察中留在主檔",
       "owner": "blog workflow"
     },
     {
@@ -268,11 +268,11 @@
           "value": 64
         }
       ],
-      "action": "超過主檔門檻時先讀獨立索引，再依標題錨點 grep 或 offset；主檔不切",
+      "action": "先讀獨立索引，再依標題錨點 grep 或 offset；主檔不切",
       "owner": "material-first-writing",
-      "index_path": null,
+      "index_path": "~/Desktop/projects/example-owner-blog/docs/owner/factcheck-log.index.md",
       "index_relation": {
-        "path": null,
+        "path": "~/Desktop/projects/example-owner-blog/docs/owner/factcheck-log.index.md",
         "entry_pattern": "^### .+$",
         "format": "編號｜主題 slug｜判定｜一句｜標題原文",
         "anchor_field": 5

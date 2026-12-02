@@ -128,9 +128,11 @@ for kw in 'recap 只交候選' 'main 核對後才追加' '失敗或缺證據的�
 done
 
 echo "== main 報告落檔交接 =="
-for kw in 'pending_reports' 'report_markdown' 'deferred_writeback' '先用 Write 落檔' '不能把舊檔存在當成本輪成功' '成功後才加入 ran／channels' '只限原 source 已授權'; do
+for kw in 'pending_reports' 'report_markdown' 'deferred_writeback' 'daily-local-pending-write.py' '寫入後讀回比對' '不要從通知文字解析正文' '不能把舊檔存在當成本輪成功' '成功後才加入 ran／channels' '只限原 source 已授權'; do
   check "主寫入含「${kw}」" 1 "$([ "$(printf '%s' "$C" | grep -cF -- "$kw")" -ge 1 ] && echo 1 || echo 0)"
 done
+# 2026-11-26 前的版本要 main 從截斷的通知手抄正文再 Write，曾出 KeyError 與超限重印；舊說法不得回來。
+check "不再要求 main 手抄正文用 Write 落檔" 0 "$(printf '%s' "$C" | grep -cF -- '先用 Write 落檔')"
 
 echo "== beads-aging 專屬處理條款 =="
 for kw in "beads-aging" "## 🧵 待辦老化" "不得寫入 pending-actions.jsonl" \
@@ -140,28 +142,12 @@ for kw in "beads-aging" "## 🧵 待辦老化" "不得寫入 pending-actions.jso
   check "含 beads 條款「${kw}」" 1 "$([ "$n" -ge 1 ] && echo 1 || echo 0)"
 done
 
-echo "== publish-candidate 排檔條款（兩個 heading 與 social-info 的 publish-candidate-weekly.sh 逐字一致）=="
-# 字串與 wrapper 的 H_CAND／H_FAIL 雙邊鎖定：wrapper 的 test 會讀本檔注入文字比對，這裡鎖本檔這一邊。
+echo "== publish-candidate 已於 2026-12-02 剝離改走獨立週末 TUI /harness-publish =="
 for kw in '## 📦 公開 harness 發布候選（需要你決策，agent 不得代做）' \
           '## ⚠️ 公開 harness 發布候選檢查失敗' \
-          '-publish-candidate.md' \
-          '本週沒有發布候選' \
-          '發布／不發布／升級全審' \
-          'agent 不得代做發布、push 或啟動全審' \
-          '不套用第 8 條產品 repo 排除'; do
-  check "含「${kw}」" 1 "$([ "$(printf '%s' "$C" | grep -cF -- "$kw")" -ge 1 ] && echo 1 || echo 0)"
+          '-publish-candidate.md'; do
+  check "不再含「${kw}」" 0 "$(printf '%s' "$C" | grep -cF -- "$kw")"
 done
-check "候選固定放 🔴 高檔、不得下調" 1 "$(printf '%s' "$C" | grep -cF '固定放 🔴 高檔、不得下調')"
-check "候選不寫 pending-actions.jsonl" 1 "$(printf '%s' "$C" | grep -cF '也不寫 pending-actions.jsonl（候選由每週 channel 重新產生')"
-check "沒有候選的報告不進三檔也不列沉底" 1 "$(printf '%s' "$C" | grep -cF '不進三檔、不列沉底行')"
-check "新條款出現在第 6 條（三檔）之後、第 7 條之前" 1 "$(printf '%s' "$C" | python3 -c '
-import sys
-text = sys.stdin.read()
-a = text.find("6. 產「今天值得做的事")
-b = text.find("公開 harness 發布候選（需要你決策")
-c = text.find("7. reconcile 輸出")
-print(1 if 0 <= a < b < c else 0)
-')"
 
 echo "== 第 8 條：distill A 線／habits 候選不被產品 repo 排除濾掉 =="
 check "distill A 線與 habits 候選例外存在" 1 "$(printf '%s' "$C" | grep -cF 'distill A 線與 habits channel 的固化／規則候選不套用本條排除')"

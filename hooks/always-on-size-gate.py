@@ -326,22 +326,22 @@ def simulate_write(
 
   raw_bytes = Path(target_path).read_bytes()
   pre_bytes = len(raw_bytes)
-  working = raw_bytes.decode("utf-8")
+  original = raw_bytes.decode("utf-8")
 
   if tool_name == "Edit":
     old_string = tool_input.get("old_string")
     new_string = tool_input.get("new_string")
     replace_all = tool_input.get("replace_all", False)
-    matched, updated = apply_single_edit(working, old_string, new_string, replace_all)
+    matched, updated = apply_single_edit(original, old_string, new_string, replace_all)
     if not matched:
       return False, pre_bytes, pre_bytes, [], []
-    return True, pre_bytes, len(updated.encode("utf-8")), [new_string], []
+    return True, pre_bytes, len(updated.encode("utf-8")), [updated], [original]
 
   if tool_name == "MultiEdit":
     edits = tool_input.get("edits")
     if not isinstance(edits, list):
       raise ValueError("MultiEdit tool_input.edits must be a list")
-    suppress_texts: list[str] = []
+    working = original
     for edit in edits:
       if not isinstance(edit, dict):
         raise ValueError("MultiEdit item must be an object")
@@ -351,8 +351,7 @@ def simulate_write(
       matched, working = apply_single_edit(working, old_string, new_string, replace_all)
       if not matched:
         return False, pre_bytes, pre_bytes, [], []
-      suppress_texts.append(new_string)
-    return True, pre_bytes, len(working.encode("utf-8")), suppress_texts, []
+    return True, pre_bytes, len(working.encode("utf-8")), [working], [original]
 
   raise ValueError(f"Unsupported tool: {tool_name}")
 
@@ -378,7 +377,7 @@ def extract_valid_suppress(
   if not existing_texts:
     return post_reasons[0] if post_reasons else None
 
-  # 整檔 Write 不得沿用舊檔既有 suppress；僅認列新出現或次數增加的有效理由
+  # 僅認列新出現或次數增加的有效理由，避免舊理由被當作再次授權
   remaining: dict[str, int] = {}
   for reason in extract_valid_suppress_reasons(existing_texts):
     remaining[reason] = remaining.get(reason, 0) + 1

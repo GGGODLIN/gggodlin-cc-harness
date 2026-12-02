@@ -1,9 +1,9 @@
 ---
 name: domain-modeling
-description: Build and sharpen a project's domain model. Use when the user wants to pin down domain terminology or a ubiquitous language — triggers include "定義領域詞彙", "統一術語", "這兩個詞是不是同一件事", "domain model", "ubiquitous language", "記一下這個架構決策" — when a term keeps being used ambiguously or two words fight over one concept, when an architectural decision needs recording, or when another skill (wayfinder grilling / to-spec) needs the domain vocabulary maintained. Do not use for merely reading existing glossary entries — that's a one-line lookup, not this skill.
+description: Build and sharpen a project's ubiquitous language and architectural decisions. Use when pinning down ambiguous domain terms（定義領域詞彙／統一術語／記架構決策）or maintaining vocabulary for wayfinder/to-spec. Do not use for simple glossary lookups.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/domain-modeling/SKILL.md
-upstream-pinned: 4588b32ecab9ecc9fc8cc6b6c5e7d675b6004b0d
+upstream-pinned: fe3b143d813e0d9f0b22531e4e4c5f239745d643
 ---
 
 # Domain Modeling
@@ -22,7 +22,7 @@ openspec/
     └── 0002-another-decision.md
 ```
 
-Create files lazily — only when there is something to write. No `openspec/` dir yet? Create it with just the file being written; the rest of the tree grows when other skills need it. If the repo already keeps decision files elsewhere under `openspec/` (a different subdir name, an architecture doc), match the existing convention instead of creating a parallel one.
+Create files lazily — only when there is something to write. No `openspec/` dir yet? Create it with just the file being written; the rest of the tree grows when other skills need it. If the repo already keeps a root `GLOSSARY.md` / `docs/adr/`, a multi-context `GLOSSARY-MAP.md` (pointing to per-context glossaries and `docs/adr/`), or decision files elsewhere under `openspec/`, match the existing convention instead of creating a parallel one.
 
 ## During the session
 

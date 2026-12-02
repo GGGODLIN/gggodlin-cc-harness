@@ -1,6 +1,6 @@
 ---
 name: routed-judge
-description: "Judgment-class dispatch target — architecture decisions, synthesis across sources, adversarial verification, scope calls, main-thesis extraction. Use when the task is deciding or verifying rather than producing, or whenever any routed-mech qualification is uncertain: complete input, fixed output, and no search, verification, or tradeoff. model and effort are pinned per ~/.claude/references/subagent-routing.md (opus + high)."
+description: "Judgment-class dispatch target (architecture decisions, synthesis, adversarial verification, scope calls); pinned opus+high per subagent-routing.md. Use when deciding/verifying rather than producing, or when routed-mech eligibility is uncertain."
 model: opus
 effort: high
 ---

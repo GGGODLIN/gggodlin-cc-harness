@@ -125,6 +125,25 @@ check "公開 repo 的 .scratch 內部材料預設保留不推上線" "公開 re
 check "成果已在遠端但原地快轉受阻時標示本機未同步" '成果已推上 origin，本機未同步'
 check "成果已在遠端且僅原地快轉受阻時不標 BLOCKED" '單純原地快轉受阻但 `origin/<trunk>..<trunk>` 為空不算異常'
 check_absent "回報不列共用 checkpoint" '＋checkpoint M 檔'
+check "第 2 步接到型別自查" "完成後接第 2a 步"
+check "讀完第 2 步輸出才進型別自查" "讀回完整輸出才進第 2a 步"
+check "白名單 0 檔但稍早 commit 過 TS 仍跑型別自查" "本 session 稍早自己 commit 過 TS 檔時仍跑第 2a 步"
+check "型別自查是編號步驟" "2a. **新增型別違規自查（本 session 動過 TypeScript 檔才跑）**"
+check "型別自查跑共用腳本" "node ~/.claude/scripts/diff-lint/diff-lint-new.mjs --repo <repo> --base <依上表> --files <本 session 動過的 TS 檔>"
+check "基準用第一顆的上一版" "\`--base <第一顆 SHA>^\`"
+check "沒有可用上一版用 EMPTY" "\`--base EMPTY\`"
+check "指認不到基準就不掃" "回報「未掃（基準指認不到）」"
+check "不用 upstream 當基準" "不用 \`@{upstream}\`"
+check "Bash 逾時大於腳本期限" "Bash 逾時設 660000 毫秒"
+check "讀腳本結果行" "讀最後一行 \`DIFF_LINT_RESULT:\`（沒有這一行就當 \`skipped reason=no-result\`）"
+check "只修本 session 新寫的違規" "只修「違規寫法是本 session 新寫的」條目"
+check "不用行內停用躲檢查" "不加 \`eslint-disable\`"
+check "只修一輪不擋收尾" "只修這一輪，重跑仍有就照常往下收尾"
+check "修過的檔重進白名單" "重跑第 2 步讓它進白名單，再進第 3 步"
+check "零檔受檢不寫 0" "回報寫「未掃（<原因>）」而不是 0"
+check "型別自查接回第 3 步" "完成後接第 3 步。"
+check "回報有型別新增欄" "型別新增：0／修 N／無 TS／未掃（<原因>）"
+check "剩餘型別違規是異常" "第 2a 步重跑後仍有本 session 寫的新增型別違規"
 check "暫存區含白名單外路徑直接保留" "暫存區含本 session 成果白名單以外的路徑（包括別人暫存的共用帳本）"
 check "明列核對後至 commit 落地間競態窗口" "已知未解的並行競態窗口"
 
@@ -135,12 +154,17 @@ else
 fi
 
 FIXTURE=$(mktemp -d "${TMPDIR:-/tmp}/self-closeout-fixture.XXXXXX")
+FAKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/self-closeout-home.XXXXXX")
 EMPTY_PROJECTS="$FIXTURE.empty-projects"
 CODEX_TMP="$FIXTURE.codex"
-mkdir -p "$EMPTY_PROJECTS" "$CODEX_TMP"
+trap 'rm -rf "$FAKE_HOME" "$FIXTURE" "$EMPTY_PROJECTS" "$CODEX_TMP" "$FIXTURE.plan" "$FIXTURE.projects" "$FIXTURE.gitrm" "$FIXTURE.gitrm-projects" "$FIXTURE.gitrm-plan"' EXIT
+mkdir -p "$EMPTY_PROJECTS" "$CODEX_TMP" "$FAKE_HOME/.claude" "$FAKE_HOME/Desktop/projects/.claude"
+git -C "$FAKE_HOME/.claude" init -q
+git -C "$FAKE_HOME/Desktop/projects/.claude" init -q
+REAL_FAKE_HOME=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$FAKE_HOME")
 
-SELF_REPOS=$(CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLAUDE_CODE_SESSION_ID=contract-test-no-such-session python3 "$SCRIPT" --self-repos 2>/dev/null || true)
-if printf '%s\n' "$SELF_REPOS" | grep -qx "$HOME/.claude" && printf '%s\n' "$SELF_REPOS" | grep -qx "$HOME/Desktop/projects/.claude"; then
+SELF_REPOS=$(HOME="$FAKE_HOME" CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLAUDE_CODE_SESSION_ID=contract-test-no-such-session python3 "$SCRIPT" --self-repos 2>/dev/null || true)
+if printf '%s\n' "$SELF_REPOS" | grep -qx "$REAL_FAKE_HOME/.claude" && printf '%s\n' "$SELF_REPOS" | grep -qx "$REAL_FAKE_HOME/Desktop/projects/.claude"; then
   PASS=$((PASS + 1)); printf '  ok   --self-repos 永遠含固定共用 repo\n'
 else
   FAIL=$((FAIL + 1)); printf '  FAIL --self-repos 永遠含固定共用 repo\n'

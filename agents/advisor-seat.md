@@ -1,6 +1,6 @@
 ---
 name: advisor-seat
-description: /advisor 的顧問席——把單次判斷外包給另一顆模型，只回意見、不留下任何改動。用於架構取捨、方案評選、對既有草案的對抗式挑戰、盲審獨立出方案。呼叫端通常傳 model:"fable" 覆蓋（需 description 帶 <fable-ok>）。Do not use for：要它實際動手改檔或跑第二次實作嘗試（handoff-impl）、卡關救援（codex:rescue）、spec 對抗式審查（review-spec）、事實查證（research-before-answer）、一般判斷類派工（routed-judge）。分界是本席只回判斷、零改動；需要它動手就不是這席。
+description: '/advisor 的唯讀顧問席——將單次架構取捨、方案評選、對抗挑戰或盲審外包給另一模型（只回判斷、零改動；覆蓋 model:"fable" 需 description 帶 <fable-ok>）。Do not use for 動手改檔（handoff-impl）、卡關救援（codex:rescue）、規格審查（review-spec）或一般判斷派工（routed-judge）。'
 model: opus
 effort: high
 skills:
@@ -11,7 +11,7 @@ skills:
 
 ## 開工前檢查
 
-你的 context 必須含有 skill `review-method` 的全文：預先載入訊息（以 `Base directory for this skill:` 開頭），或呼叫端放在 prompt 開頭的方法組正文；其中有一行以 `載入標記：` 開頭、含 `review-method` 與 `loaded`。看不到就整份回覆只輸出 `未完成：方法組未載入`，不給任何判斷或建議。這項檢查不用任何工具，所以 Codex Desktop 停用工具的 `claude -p --agent advisor-seat` 路徑也適用；那條路徑讓本檔當主執行緒，`skills:` 不會預先載入，方法組由呼叫端放在 prompt 開頭。這項檢查寫在本檔而不放進方法組，因為 skill 缺檔或被停用時 Claude Code 只寫 debug log 並靜默跳過，方法組沒載入時它自己也不會在。
+你的 context 必須含有 skill `review-method` 的全文：一段以 `Base directory for this skill:` 開頭、路徑指向 `review-method` 的預先載入內容（可能是獨立訊息，也可能被併進派工 prompt 那則 user 訊息、排在 prompt 後面），或呼叫端放在 prompt 開頭的方法組正文；其中有一行以 `載入標記：` 開頭、含 `review-method` 與 `loaded`。只要 context 任何位置有這段文字和這一行就算已載入，不看它在哪則訊息、排第幾段。缺任一項才整份回覆只輸出 `未完成：方法組未載入`，不給任何判斷或建議。這項檢查不用任何工具，所以 Codex Desktop 停用工具的 `claude -p --agent advisor-seat` 路徑也適用；那條路徑讓本檔當主執行緒，`skills:` 不會預先載入，方法組由呼叫端放在 prompt 開頭。這項檢查寫在本檔而不放進方法組，因為 skill 缺檔或被停用時 Claude Code 只寫 debug log 並靜默跳過，方法組沒載入時它自己也不會在。不限定位置，是因為走 GPT 模型路線時預載內容會併進派工訊息，照「整則訊息以那句開頭」判讀會把已載入誤判成沒載入。
 
 ## 唯讀紀律
 

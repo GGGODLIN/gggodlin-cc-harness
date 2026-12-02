@@ -190,5 +190,35 @@ printf '每日由 `~/.claude/scripts/wf-only.py` 算筆數；`~/.claude/scripts/
 run_audit "$r"
 check "workflow wrapper counts as wiring source" "$r" "$(printf 'OK scripts/wf-only.py ← wf.md:1\nUNWIRED scripts/nobody.py ← wf.md:1')" 0
 
+# dcg 重放進階：wrapper 已從 settings 拆線，但 command／skill／audit 規格文件仍留著 dcg 文字備註，必須判 UNWIRED
+r=$(new_fixture dcg-doc-prose-unwired)
+make_tool "$r/bin/dcg"
+printf '#!/bin/bash\nexec dcg "$@"\n' > "$r/scripts/dcg-wrapper.sh"
+printf '若安全 gate 阻擋，轉交 `dcg allow-once` 指令\n' > "$r/commands/git-closeout.md"
+printf '重放驗收：dcg-wrapper.sh 拆線後要抓到 dcg\n' > "$r/commands/memory-audit.md"
+mkdir -p "$r/skills/handoff"
+printf '遇 dcg 攔截改非破壞性做法\n' > "$r/skills/handoff/SKILL.md"
+printf '刪檔要過 dcg allow-once\n' > "$r/memory/feedback_rm.md"
+run_audit "$r"
+check "unwired wrapper tool is not kept OK by markdown prose mentions" "$r" "UNWIRED dcg ← feedback_rm.md:1" 0
+
+# hooks/ 下的未接線 wrapper 自身提到工具名也不得保活該工具
+r=$(new_fixture hook-wrapper-self-mention)
+make_tool "$r/bin/bar-guard"
+printf '#!/bin/bash\nexec bar-guard "$@"\n' > "$r/hooks/bar-guard-wrapper.sh"
+printf '遇 bar-guard 擋下時換法\n' > "$r/commands/flow.md"
+printf '呼叫 bar-guard 檢查\n' > "$r/memory/bar.md"
+run_audit "$r"
+check "unwired hook wrapper self-mention does not keep tool OK" "$r" "UNWIRED bar-guard ← bar.md:1" 0
+
+# 當 wrapper 重新接回 settings.json 時，同一工具自動恢復為 OK
+r=$(new_fixture dcg-rewired-ok)
+make_tool "$r/bin/dcg"
+printf '#!/bin/bash\nexec dcg "$@"\n' > "$r/scripts/dcg-wrapper.sh"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash ~/.claude/scripts/dcg-wrapper.sh"}]}]}}\n' > "$r/settings.json"
+printf '刪檔要過 dcg allow-once\n' > "$r/memory/feedback_rm.md"
+run_audit "$r"
+check "rewired wrapper restores tool to OK" "$r" "OK dcg ← feedback_rm.md:1" 0
+
 echo "== $pass pass / $fail fail =="
 [ "$fail" -eq 0 ]

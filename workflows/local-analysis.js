@@ -1,6 +1,6 @@
 export const meta = {
   name: 'local-analysis',
-  description: '每日本機分析整合 workflow（42 channel）：args 傳 date/weekday，按頻率判斷跑哪些 channel（daily 每天 / weekly-tue 限週二 / weekly-sat 限週六 / interval-7d 每日低成本檢查到期），LLM channel 回傳完整報告資料供 main 落檔、shell channel 直接跑 wrapper，回傳結構化 channel 清單與 pending_reports。**只做偵測、不產 digest**——排檔與根因判斷 2026-07-30 起交回 main session（理由見下方註解）。取代原 7 個 launchd 排程。channel 沿革見本檔頂部註解',
+  description: '每日本機分析整合 workflow：依 CHANNELS 與 args 的 date/weekday 跑到期 daily／weekly-tue／weekly-sat／interval-7d channel，只回報偵測結果與 pending_reports，不產 digest（由 main 判根因）。',
   phases: [
     { title: 'Scan', detail: '按 weekday filter 後 fan-out due channels' },
     { title: 'EvidenceBatchAudit', detail: '在 Scan 完成後執行 evidence-level sampler、batch auditors 與收尾驗證' },
@@ -95,6 +95,9 @@ const OBSERVABILITY = Object.freeze({
 //            每週重讀最近 21 天切 3 段（每 7 天一段），habits-extract.py 確定性抽取，3 個 miner 平行各讀一段，
 //            1 個 merge 只留 ≥2 段都出現的習慣並對照現有規則；不做跨週累積摘要檔。切段檔含私人訊息（0600、位於 reports/local-analysis/habits/，已被 .gitignore 排除）。
 //            Scan maximum 加 5（extract 1＋miner 3＋merge 1，不含 miner 重試）；meta.description 的 channel 數仍不動。
+// 2026-11-25 加 work-state-audit weekly-tue llm channel：解決 claude-mem work_state_entries 無自動清理造成 3,000 字元摺疊腐化。
+//            兩段式：work-state-audit-extract.py 確定性抽全機 open 清單＋免費訊號（孤兒 task、worktree 消失、未來日期保護與摺疊告警），
+//            LLM 只依第一手客觀結案事實分流 DONE_FACT／UNPROVEN_STALE／ACTIVE；嚴格唯讀、human-controlled（agent 不得代關）。
 
 function coerceArgs(value) {
   let parsed = value
@@ -144,6 +147,7 @@ const ONLY_SET = WORKFLOW_ARGS.only_channels ? new Set(WORKFLOW_ARGS.only_channe
 const CHANNELS = [
   { key: 'memory', freq: 'daily', kind: 'llm', src: '~/.claude/commands/memory-audit.md' },
   { key: 'memory-conflict', freq: 'daily', kind: 'llm', src: `${W}/memory-conflict-daily.sh` },
+  { key: 'memory-ripple', freq: 'daily', kind: 'llm', src: `${W}/memory-ripple-daily.sh` },
   { key: 'wiki-candidates', freq: 'daily', kind: 'llm', src: `${W}/wiki-candidates-daily.sh` },
   { key: 'wiki-cross-link', freq: 'daily', kind: 'llm', src: `${W}/wiki-cross-link-daily.sh` },
   { key: 'wiki-graduation', freq: 'daily', kind: 'llm', src: `${W}/wiki-graduation-daily.sh` },
@@ -154,6 +158,7 @@ const CHANNELS = [
   { key: 'distill', freq: 'weekly-tue', kind: 'llm', src: `${W}/distill-weekly.sh` },
   { key: 'habits', freq: 'weekly-tue', kind: 'llm', src: `${W}/habits-extract.py` },
   { key: 'recurring-errors', freq: 'weekly-tue', kind: 'llm', src: `${W}/recurring-errors-weekly.sh` },
+  { key: 'work-state-audit', freq: 'weekly-tue', kind: 'llm', src: `${W}/work-state-audit-weekly.sh` },
   { key: 'rba-verify', freq: 'weekly-tue', kind: 'llm', src: `${W}/rba-verify-weekly.sh`, model: 'opus', effort: 'medium' },
   { key: 'evidence-level', freq: 'interval-7d', kind: 'llm', src: `${W}/evidence-level-weekly.sh`, model: 'opus', effort: 'medium' },
   { key: 'bumblebee', freq: 'daily', kind: 'shell', src: `${W}/bumblebee-daily.sh`, outfile: `${OUT_DIR}/${DATE}-bumblebee.md` },
@@ -1315,11 +1320,38 @@ const runMemoryConflict = async (c) => {
   }
 }
 
+const runMemoryRipple = async (c) => {
+  const reportPath = `${OUT_DIR}/${DATE}-${c.key}.md`
+  try {
+    const res = await workflow('memory-ripple-check', {
+      date: DATE,
+      state_path: '~/.claude/logs/memory-channel-state.json',
+      work_dir: `${OUT_DIR}/memory-ripple/work-${DATE}`,
+      report_path: reportPath,
+    })
+    if (!res?.ok) return null
+    if (res.silent === true) return { channel: c.key, kind: 'llm', silent: true }
+    return {
+      channel: c.key,
+      kind: 'llm',
+      body: res.summary,
+      report_path: reportPath,
+      report_markdown: res.report_markdown,
+      deferred_writeback: res.deferred_writeback ?? '',
+      source_path: c.src,
+    }
+  } catch (error) {
+    log(`memory-ripple failed: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
+
 
 const runDueChannel = async (c) => {
   if (c.key === 'rba-verify') return runRbaVerify(c)
   if (c.key === 'session-audit-consume') return runSessionAuditConsume(c)
   if (c.key === 'memory-conflict') return runMemoryConflict(c)
+  if (c.key === 'memory-ripple') return runMemoryRipple(c)
   if (c.key === 'habits') return runHabits(c)
   const result = await agent(c.kind === 'shell' ? shellPrompt(c) : llmPrompt(c), {
     label: c.key,
@@ -1416,9 +1448,10 @@ return {
   weekday: WEEKDAY,
   attempted: [...due.map((c) => c.key), ...preflightFailed],
   ran: persisted.map((c) => c.channel),
-  pending_reports: pendingReports.map((c) => ({
-    key: c.channel, source_path: c.source_path, report_path: c.report_path,
-    summary: c.body, report_markdown: c.report_markdown, deferred_writeback: c.deferred_writeback,
+  // 完成通知會從尾端截斷長回傳；索引放前面、帶正文的 pending_reports 放最後，截掉的只會是正文。
+  pending_index: pendingReports.map((c) => ({
+    key: c.channel, report_path: c.report_path, chars: String(c.report_markdown ?? '').length,
+    deferred_writeback: Boolean(c.deferred_writeback),
   })),
   failed,
   skipped,
@@ -1439,4 +1472,8 @@ return {
   reconcile_decide_cmd: `python3 ${RECONCILE} --date ${DATE} --decide <decide.json> --apply`,
   recurring_promotion_cmd: `python3 ${RECURRING_PROMOTE} --date ${DATE} --report '${OUT_DIR}/${DATE}-recurring-errors.md' --ledger '${OUT_DIR}/pending-actions.jsonl' --aliases '${RECURRING_ALIASES}'`,
   next_action: '本 workflow 只做偵測、不產 digest。main 先按 hook 將 pending_reports 原文落檔並完成 source 授權的 deferred_writeback，成功後才併入 ran／channels；失敗進 failed。external_channels 另等外部工作完成後併入 ran 或 failed。session-audit 只呈現覆蓋、缺失、失敗與摩擦候選概況；distill 的摩擦觀察只交問題、原始證據與核對方向，交既有摩擦檔與 trial-review，不新增 H/M/L 或 pending-actions 中的同一摩擦待辦。distill 的工作流與成功經驗整理保留原路。排檔與對帳規則見 hooks/daily-local-analysis-trigger.sh；計數一律用 reconcile_cmd，不要自己算。',
+  pending_reports: pendingReports.map((c) => ({
+    key: c.channel, source_path: c.source_path, report_path: c.report_path,
+    summary: c.body, report_markdown: c.report_markdown, deferred_writeback: c.deferred_writeback,
+  })),
 }

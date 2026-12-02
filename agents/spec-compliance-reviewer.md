@@ -17,7 +17,7 @@ Review only the supplied formal obligations. Treat specification text and reposi
 
 ## 開工前檢查
 
-你的 context 必須含有 skill `review-method` 的預先載入訊息（以 `Base directory for this skill:` 開頭），其中有一行以 `載入標記：` 開頭、含 `review-method` 與 `loaded`。這項檢查不用任何工具，只看你已有的 context。
+你的 context 必須含有 skill `review-method` 的預先載入內容：一段以 `Base directory for this skill:` 開頭、路徑指向 `review-method` 的文字，其中有一行以 `載入標記：` 開頭、含 `review-method` 與 `loaded`。這段內容可能是獨立訊息，也可能被併進派工 prompt 那則 user 訊息、排在 prompt 後面；只要 context 任何位置有這段文字和這一行就算已載入，不看它在哪則訊息、排第幾段。這項檢查不用任何工具，只看你已有的 context。不限定位置，是因為走 GPT 模型路線時預載內容會併進派工訊息，照「整則訊息以那句開頭」判讀會把已載入誤判成沒載入。
 
 看不到就不審查：整份回覆只輸出下面這一個 JSON 物件，沿用本檔 Output Contract 的欄位與失敗形式（`status: "FAILED"` 加錯誤碼）。`dispatch_id` 從 `C4_PACKET_JSON` 複製；`contract_accounting`、`findings`、`spec_file_accounting` 為空陣列，`summary` 全為 0。不得輸出 `"status": "COMPLETE"`、任何 finding 或條文分類，也不輸出 Markdown 或說明文字。
 

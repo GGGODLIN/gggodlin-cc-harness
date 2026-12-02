@@ -68,7 +68,7 @@ def nonempty(value):
 
 def validate_packets(primary, verifier):
   require(exact_keys(primary, {"eligible", "samples"}), "invalid primary packet")
-  require(isinstance(primary["eligible"], int) and primary["eligible"] >= 0, "invalid eligible")
+  require(type(primary["eligible"]) is int and primary["eligible"] >= 0, "invalid eligible")
   require(isinstance(primary["samples"], list), "invalid samples")
   require(len(primary["samples"]) == min(primary["eligible"], 3), "invalid sample count")
   sessions = set()
@@ -126,7 +126,7 @@ def run_sampler(sampler, projects, ledger, manifest, report_date):
   )
   packet = json.loads(completed.stdout)
   require(exact_keys(packet, {"eligible", "samples"}), "invalid sampler packet")
-  require(isinstance(packet["eligible"], int) and packet["eligible"] >= 0, "invalid sampler eligible")
+  require(type(packet["eligible"]) is int and packet["eligible"] >= 0, "invalid sampler eligible")
   require(isinstance(packet["samples"], list), "invalid sampler samples")
   require(len(packet["samples"]) == min(packet["eligible"], 3), "invalid sampler sample count")
   for sample in packet["samples"]:

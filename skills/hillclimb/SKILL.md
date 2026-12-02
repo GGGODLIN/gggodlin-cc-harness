@@ -1,6 +1,6 @@
 ---
 name: hillclimb
-description: Use when the user wants sustained, multi-round iterative optimization of a measurable metric (latency, throughput, memory, bundle size, accuracy, or score on a fixed test set) toward a target threshold — triggers include "/hillclimb", "用爬山法優化", "持續迭代壓低延遲", "跑多輪實驗調優這個指標", "對著測試集一路優化到目標分數". Do not use for one-off bug fixes or single-pass root-cause diagnosis (use debugging), building features from a spec (use implement), or running a single parallel N-candidate bakeoff without iterative refinement (use best-of-n-implement).
+description: Use when running sustained multi-round iterative optimization of a measurable metric (latency, memory, accuracy, score) toward a target（/hillclimb／爬山優化／多輪調優）. Do not use for one-off bug fixes (debugging), feature builds (implement), or single-pass N-candidate bakeoffs (best-of-n-implement).
 ---
 
 <!-- 本檔在契約測試底下：bash ~/.claude/skills/hillclimb/scripts/tests/hillclimb-contract.test.sh -->

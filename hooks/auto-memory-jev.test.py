@@ -220,9 +220,13 @@ class ReminderTests(unittest.TestCase):
     out = subprocess.run(['bash', str(HERE / 'checkpoint-judge.sh')], input=json.dumps(self.payload),
                          capture_output=True, text=True, timeout=5, check=True)
     result = json.loads(out.stdout)
-    self.assertEqual(result['decision'], 'block')
-    self.assertIn('[checkpoint:trigger:long]', result['reason'])
-    self.assertNotIn('Git closeout', result['reason'])
+    self.assertNotIn('decision', result)
+    text = result['hookSpecificOutput']['additionalContext']
+    self.assertEqual(result['hookSpecificOutput']['hookEventName'], 'Stop')
+    self.assertIn('[checkpoint:trigger:long]', text)
+    self.assertNotIn('Git 狀態（read-only）', text)
+    self.assertNotIn('Git closeout unavailable', text)
+    self.assertNotIn('## Tier 1:', text)
 
   def test_refresh_boundary_and_compaction(self):
     common.mark_long('session-1', 1)
@@ -427,7 +431,7 @@ class ReminderTests(unittest.TestCase):
     self.next_turn('好，那就結案')
     result = subprocess.run(['bash', str(HERE / 'checkpoint-judge.sh')], input=json.dumps(self.payload),
                             capture_output=True, text=True, timeout=5, check=True)
-    self.assertEqual(json.loads(result.stdout)['decision'], 'block')
+    self.assertIn('additionalContext', json.loads(result.stdout)['hookSpecificOutput'])
 
   def test_missing_cost_starts_cooldown(self):
     del self.response['usage']['cost']

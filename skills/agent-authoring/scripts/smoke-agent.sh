@@ -281,7 +281,7 @@ if [ -f "$PROOF" ] && grep -qF "$TOKEN" "$PROOF"; then
   exit 0
 else
   echo "FAIL: $AGENT 沒有真實執行 tool call（$PROOF 不存在或內容不符）"
-  echo "  → 模型輸出見 $STDOUT_LOG（若見 tool call JSON 以純文字出現 = 零工具症狀，查 frontmatter tools 欄）"
+  echo "  → 模型輸出見 ${STDOUT_LOG}（若見 tool call JSON 以純文字出現 = 零工具症狀，查 frontmatter tools 欄）"
   rm -f "$PROOF"
   exit 1
 fi

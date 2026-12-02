@@ -1,6 +1,6 @@
 ---
 name: routed-impl
-description: Implementation-class dispatch target — production code, multi-file integration, refactors. Functionally equivalent to general-purpose; the only difference is that model and effort are pinned per ~/.claude/references/subagent-routing.md (sonnet + high). Use for any implementation task. general-purpose is disabled; route implementation work here.
+description: Implementation-class dispatch target (production code, multi-file integration, refactors); pinned sonnet+high per subagent-routing.md. general-purpose is disabled; route implementation work here.
 model: sonnet
 effort: high
 ---

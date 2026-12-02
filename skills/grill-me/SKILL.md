@@ -1,6 +1,6 @@
 ---
 name: grill-me
-description: 'Interview the user relentlessly about a plan or design until reaching shared understanding, resolving each branch of the decision tree. Use when user wants to stress-test a plan, get grilled on their design, or mentions "grill me"; propose it proactively when matt-pipeline pre-spec requirements stay fuzzy (deep decision tree, hedgy answers; to-spec step 0 routes here). Do not use for: spec/plan already confirmed and in execution (switch to a fresh session instead), one-off throwaway scripts, or one-shot adversarial review without interaction (use /review-spec).'
+description: 'Relentlessly interview the user on a plan or design to resolve every decision-tree branch. Use when asked to grill/stress-test a design, or proactively when pre-spec requirements stay fuzzy (to-spec step 0). Do not use for confirmed plans in execution, throwaway scripts, or non-interactive spec review (/review-spec).'
 upstream: mattpocock/skills
 upstream-path: skills/productivity/grilling/SKILL.md
 upstream-pinned: 7739eaed7f8f3915437a8def198a6d0d7206dbc7

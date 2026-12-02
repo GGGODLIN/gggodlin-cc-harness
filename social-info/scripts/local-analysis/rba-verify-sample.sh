@@ -107,11 +107,28 @@ fi
 : > "$CANDIDATES"
 while IFS= read -r -d '' file; do
   case "$file" in
-    */subagents/*|*widget-log*) continue ;;
+    */subagents/*|*widget-log*|*/-private-tmp-*/*|*/-tmp-*/*) continue ;;
   esac
   [ -f "$file" ] || continue
   invoke_file="$TMP/invokes"
-  if ! jq -r 'select(.message.content != null) as $row | $row.message.content | if type == "array" then .[] else empty end | select(.type == "tool_use" and .name == "Skill" and (.input.skill // "") == "research-before-answer") | $row.timestamp // empty' "$file" > "$invoke_file" 2>/dev/null; then
+  if ! jq -rs '
+    (
+      [
+        .[] | .message.content? | arrays[] |
+        select(.type == "tool_result") |
+        select(
+          ((.content | strings) // ((.content | arrays | map(.text? // "") | join(" ")) // ""))
+          | contains("EVAL_INTERCEPTED")
+        ) |
+        .tool_use_id // empty
+      ] | unique | map({key: ., value: true}) | from_entries
+    ) as $intercepted |
+    .[] | select(.message.content != null) as $row |
+    $row.message.content | if type == "array" then .[] else empty end |
+    select(.type == "tool_use" and .name == "Skill" and (.input.skill // "") == "research-before-answer") |
+    select((.id // "") as $id | ($id == "" or ($intercepted[$id] | not))) |
+    $row.timestamp // empty
+  ' "$file" > "$invoke_file" 2>/dev/null; then
     [ ! -f "$file" ] && continue
     exit 1
   fi

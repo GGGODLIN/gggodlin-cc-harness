@@ -3,9 +3,12 @@
 import os
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ.get("CLAUDE_ROOT_OVERRIDE") or Path(__file__).resolve().parents[2])
 # 以本檔所在 checkout 為預設，worktree 內跑測試才會讀到被改的那一份，而不是 ~/.claude 的現役檔。
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", ROOT / "commands/pr-review.md"))
 AUDITOR_PATH = Path(os.environ.get("SKILL_VERIFY_AUDITOR_PATH", ROOT / "agents/skill-verify-auditor.md"))
@@ -15,7 +18,7 @@ FILE_MODE_MARKER = "AUDIT_INPUT_MODE: FILE_SNAPSHOT"
 class PrReviewSelfVerifyContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
     cls.auditor = AUDITOR_PATH.read_text()
     step_six = cls.command.index("## Step 6: Output")
     cls.step_six = cls.command[step_six:cls.command.index("## Error Handling", step_six)]

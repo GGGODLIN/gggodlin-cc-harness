@@ -1,6 +1,6 @@
 ---
 name: review-zh
-description: Use when writing or editing non-Traditional-Chinese markdown to be shown to the user (skill SKILL.md, CLAUDE.md edits, plan files, README, design docs, RFC drafts). Generates a Traditional Chinese review copy at ~/.claude/review-zh/ for native-language review. Skip when source is already Traditional Chinese, is pure code, or is trivial (commit messages, PR titles, short config comments). Also invokable manually via /review-zh.
+description: Use when writing/editing non-Traditional-Chinese markdown for user review (SKILL.md, CLAUDE.md, plans, README, RFCs) to generate a Traditional Chinese copy at ~/.claude/review-zh/, or /review-zh. Skip when already Traditional Chinese, pure code, or trivial edits.
 ---
 
 # 繁中 review 副本

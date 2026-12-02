@@ -75,6 +75,7 @@ KEEP_TITLES = (
   "發現總覽",
   PRIOR_REVIEW_TITLE,
   "React-doctor 機械掃描",
+  "型別新增違規機械掃描",
   *INLINE_TITLES,
   *TOOL_COMPARISON_TITLES,
   "本輪限制",

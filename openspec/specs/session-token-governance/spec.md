@@ -69,7 +69,7 @@ The description-only reviewer routing change MUST enter a seven-day trial whose 
 
 ### Requirement: Existing trial isolation
 
-This change MUST NOT modify the wiring, thresholds, or review dates of existing active trials, and it MUST NOT implement the deferred advisor reminder mod route.
+This change MUST NOT modify the wiring, thresholds, or review dates of existing active trials, and it MUST NOT implement the deferred advisor reminder mod route. (Historical note: `dispatch-obligation-nudge` and `advisor-human-reminder` were subsequently retired on 2026-11-06 in a separate archival change and moved to `archive/hooks-retired-2026-11-06/`.)
 
 #### Scenario: Change is applied during active trials
 - **WHEN** session-token governance files are modified

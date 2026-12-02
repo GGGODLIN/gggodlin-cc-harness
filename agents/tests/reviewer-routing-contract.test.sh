@@ -1,7 +1,8 @@
 #!/bin/bash
 set -u
 
-ROOT="${REVIEWER_AGENT_ROOT:-$HOME/.claude/agents}"
+SCRIPT_AGENTS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${REVIEWER_AGENT_ROOT:-$SCRIPT_AGENTS_ROOT}"
 CODE="$ROOT/code-reviewer.md"
 PYTHON="$ROOT/python-reviewer.md"
 TYPESCRIPT="$ROOT/typescript-reviewer.md"

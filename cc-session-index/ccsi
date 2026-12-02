@@ -7,6 +7,7 @@ import marshal
 import math
 import os
 import re
+import signal
 import sqlite3
 import stat
 import sys
@@ -26,38 +27,73 @@ def default_db_dir():
 
 
 def follow_root_link(path):
-  if not os.path.islink(path):
-    return path
-  target = os.readlink(path)
-  return os.path.normpath(target if os.path.isabs(target) else os.path.join(os.path.dirname(path), target))
+  return _resolve_root_link(path)[0]
 
 
-def build_roots():
+def _resolve_root_link(path):
+  original = path
+  first_hop = None
+  seen = set()
+  while os.path.islink(path):
+    if path in seen:
+      return original, None
+    seen.add(path)
+    target = os.path.join(os.path.dirname(path), os.readlink(path))
+    path = os.path.normpath(target)
+    if ".." in target.split(os.sep):
+      try:
+        same_dir = os.path.samefile(target, path)
+      except OSError:
+        same_dir = False
+      if not same_dir:
+        resolved = os.path.realpath(target)
+        if os.path.isdir(target):
+          return resolved, first_hop
+        # realpath can erase a missing component before '..'.
+        if os.path.isdir(resolved):
+          return original, first_hop
+        if resolved != os.path.realpath(path):
+          return resolved, first_hop
+    if first_hop is None:
+      first_hop = path
+  return path, first_hop
+
+
+def build_roots(*, aliases=None):
   cc_cfg = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
   codex_home = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
   pi_dir = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
-  # Account config dirs link their projects/ to one shared directory; following that last link keeps
-  # one path per transcript, otherwise each CLAUDE_CONFIG_DIR adds a copy that prune never removes.
-  # Only the root's own link is followed: a full realpath would also rewrite /var to /private/var
-  # and stop matching paths stored by earlier versions.
-  return tuple(
-    (vendor, follow_root_link(path))
-    for vendor, path in (
-      ("cc", os.path.join(cc_cfg, "projects")),
-      ("codex", os.path.join(codex_home, "sessions")),
-      ("codex", os.path.join(codex_home, "archived_sessions")),
-      ("pi", os.path.join(pi_dir, "sessions")),
-    )
-  )
+  # Follow the root's own link so accounts share one transcript path while keeping the spelling
+  # of ancestor directories used by earlier indexes (for example /var on macOS).
+  roots = {}
+  for vendor, path in (
+    ("cc", os.path.join(cc_cfg, "projects")),
+    ("codex", os.path.join(codex_home, "sessions")),
+    ("codex", os.path.join(codex_home, "archived_sessions")),
+    ("pi", os.path.join(pi_dir, "sessions")),
+  ):
+    root, first_hop = _resolve_root_link(path)
+    roots[vendor, root] = None
+    if aliases is not None:
+      # v2 stored the config path, and early v3 followed only the first hop.
+      if root != path:
+        aliases[vendor, path] = root
+      if first_hop is not None and first_hop != root:
+        aliases[vendor, first_hop] = root
+  if aliases is not None:
+    for source in roots:
+      aliases.pop(source, None)
+  return tuple(roots)
 
 
-ROOTS = build_roots()
+ROOT_ALIASES = {}
+ROOTS = build_roots(aliases=ROOT_ALIASES)
 ROOT = ROOTS[0][1]
 VENDORS = ("cc", "codex", "pi")
 DB_DIR = default_db_dir()
 DB_PATH = Path(DB_DIR) / "index.sqlite"
 SCHEMA_VERSION = 3
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE paths (
@@ -89,10 +125,10 @@ CREATE VIRTUAL TABLE messages USING fts5(
 
 COMMAND_NAME_RE = re.compile(r"<command-name>\s*([^<]+?)\s*</command-name>")
 COMMAND_ARGS_RE = re.compile(r"<command-args>\s*(.*?)\s*</command-args>", re.DOTALL)
-TASK_SUMMARY_RE = re.compile(r"<summary>\s*(.*?)\s*</summary>", re.DOTALL)
-TASK_RESULT_RE = re.compile(r"<result>\s*(.*?)\s*</result>", re.DOTALL)
+TASK_NOTIFICATION_PREFIXES = ("<task-notification>", "[SYSTEM NOTIFICATION", "<system-reminder>")
 SKILL_BASE_RE = re.compile(r"^\s*Base directory for this skill(?:\s*:|\s*\r?\n)")
 PURE_NOISE_RE = re.compile(r"^\s*<(?:local-command-caveat|local-command-stdout|system-reminder)\b")
+SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 def set_private_mode(path, mode):
@@ -129,24 +165,43 @@ def initialize_index(db):
   db.commit()
 
 
+def same_source_root(indexed_root, root):
+  try:
+    return os.path.samefile(indexed_root, root)
+  except OSError:
+    return False
+
+
 def vendor_of(path):
-  for vendor, root in ROOTS:
+  roots = (*ROOTS, *ROOT_ALIASES)
+  for vendor, root in roots:
     if path.startswith(root + os.sep):
       return vendor, root
+  for vendor, root in roots:
+    prefix = root + os.sep
+    stored = path[:len(prefix)]
+    if stored.translate(SQLITE_LIKE_FOLD) == prefix.translate(SQLITE_LIKE_FOLD) and same_source_root(stored, prefix):
+      return vendor, stored[:-1]
   return "cc", ROOT
 
 
-def iter_files(vendors, onerror=None):
+def iter_files(vendors, onerror=None, *, exclude_subagents=False):
+  subagents_seg = os.sep + "subagents" + os.sep
   for vendor, root in ROOTS:
     if vendor not in vendors or not os.path.isdir(root):
+      continue
+    if exclude_subagents and subagents_seg in (root if root.endswith(os.sep) else root + os.sep):
       continue
     for dirpath, dirs, names in os.walk(root, onerror=onerror):
       # Prune mirrored Codex rollouts under <cc_root>/codex so they are not indexed twice.
       if vendor == "cc" and dirpath == root and "codex" in dirs:
         dirs.remove("codex")
+      if exclude_subagents and "subagents" in dirs:
+        dirs.remove("subagents")
+      prefix = dirpath if dirpath.endswith(os.sep) else dirpath + os.sep
       for n in names:
         if n.endswith(".jsonl"):
-          yield vendor, os.path.join(dirpath, n)
+          yield vendor, prefix + n
 
 
 _USE_DIR_FD = (os.stat in os.supports_dir_fd) and hasattr(os, "O_DIRECTORY")
@@ -258,7 +313,7 @@ def iter_files_stat(vendors, onerror=None, onstat_error=None):
 def parse_json_object(text):
   try:
     obj = json.loads(text)
-  except (json.JSONDecodeError, RecursionError):
+  except (ValueError, RecursionError):
     return None, False
   return (obj if isinstance(obj, dict) else None), True
 
@@ -302,9 +357,28 @@ def read_jsonl_records(path, start_offset=0, indexed_identity=None, append_valid
   return st, consumed, records
 
 
-def load_lines(path):
-  _, _, records = read_jsonl_records(path, 0, nonblock=True)
-  yield from records
+def load_lines(path, since="", tool_only=False, indexed_identity=None):
+  with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as f:
+    st = os.fstat(f.fileno())
+    if indexed_identity is not None:
+      indexed_size, indexed_inode = indexed_identity
+      if not stat.S_ISREG(st.st_mode) or st.st_ino != indexed_inode or st.st_size < indexed_size:
+        return
+    elif not stat.S_ISREG(st.st_mode):
+      raise OSError(errno.EINVAL, "not a regular file", path)
+    remaining = st.st_size
+    while remaining > 0:
+      raw = f.readline(remaining)
+      if not raw:
+        break
+      remaining -= len(raw)
+      if tool_only and b'"tool_use"' not in raw and b"\\u" not in raw:
+        continue
+      obj, valid = parse_json_object(raw.decode("utf-8", errors="replace"))
+      if obj is not None:
+        yield obj
+      elif not valid and not raw.endswith(b"\n"):
+        break
 
 
 def as_text(value):
@@ -345,37 +419,53 @@ def normalize_fts_text(text):
       m_args = COMMAND_ARGS_RE.search(s)
       args_part = m_args.group(1).strip() if m_args else ""
       return f"{m_name.group(1).strip()} {args_part}".strip()
-  if "<task-notification>" in s and s.startswith(("<task-notification>", "[SYSTEM NOTIFICATION", "<system-reminder>")):
-    m_sum = TASK_SUMMARY_RE.search(s)
-    m_res = TASK_RESULT_RE.search(s)
-    parts = [p.group(1).strip() for p in (m_sum, m_res) if p and p.group(1).strip()]
+  if s.startswith(TASK_NOTIFICATION_PREFIXES) and "<task-notification>" in s:
+    parts, recovered = [], []
+    preview_end = len(text[:8000].lstrip())
+    for opening, closing in (("<summary>", "</summary>"), ("<result>", "</result>")):
+      start = s.find(opening)
+      if start == -1:
+        continue
+      start += len(opening)
+      end = s.find(closing, start)
+      if end != -1 and (part := s[start:end].strip()):
+        # Newly recovered text must not crowd out fields already in the preview.
+        (parts if end + len(closing) <= preview_end else recovered).append(part)
+    parts.extend(recovered)
     return ("[task-notification] " + " — ".join(parts)) if parts else ""
   if PURE_NOISE_RE.match(s):
     return ""
   return s
 
 
-def cc_blocks(content):
+def cc_blocks(content, kinds=None):
   if isinstance(content, str):
-    yield ("text", content, None)
+    if kinds is None or "text" in kinds:
+      yield ("text", content, None)
     return
   if not isinstance(content, list):
     return
+  want_text = kinds is None or "text" in kinds
+  want_tool_call = kinds is None or "tool_call" in kinds
+  want_tool_result = kinds is None or "tool_result" in kinds
   for block in content:
     if not isinstance(block, dict):
       continue
     btype = block.get("type")
     if btype == "text":
-      yield ("text", as_text(block.get("text", "")), None)
+      if want_text:
+        yield ("text", as_text(block.get("text", "")), None)
     elif btype == "tool_use":
-      inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-      tname = as_text(block.get("name", ""))
-      cmd = inp.get("command") or inp.get("prompt") or inp.get("query") or summarize_tool_input(tname, inp)
-      yield ("tool_call", as_text(cmd), {"tool": tname, "input": inp})
+      if want_tool_call:
+        inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+        tname = as_text(block.get("name", ""))
+        cmd = inp.get("command") or inp.get("prompt") or inp.get("query") or summarize_tool_input(tname, inp)
+        yield ("tool_call", as_text(cmd), {"tool": tname, "input": inp})
     elif btype == "tool_result":
-      c = block.get("content")
-      text = c if isinstance(c, str) else " ".join(as_text(x.get("text", "")) for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
-      yield ("tool_result", as_text(text), None)
+      if want_tool_result:
+        c = block.get("content")
+        text = c if isinstance(c, str) else " ".join(as_text(x.get("text", "")) for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
+        yield ("tool_result", as_text(text), None)
 
 
 def codex_text(content):
@@ -386,24 +476,183 @@ def codex_text(content):
   return ""
 
 
-def events_cc(path, records=None, include_input=False):
+CC_MSG_NONSTR_CONTENT_RE = re.compile(
+  rb'"message"\s*:\s*\{(?:\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,)*\s*"content"\s*:\s*[\[\{ntf0-9-]'
+)
+_CC_MSG_USER_LIST_FAST = (
+  b'"message":{"role":"user","content":[',
+  b'"message": {"role": "user", "content": [',
+)
+_CC_MSG_USER_STR_FAST = (
+  b'"message":{"role":"user","content":"',
+  b'"message": {"role": "user", "content": "',
+)
+CC_STREAM_CHUNK_BYTES = 1024 * 1024
+
+
+def _cc_role_needles(roles):
+  # Only prefilter by JSON string suffix `<role>"` when no non-string JSON value or
+  # synthesized "system" role can match as_text(msg.get("role", obj.get("type"))).
+  if not roles:
+    return None
+  if any((not r.isalpha()) or r in ("true", "false", "null", "system") for r in roles):
+    return None
+  return tuple(r.encode("utf-8") + b'"' for r in roles)
+
+
+def _iter_cc_lines(path, tool_only=False, text_only=False, roles=None):
+  role_needles = _cc_role_needles(roles)
+  if tool_only:
+    primary = b'tool_use"'
+  elif role_needles and len(role_needles) == 1:
+    primary = role_needles[0]
+  else:
+    primary = b'"message"'
+  need_msg_check = primary != b'"message"'
+  extra_roles = role_needles if (role_needles and len(role_needles) > 1) else None
+  match_nonstr = CC_MSG_NONSTR_CONTENT_RE.match if text_only else None
+  list_fast_0, list_fast_1 = _CC_MSG_USER_LIST_FAST
+  str_fast_0, str_fast_1 = _CC_MSG_USER_STR_FAST
+  loads = json.loads
+
+  fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+  try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+      raise OSError(errno.EINVAL, "not a regular file", path)
+    remaining = st.st_size
+    if remaining <= 0:
+      return
+    # Accumulate multi-chunk lines in a list to avoid O(k^2) bytes concatenation.
+    carry_parts = []
+    while remaining > 0 or carry_parts:
+      if remaining > 0:
+        chunk = os.read(fd, CC_STREAM_CHUNK_BYTES if remaining > CC_STREAM_CHUNK_BYTES else remaining)
+        if not chunk:
+          remaining = 0
+          if not carry_parts:
+            break
+          complete = carry_parts[0] if len(carry_parts) == 1 else b"".join(carry_parts)
+          carry_parts.clear()
+        else:
+          remaining -= len(chunk)
+          if remaining > 0:
+            nl_last = chunk.rfind(b"\n")
+            if nl_last == -1:
+              carry_parts.append(chunk)
+              continue
+            if carry_parts:
+              carry_parts.append(chunk[:nl_last + 1])
+              complete = b"".join(carry_parts)
+              carry_parts.clear()
+            else:
+              complete = chunk if nl_last == len(chunk) - 1 else chunk[:nl_last + 1]
+            if nl_last < len(chunk) - 1:
+              carry_parts.append(chunk[nl_last + 1:])
+          else:
+            if carry_parts:
+              carry_parts.append(chunk)
+              complete = b"".join(carry_parts)
+              carry_parts.clear()
+            else:
+              complete = chunk
+      else:
+        complete = carry_parts[0] if len(carry_parts) == 1 else b"".join(carry_parts)
+        carry_parts.clear()
+
+      n = len(complete)
+      find = complete.find
+      rfind = complete.rfind
+      startswith = complete.startswith
+      pos = 0
+      idx1 = find(primary, 0)
+      idx2 = find(b"\\u", 0)
+      while pos < n:
+        if idx1 != -1 and idx1 < pos:
+          idx1 = find(primary, pos)
+        if idx2 != -1 and idx2 < pos:
+          idx2 = find(b"\\u", pos)
+        if idx1 == -1:
+          if idx2 == -1:
+            break
+          idx = idx2
+          from_u = True
+        elif idx2 == -1 or idx1 <= idx2:
+          idx = idx1
+          from_u = False
+        else:
+          idx = idx2
+          from_u = True
+        nl = find(b"\n", idx)
+        le = nl if nl != -1 else n
+        ls = rfind(b"\n", pos, idx)
+        ls = ls + 1 if ls != -1 else pos
+        pos = le + 1 if nl != -1 else n
+        has_u = from_u or (idx2 != -1 and idx2 < le)
+        if not has_u:
+          if need_msg_check:
+            mpos = find(b'"message"', ls, le)
+            if mpos == -1:
+              continue
+          else:
+            mpos = idx
+          if extra_roles is not None and not any(find(rn, ls, le) != -1 for rn in extra_roles):
+            continue
+          if match_nonstr is not None and (mpos == ls or complete[mpos - 1] != 92):
+            if startswith(list_fast_0, mpos) or startswith(list_fast_1, mpos):
+              if find(b'"message"', mpos + 9, le) == -1 and find(b'text"', mpos + 9, le) == -1:
+                continue
+            elif not (startswith(str_fast_0, mpos) or startswith(str_fast_1, mpos)):
+              if match_nonstr(complete, mpos, le) is not None:
+                if find(b'"message"', mpos + 9, le) == -1 and find(b'text"', mpos + 9, le) == -1:
+                  continue
+        try:
+          obj = loads(complete[ls:le].decode("utf-8", errors="replace"))
+        except (ValueError, RecursionError):
+          if nl == -1:
+            break
+          continue
+        if isinstance(obj, dict):
+          yield obj
+  finally:
+    os.close(fd)
+
+
+def events_cc(path, records=None, include_input=False, since="", tool_only=False, kinds=None, roles=None, *, full_task_notifications=False):
   session = os.path.splitext(os.path.basename(path))[0]
-  for obj in (records if records is not None else load_lines(path)):
+  text_only = kinds == {"text"}
+  line_iter = records if records is not None else _iter_cc_lines(
+    path, tool_only=tool_only, text_only=text_only, roles=roles,
+  )
+  for obj in line_iter:
     if obj.get("type") not in (None, "user", "assistant"):
       continue
     msg = obj.get("message")
     if not isinstance(msg, dict):
+      continue
+    ts = as_text(obj.get("timestamp", ""))
+    if since and ts and ts[:10] < since:
       continue
     is_meta = bool(obj.get("isMeta") or msg.get("isMeta"))
     origin = obj.get("origin") if isinstance(obj.get("origin"), dict) else {}
     raw_role = as_text(msg.get("role", obj.get("type")))
     if obj.get("isCompactSummary") or origin.get("kind") == "task-notification":
       raw_role = "system"
-    base = {"vendor": "cc", "session": obj.get("sessionId") or session, "path": path, "ts": as_text(obj.get("timestamp", "")), "cwd": as_text(obj.get("cwd", "")), "role": raw_role, "model": as_text(msg.get("model", ""))}
-    for kind, text, extra in cc_blocks(msg.get("content")):
+    if roles and raw_role not in roles:
+      continue
+    if kinds == {"text"} and is_meta:
+      continue
+    base = None
+    for kind, text, extra in cc_blocks(msg.get("content"), kinds=kinds):
       if kind == "text" and (is_meta or not text.strip()):
         continue
-      ev = dict(base, kind=kind, text=text[:8000])
+      if base is None:
+        base = {"vendor": "cc", "session": obj.get("sessionId") or session, "path": path, "ts": ts, "cwd": as_text(obj.get("cwd", "")), "role": raw_role, "model": as_text(msg.get("model", ""))}
+      preview = text[:8000]
+      if full_task_notifications and kind == "text" and len(text) > 8000:
+        if text.lstrip().startswith(TASK_NOTIFICATION_PREFIXES) and "<task-notification>" in text:
+          preview = text
+      ev = dict(base, kind=kind, text=preview)
       if extra:
         ev["tool"] = extra["tool"]
         if include_input:
@@ -416,7 +665,7 @@ def events_cc(path, records=None, include_input=False):
       yield ev
 
 
-def events_codex(path, records=None, include_input=False):
+def events_codex(path, records=None, include_input=False, *, legacy=False):
   session = os.path.splitext(os.path.basename(path))[0]
   cwd = ""
   model = ""
@@ -456,11 +705,11 @@ def events_codex(path, records=None, include_input=False):
       if isinstance(args, str):
         try:
           parsed = json.loads(args)
-        except ValueError:
+        except (ValueError, RecursionError):
           parsed = None
       elif isinstance(args, dict):
         parsed = args
-      text = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+      text = "null" if legacy and args is None else as_text(args)
       ev = dict(base, role="assistant", kind="tool_call", tool=as_text(p.get("name", "")), text=(text or "")[:8000])
       if include_input and isinstance(parsed, dict):
         ev["_input"] = parsed
@@ -522,7 +771,7 @@ def events_pi(path, records=None, include_input=False):
         inp = args if isinstance(args, dict) else {}
         summary = summarize_tool_input(tname, inp) if inp else as_text(args)
         ev = dict(base, role="assistant", kind="tool_call", tool=tname, text=summary[:8000])
-        if include_input:
+        if include_input and isinstance(args, dict):
           ev["_input"] = inp
         yield ev
 
@@ -534,36 +783,71 @@ PARSERS = {
 }
 
 
-def events_for(vendor, path, records=None, include_input=False):
+def events_for(vendor, path, records=None, include_input=False, since="", tool_only=False, kinds=None, roles=None, *, legacy=False, full_task_notifications=False):
   parser = PARSERS.get(vendor, events_codex)
+  if vendor == "cc" and (full_task_notifications or since or tool_only or kinds is not None or roles is not None):
+    return parser(path, records=records, include_input=include_input, since=since, tool_only=tool_only,
+                  kinds=kinds, roles=roles, full_task_notifications=full_task_notifications)
+  if parser is events_codex:
+    return parser(path, records=records, include_input=include_input, legacy=legacy)
   return parser(path, records=records, include_input=include_input)
 
 
-def extract_rows(path, vendor=None, records=None):
+def replace_surrogates(text):
+  return text if text.isascii() else SURROGATE_RE.sub("�", text)
+
+
+def extract_rows(path, vendor=None, records=None, *, legacy=False):
   vendor = vendor or vendor_of(path)[0]
   rows = []
-  for ev in events_for(vendor, path, records=records, include_input=True):
+  for ev in events_for(vendor, path, records=records, include_input=True,
+                       legacy=legacy, full_task_notifications=not legacy):
     if ev["kind"] == "text":
       text = normalize_fts_text(ev["text"])
     elif ev["kind"] == "tool_call":
       tool = ev.get("tool", "")
+      inp = ev.get("_input")
+      if not legacy and inp == {}:
+        continue
       body = ev["text"].strip()
-      if not body and isinstance(ev.get("_input"), dict):
-        body = summarize_tool_input(tool, ev["_input"]).strip()
-      if body:
-        text = f"[{tool}] {body}"[:2000]
-      else:
-        text = ""
+      if not body and isinstance(inp, dict):
+        body = summarize_tool_input(tool, inp).strip()
+      if not body:
+        continue
+      prefix = f"[{tool}] "
+      limit = 2000 - len(prefix)
+      if not legacy and vendor == "codex" and len(body) > limit and isinstance(inp, dict):
+        file_path = inp.get("file_path")
+        field = '{"file_path": '
+        if limit > len(field) + 1 and isinstance(file_path, str) and file_path:
+          quoted_path = json.dumps(file_path[:limit], ensure_ascii=False)
+          path_value = quoted_path[:-1]
+          visible = body[:limit]
+          if path_value not in visible:
+            escaped = re.escape(path_value).replace("/", r"\\?/")
+            match = re.search(escaped, visible) if r"\/" in visible else None
+            if match:
+              body = body[:match.start()] + path_value + body[match.end():]
+            else:
+              body = f"{field}{quoted_path}, {body[1:limit]}"
+      text = (prefix + body)[:2000]
     else:
       continue
     if text:
-      rows.append((text[:8000], path, ev["ts"], ev["role"]))
+      text, ts, role = text[:8000], ev["ts"], ev["role"]
+      if not (text.isascii() and ts.isascii() and role.isascii()):
+        text, ts, role = replace_surrogates(text), replace_surrogates(ts), replace_surrogates(role)
+      rows.append((text, path, ts, role))
   return rows
+
+
+def extract_rows_v1(path, vendor=None, records=None):
+  return extract_rows(path, vendor, records, legacy=True)
 
 
 # Keep the preceding extractor available when introducing a new version so searches
 # use the same ordinal mapping until the rebuilt database replaces the old one.
-EXTRACTORS = {1: extract_rows}
+EXTRACTORS = {1: extract_rows_v1, 2: extract_rows}
 
 
 def delete_file_messages(db, path_id):
@@ -571,28 +855,27 @@ def delete_file_messages(db, path_id):
   db.execute("DELETE FROM message_refs WHERE path_id = ?", (path_id,))
 
 
-def prune_deleted_files(db, vendors, known, unseen):
-  roots = [root for vendor, root in ROOTS if vendor in vendors]
-  root_prefixes = [(root, root + os.sep) for root in roots]
+def prune_deleted_files(db, vendors, unseen):
+  root_prefixes = [(vendor, root, root.rstrip(os.sep) + os.sep)
+                   for vendor, root in ROOTS if vendor in vendors]
   for path in unseen:
-    matching_roots = [root for root, pfx in root_prefixes if path.startswith(pfx)]
+    matching_roots = [(vendor, root) for vendor, root, pfx in root_prefixes
+                      if path.startswith(pfx) and not (vendor == "cc" and path.startswith(pfx + "codex" + os.sep))]
     if not matching_roots:
       continue
     try:
       os.stat(path)
     except FileNotFoundError:
-      if any(os.path.isdir(root) for root in matching_roots):
-        entry = known.get(path)
-        if entry is not None and len(entry) >= 6:
-          path_id = entry[5]
-        else:
-          row = db.execute("SELECT path_id FROM paths WHERE path = ?", (path,)).fetchone()
-          if row is None:
-            continue
-          path_id = row[0]
-        delete_file_messages(db, path_id)
-        db.execute("DELETE FROM files WHERE path_id = ?", (path_id,))
-        db.execute("DELETE FROM paths WHERE path_id = ?", (path_id,))
+      matching_vendors = {vendor for vendor, root in matching_roots if os.path.isdir(root)}
+      if not matching_vendors:
+        continue
+      row = db.execute("SELECT path_id, vendor FROM paths WHERE path = ?", (path,)).fetchone()
+      if row is None or row[1] not in matching_vendors:
+        continue
+      path_id = row[0]
+      delete_file_messages(db, path_id)
+      db.execute("DELETE FROM files WHERE path_id = ?", (path_id,))
+      db.execute("DELETE FROM paths WHERE path_id = ?", (path_id,))
     except OSError:
       continue
 
@@ -914,9 +1197,25 @@ def _parallel_scan_diff(db, vendors, record_walk_error, record_read_error):
 
 
 def update_index(db, vendors, indexed_paths=frozenset()):
+  for (vendor, alias), root in ROOT_ALIASES.items():
+    if vendor not in vendors or not os.path.isdir(root):
+      continue
+    # '/' and '0' bound exactly the alias's descendants in the path index.
+    matches = db.execute("SELECT path_id, path FROM paths WHERE vendor = ? AND path >= ? AND path < ?",
+                         (vendor, alias + os.sep, alias + "0")).fetchall()
+    for pid, path in matches:
+      target = root + path[len(alias):]
+      if db.execute("UPDATE OR IGNORE paths SET path = ? WHERE path_id = ?", (target, pid)).rowcount:
+        continue
+      if db.execute("SELECT vendor FROM paths WHERE path = ?", (target,)).fetchone() != (vendor,):
+        continue
+      delete_file_messages(db, pid)
+      db.execute("DELETE FROM files WHERE path_id = ?", (pid,))
+      db.execute("DELETE FROM paths WHERE path_id = ?", (pid,))
   next_mid = db.execute("SELECT coalesce(max(mid), 0) FROM message_refs").fetchone()[0]
   automerge_tuned = False
   scanned = updated = failed = 0
+  pending_chars = 0
   pending_delete_pids = []
   pending_msgs = []
   pending_refs = []
@@ -960,7 +1259,7 @@ def update_index(db, vendors, indexed_paths=frozenset()):
     unseen_dict = known
 
   def flush_pending():
-    nonlocal automerge_tuned
+    nonlocal automerge_tuned, pending_chars
     if not (pending_delete_pids or pending_msgs or pending_refs or pending_files):
       return
     if had_known and not automerge_tuned and (pending_delete_pids or pending_msgs):
@@ -985,18 +1284,20 @@ def update_index(db, vendors, indexed_paths=frozenset()):
         pending_files,
       )
       pending_files.clear()
+    pending_chars = 0
 
   for vendor, path, pre_mtime, pre_size, pre_ino, prev_meta in changed_items:
     if prev_meta is not None:
       prev_extra = db.execute(
-        "SELECT f.offset, f.rows, p.path_id FROM paths p JOIN files f USING (path_id) WHERE p.path = ?",
+        "SELECT f.offset, f.rows, p.path_id, p.vendor FROM paths p JOIN files f USING (path_id) WHERE p.path = ?",
         (path,),
       ).fetchone()
-      prev = (prev_meta[0], prev_meta[1], prev_extra[0], prev_meta[2], prev_extra[1], prev_extra[2]) if prev_extra else None
+      prev = (prev_meta[0], prev_meta[1], prev_extra[0], prev_meta[2], *prev_extra[1:]) if prev_extra else None
     else:
       prev = None
     can_append = (
       prev is not None
+      and prev[6] == vendor
       and prev[3] == pre_ino
       and pre_size > prev[1]
       and pre_mtime >= prev[0]
@@ -1030,7 +1331,8 @@ def update_index(db, vendors, indexed_paths=frozenset()):
           st, new_offset, records = read_jsonl_records(path)
         if new_offset > st.st_size:
           new_offset = st.st_size
-      rows = EXTRACTORS[EXTRACTOR_VERSION](path, vendor, records=records)
+      extractor = EXTRACTORS[EXTRACTOR_VERSION]
+      rows = extractor(path, vendor, records=records)
     except FileNotFoundError:
       scanned -= 1
       if prev_meta is not None:
@@ -1043,6 +1345,8 @@ def update_index(db, vendors, indexed_paths=frozenset()):
       path_id = db.execute("INSERT INTO paths (path, vendor) VALUES (?, ?)", (path, vendor)).lastrowid
     else:
       path_id = prev[5]
+      if prev[6] != vendor:
+        db.execute("UPDATE paths SET vendor = ? WHERE path_id = ?", (vendor, path_id))
       if not can_append:
         pending_delete_pids.append(path_id)
     base_rows = prev[4] if can_append else 0
@@ -1050,13 +1354,14 @@ def update_index(db, vendors, indexed_paths=frozenset()):
       mid = next_mid + i + 1
       pending_msgs.append((mid, row[0]))
       pending_refs.append((mid, path_id, base_rows + i, row[2], row[3]))
+      pending_chars += len(row[0])
     next_mid += len(rows)
     pending_files.append((path_id, st.st_mtime, st.st_size, new_offset, st.st_ino, base_rows + len(rows)))
     updated += 1
-    if updated % 500 == 0:
+    if updated % 500 == 0 or pending_chars >= 32 * 1024 * 1024:
       flush_pending()
       db.commit()
-  prune_deleted_files(db, vendors, unseen_dict, unseen_dict)
+  prune_deleted_files(db, vendors, unseen_dict)
   flush_pending()
   db.commit()
   total = db.execute("SELECT coalesce(sum(rows), 0) FROM files").fetchone()[0]
@@ -1196,8 +1501,19 @@ def ensure_index_can_be_replaced():
 
 
 def rebuild_index(vendors, indexed_paths):
-  required_roots = [root for vendor, root in ROOTS if vendor in vendors
-                    and any(path.startswith(root + os.sep) for path in indexed_paths)]
+  required_roots = []
+  rebuild_paths = set(indexed_paths)
+  for vendor, root in ROOTS:
+    if vendor not in vendors:
+      continue
+    prefix = root + os.sep
+    aliases = [alias + os.sep for (source, alias), target in ROOT_ALIASES.items()
+               if (source, target) == (vendor, root)]
+    mapped = {prefix + path[len(alias):]
+              for alias in aliases for path in indexed_paths if path.startswith(alias)}
+    if mapped or any(path.startswith(prefix) for path in indexed_paths):
+      required_roots.append(root)
+      rebuild_paths.update(mapped)
   require_roots_for_rebuild(required_roots)
   staging = DB_PATH.with_suffix(".sqlite.rebuild")
   remove_sqlite_sidecars(staging)
@@ -1207,7 +1523,7 @@ def rebuild_index(vendors, indexed_paths):
   try:
     with closing(sqlite3.connect(staging)) as db:
       initialize_index(db)
-      counts = update_index(db, vendors, indexed_paths)
+      counts = update_index(db, vendors, rebuild_paths)
     require_roots_for_rebuild(required_roots)
     ensure_index_can_be_replaced()
     os.replace(staging, DB_PATH)
@@ -1266,34 +1582,91 @@ def cmd_index(args):
 
 
 FTS_SYNTAX_RE = re.compile(r'["*()^:]|\b(?:AND|OR|NOT|NEAR(?:/\d+)?)\b')
-QUERY_TERM_RE = re.compile(r'"((?:[^"]|"")+)"|(\S+)')
+FTS_QUOTED_TERM = r'"(?:[^"]|"")*"'
+FTS_COLUMN_NAME = r'(?i:(?:text|path|ts|role)|"(?:text|path|ts|role)")'
+FTS_COLUMN_FILTER = rf'-?\s*(?:{FTS_COLUMN_NAME}|\{{\s*{FTS_COLUMN_NAME}(?:\s+{FTS_COLUMN_NAME})*\s*\}})\s*:'
+QUERY_TERM_RE = re.compile(
+  rf'{FTS_COLUMN_FILTER}|({FTS_QUOTED_TERM})|(?:AND|OR|NOT)(?=\()'
+  r'|([^"()\s]+(?:\([^"()\s]+\))*)'
+)
+FLAT_QUERY_TERM_RE = re.compile(rf'({FTS_QUOTED_TERM})|(\S+)')
+FTS_DELIMITER_RE = re.compile(rf'{FTS_QUOTED_TERM}|["()]')
+NEAR_GROUP_RE = re.compile(
+  rf'{FTS_QUOTED_TERM}|(?<![^\s(:])NEAR\s*\(((?:{FTS_QUOTED_TERM}|[^"(),])*)(?:,\s*[0-9]+\s*)?\)'
+)
 NEAR_OP_RE = re.compile(r"^NEAR(?:/\d+)?$")
+FTS_BARE_CHAR = r'[a-zA-Z0-9_\x1a\x80-\U0010ffff]'
+FTS_BARE_TERM = rf'(?!(?:AND|OR|NOT)(?!{FTS_BARE_CHAR})){FTS_BARE_CHAR}+'
+FTS_PHRASE_TERM = rf'(?:{FTS_QUOTED_TERM}|{FTS_BARE_TERM})\*?'
+FTS_PHRASE_TERM_RE = re.compile(FTS_PHRASE_TERM)
+FTS_PLUS_CHAIN_RE = re.compile(
+  rf'((?:{FTS_QUOTED_TERM}\*?|(?<![^\s(^:"*]){FTS_BARE_TERM}\*?)'
+  rf'(?:\s*\+\s*{FTS_PHRASE_TERM})+)(?=$|[\s),"]|(?<=["*]){FTS_BARE_CHAR})|{FTS_QUOTED_TERM}'
+)
+LITERAL_TERM_RE = re.compile(rf'({FTS_QUOTED_TERM}\*?)(?=\s|$)|(\S+)')
+GROUPED_LITERAL_TERM_RE = re.compile(
+  rf'({FTS_QUOTED_TERM}\*?|[()]|(?:AND|OR|NOT)(?=\())'
+  r'|([^"()\s]+(?:\([^"()\s]+\))*)'
+)
 
 
-def literal_query(query):
+def separate_fts_plus_terms(query):
+  return FTS_PLUS_CHAIN_RE.sub(
+    lambda m: f" {' '.join(FTS_PHRASE_TERM_RE.findall(m[1]))} " if m[1] else m[0], query
+  )
+
+
+def literal_query(query, *, grouped=True):
+  if grouped and '(' in query and fts_delimiters_balanced(query):
+    terms = GROUPED_LITERAL_TERM_RE.findall(query)
+  else:
+    terms = LITERAL_TERM_RE.findall(query)
   out = []
-  for token in query.split():
-    if token in ("AND", "OR", "NOT"):
-      out.append(token)
+  for preserved, bare in terms:
+    if preserved:
+      out.append(preserved)
+    elif bare in ("AND", "OR", "NOT"):
+      out.append(bare)
     else:
-      out.append('"' + token.replace('"', '""') + '"')
+      out.append('"' + bare.replace('"', '""') + '"')
   return " ".join(out)
-
-
-def escape_like(token):
-  return "%" + token.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
 
 
 def escape_like_prefix(prefix):
   return prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
 
 
+def escape_like(token):
+  return "%" + escape_like_prefix(token)
+
+
+def fts_delimiters_balanced(query):
+  depth = 0
+  for token in FTS_DELIMITER_RE.findall(query):
+    if token == '(':
+      depth += 1
+    elif token == ')':
+      depth -= 1
+      if depth < 0:
+        return False
+    elif token == '"':
+      return False
+  return depth == 0
+
+
 def parse_search_query(query):
   has_long_term = False
   has_short_term = False
-  for quoted, bare in QUERY_TERM_RE.findall(query):
+  terms = separate_fts_plus_terms(query) if "+" in query else query
+  has_plus_chain = terms != query
+  uses_fts = FTS_SYNTAX_RE.search(query)
+  term_re = FLAT_QUERY_TERM_RE
+  if fts_delimiters_balanced(query):
+    term_re = QUERY_TERM_RE
+    terms = NEAR_GROUP_RE.sub(lambda m: m[0] if m[1] is None else f"({m[1]})", terms)
+  for quoted, bare in term_re.findall(terms):
     if quoted:
-      unescaped = quoted.replace('""', '"')
+      unescaped = quoted[1:-1].replace('""', '"')
       if len(unescaped) >= 3:
         has_long_term = True
       else:
@@ -1304,25 +1677,32 @@ def parse_search_query(query):
         has_long_term = True
       elif cleaned:
         has_short_term = True
-  if not has_long_term:
+  if not has_long_term or (has_short_term and (uses_fts or has_plus_chain)):
     return None, []
-  if not FTS_SYNTAX_RE.search(query):
+  if not uses_fts:
+    # Keep the literal-token fallback for plain queries with a standalone '+'.
     tokens = query.split()
     long_tokens = [t for t in tokens if len(t) >= 3]
     short_tokens = [t for t in tokens if len(t) < 3]
     if short_tokens:
       return " ".join(long_tokens), short_tokens
-  elif has_short_term:
-    return None, []
   return query, []
 
 
-def path_filters(args, path_column):
+def path_filters(args, path_column, *, db=None):
   sql, params = "", []
   if args.vendor:
-    roots = [root for vendor, root in ROOTS if vendor in args.vendor]
-    sql += " AND (" + " OR ".join(f"{path_column} LIKE ? ESCAPE '!'" for _ in roots) + ")"
-    params.extend(escape_like_prefix(root + os.sep) for root in roots)
+    prefixes = tuple(dict.fromkeys(root + os.sep for vendor, root in (*ROOTS, *ROOT_ALIASES)
+                                   if vendor in args.vendor))
+    clauses = [f"instr({path_column}, ?) = 1" for _ in prefixes]
+    params.extend(prefixes)
+    if db is not None:
+      db.create_function("same_source_root", 2, same_source_root)
+      for prefix in prefixes:
+        clauses.append(f"({path_column} LIKE ? ESCAPE '!'"
+                       f" AND same_source_root(substr({path_column}, 1, ?), ?))")
+        params.extend((escape_like_prefix(prefix), len(prefix), prefix))
+    sql += " AND (" + " OR ".join(clauses) + ")"
   for ex in args.exclude_session:
     if ex:
       sql += f" AND {path_column} NOT LIKE ? ESCAPE '!'"
@@ -1336,11 +1716,14 @@ def query_matches(db, sql, fts_query, params):
   except sqlite3.OperationalError as exc:
     if "locked" in str(exc).lower() or "busy" in str(exc).lower():
       sys.exit(f"query error: {exc}")
-    fts_query = literal_query(fts_query)
-    try:
-      return db.execute(sql, [fts_query, *params]), fts_query
-    except sqlite3.OperationalError as retry_error:
-      sys.exit(f"query error: {retry_error}")
+    for retry in dict.fromkeys((literal_query(fts_query), literal_query(fts_query, grouped=False))):
+      try:
+        return db.execute(sql, [retry, *params]), retry
+      except sqlite3.OperationalError as retry_error:
+        if "locked" in str(retry_error).lower() or "busy" in str(retry_error).lower():
+          sys.exit(f"query error: {retry_error}")
+        exc = retry_error
+    sys.exit(f"query error: {exc}")
 
 
 def print_hit(path, ts, role, snippet):
@@ -1375,7 +1758,7 @@ def search_legacy(db, args, fts_query, short_tokens):
     "SELECT rowid, path, ts, role, snippet(messages, 0, '>>>', '<<<', '…', 64) "
     "FROM messages WHERE messages MATCH ?"
   )
-  filters, path_params = path_filters(args, "+path")
+  filters, path_params = path_filters(args, "+path", db=db)
   sql += " AND +text LIKE ? ESCAPE '!'" * len(short_tokens)
   sql += filters + " ORDER BY rank LIMIT ?"
   params = [*(escape_like(token) for token in short_tokens), *path_params, args.k]
@@ -1431,11 +1814,18 @@ def short_match(text, tokens):
 
 
 def read_hit_rows(extractor, path, vendor, indexed_size, indexed_inode):
+  identity = (indexed_size, indexed_inode)
+  if extractor not in (extract_rows, extract_rows_v1):
+    try:
+      _, _, records = read_jsonl_records(path, indexed_identity=identity)
+    except OSError:
+      return []
+    return extractor(path, vendor, records=records)
   try:
-    _, _, records = read_jsonl_records(path, indexed_identity=(indexed_size, indexed_inode))
+    with closing(load_lines(path, indexed_identity=identity)) as records:
+      return extractor(path, vendor, records=records)
   except OSError:
     return []
-  return extractor(path, vendor, records=records)
 
 
 def probe_ts_pread(fd, size, offset):
@@ -1545,16 +1935,16 @@ def seek_ts_spans_pread(fd, size, ts_bytes):
   return spans
 
 
-def parse_single_line_rows(path, vendor, raw):
+def parse_single_line_rows(path, vendor, raw, extractor=extract_rows):
   if vendor == "cc" and b'"message"' not in raw and b"\\u" not in raw:
     return []
   obj, valid = parse_json_object(raw.decode("utf-8", errors="replace"))
   if not valid or obj is None:
     return []
-  return extract_rows(path, vendor, records=[obj])
+  return extractor(path, vendor, records=[obj])
 
 
-def collect_local_context_pread(fd, size, path, vendor, line_start, line_end, before_rows, after_rows, need_before, need_after):
+def collect_local_context_pread(fd, size, path, vendor, line_start, line_end, before_rows, after_rows, need_before, need_after, *, extractor=extract_rows):
   collected_before = list(before_rows)
   cur = line_start
   tail_chunks = []
@@ -1587,7 +1977,7 @@ def collect_local_context_pread(fd, size, path, vendor, line_start, line_end, be
     for raw in reversed(complete.split(b"\n")):
       if not raw:
         continue
-      rows = parse_single_line_rows(path, vendor, raw)
+      rows = parse_single_line_rows(path, vendor, raw, extractor)
       if rows:
         collected_before = rows + collected_before
         if len(collected_before) >= need_before:
@@ -1625,7 +2015,7 @@ def collect_local_context_pread(fd, size, path, vendor, line_start, line_end, be
     for raw in complete.split(b"\n"):
       if not raw:
         continue
-      rows = parse_single_line_rows(path, vendor, raw)
+      rows = parse_single_line_rows(path, vendor, raw, extractor)
       if rows:
         collected_after.extend(rows)
         if len(collected_after) >= need_after:
@@ -1634,7 +2024,43 @@ def collect_local_context_pread(fd, size, path, vendor, line_start, line_end, be
   return collected_before, collected_after
 
 
-def resolve_or_prefilter_hit(db, dup_cache, path_id, path, vendor, ordinal, ts, role, short_tokens, indexed_mtime, indexed_size, indexed_inode, context_count, full_prefiltered=None):
+def _scan_ts_lines_pread(fd, size, ts_bytes, chunk_size=1048576):
+  # 分塊逐行抽取含指定時間戳的 JSON 行，避免對數百 MB 變動中對話檔做整檔讀入。
+  matched = []
+  has_unicode_escape = False
+  off = 0
+  carry = b""
+  while off < size:
+    chunk = os.pread(fd, min(chunk_size, size - off), off)
+    if not chunk:
+      return None, False
+    off += len(chunk)
+    data = carry + chunk if carry else chunk
+    if off < size:
+      nl = data.rfind(b"\n")
+      if nl == -1:
+        carry = data
+        continue
+      complete = data[:nl + 1]
+      carry = data[nl + 1:]
+    else:
+      complete = data
+      carry = b""
+    if b"\\u" in complete:
+      has_unicode_escape = True
+    pos = complete.find(ts_bytes, 0)
+    while pos != -1:
+      ls = complete.rfind(b"\n", 0, pos) + 1
+      nl = complete.find(b"\n", pos)
+      le = nl + 1 if nl != -1 else len(complete)
+      obj, valid = parse_json_object(complete[ls:le].decode("utf-8", errors="replace"))
+      if valid and obj is not None:
+        matched.append(obj)
+      pos = complete.find(ts_bytes, le)
+  return matched, has_unicode_escape
+
+
+def resolve_or_prefilter_hit(db, dup_cache, path_id, path, vendor, ordinal, ts, role, short_tokens, indexed_mtime, indexed_size, indexed_inode, context_count, full_prefiltered=None, *, extractor=extract_rows):
   # Returns ("invalid", None) if source failed identity/open check,
   # ("reject", None) if proven unable to match short_tokens,
   # ("direct", (text, before_rows, after_rows)) if unique (ts, role) in an unchanged file
@@ -1674,7 +2100,7 @@ def resolve_or_prefilter_hit(db, dup_cache, path_id, path, vendor, ordinal, ts, 
       if spans is not None:
         matched_entries = []
         for ls, le, raw in spans:
-          rows = parse_single_line_rows(path, vendor, raw)
+          rows = parse_single_line_rows(path, vendor, raw, extractor)
           for r_idx, row in enumerate(rows):
             if (ts, role) == (row[2], row[3]):
               matched_entries.append((ls, le, rows, r_idx))
@@ -1696,7 +2122,7 @@ def resolve_or_prefilter_hit(db, dup_cache, path_id, path, vendor, ordinal, ts, 
               cb, ca = collect_local_context_pread(
                 fd, st.st_size, path, vendor, ls, le,
                 line_rows[:r_idx], line_rows[r_idx + 1:],
-                len(exp_before), len(exp_after),
+                len(exp_before), len(exp_after), extractor=extractor,
               )
             except OSError:
               cb, ca = None, None
@@ -1711,24 +2137,14 @@ def resolve_or_prefilter_hit(db, dup_cache, path_id, path, vendor, ordinal, ts, 
     if full_prefiltered is not None:
       full_prefiltered.add(path)
     try:
-      buf = pread_exact(fd, st.st_size, 0) if st.st_size > 0 else b""
+      matched, has_unicode_escape = _scan_ts_lines_pread(fd, st.st_size, ts_bytes)
     except OSError:
       return "full", None
-    if buf is None:
+    if matched is None:
       return "full", None
   finally:
     os.close(fd)
-  matched = []
-  pos = buf.find(ts_bytes, 0)
-  while pos != -1:
-    line_start = buf.rfind(b"\n", 0, pos) + 1
-    nl = buf.find(b"\n", pos)
-    line_end = nl + 1 if nl != -1 else len(buf)
-    obj, valid = parse_json_object(buf[line_start:line_end].decode("utf-8", errors="replace"))
-    if valid and obj is not None:
-      matched.append(obj)
-    pos = buf.find(ts_bytes, line_end)
-  rows = extract_rows(path, vendor, records=matched) if matched else []
+  rows = extractor(path, vendor, records=matched) if matched else []
   matching_texts = [text for text, _, source_ts, source_role in rows if (ts, role) == (source_ts, source_role)]
   if any(short_match(text, short_tokens) for text in matching_texts):
     return "full", None
@@ -1736,7 +2152,7 @@ def resolve_or_prefilter_hit(db, dup_cache, path_id, path, vendor, ordinal, ts, 
     if len(matching_texts) == expected_tr_count:
       return "reject", None
     return "full", None
-  if not matching_texts or b"\\u" in buf or NUMERIC_TS_RE.match(ts):
+  if not matching_texts or has_unicode_escape or NUMERIC_TS_RE.match(ts):
     return "full", None
   return "reject", None
 
@@ -1751,7 +2167,7 @@ def snippet_for(temp, query, text):
 
 
 def query_contentless_hits(db, args, fts_query):
-  filters, params = path_filters(args, "paths.path")
+  filters, params = path_filters(args, "paths.path", db=db)
   if args.vendor:
     pmap = {
       pid: (path, vendor, mtime, size, ino)
@@ -1800,10 +2216,10 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
   with closing(sqlite3.connect(":memory:")) as temp:
     temp.execute("CREATE VIRTUAL TABLE excerpts USING fts5(text, tokenize='trigram')")
     for path_id, path, vendor, ordinal, ts, role, indexed_mtime, indexed_size, indexed_inode in hits:
-      if path not in by_path and extractor is extract_rows and ts and TS_RAW_RE.match(ts):
+      if path not in by_path and extractor in (extract_rows, extract_rows_v1) and ts and TS_RAW_RE.match(ts):
         status, payload = resolve_or_prefilter_hit(
           db, dup_cache, path_id, path, vendor, ordinal, ts, role, short_tokens,
-          indexed_mtime, indexed_size, indexed_inode, args.context, full_prefiltered,
+          indexed_mtime, indexed_size, indexed_inode, args.context, full_prefiltered, extractor=extractor,
         )
         if status == "invalid":
           by_path[path] = []
@@ -1853,7 +2269,7 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
 
 
 def parse_short_scan_tokens(query):
-  if FTS_SYNTAX_RE.search(query):
+  if FTS_SYNTAX_RE.search(query) or ("+" in query and separate_fts_plus_terms(query) != query):
     return None
   tokens = [t.strip() for t in query.split() if t.strip()]
   if not tokens or not any(len(t) >= 2 for t in tokens):
@@ -1898,9 +2314,29 @@ def short_snippet_for(text, tokens, radius=120):
 
 
 SYNTH_TOKEN_BYTES = (b"[", b"]", "\u2014".encode("utf-8"))
+UTF8_REPLACEMENT_BYTES = "\ufffd".encode("utf-8")
+NUMBER_TOKEN_BYTES_RE = re.compile(rb"[-+.0-9e]+")
+# A decimal without an exponent needs at least 309 integer digits to overflow a float.
+FLOAT_OVERFLOW_BYTES_RE = re.compile(rb"[.e](?:(?<=[0-9]e)[+-]?[0-9]|(?<=[0-9]{309}\.))")
+TOKEN_PREFILTER_CHUNK_BYTES = 2 * 1024 * 1024
 
 
-def file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list):
+def non_ascii_token_pattern(token):
+  # An uninterrupted non-ASCII token must come from source text. Exclude the
+  # synthesized em dash and the replacement character produced by UTF-8 decoding.
+  if not token or any(ch.isascii() or ch in "\u2014\ufffd" for ch in token):
+    return None
+  parts = []
+  for ch in token:
+    escaped = json.dumps(ch, ensure_ascii=True)[1:-1].encode("ascii")
+    # Codex can embed escaped JSON arguments inside a JSON string.
+    escaped_pattern = re.escape(escaped).replace(rb"\\u", rb"\\{1,2}u")
+    parts.append(b"(?:" + re.escape(ch.encode("utf-8")) + b"|" + escaped_pattern + b")")
+  return re.compile(b"".join(parts), re.IGNORECASE)
+
+
+def file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list, chunk_size=TOKEN_PREFILTER_CHUNK_BYTES, escaped_token=None):
+  # \u5206\u584a\u6383\u63cf\u4e26\u4fdd\u7559\u91cd\u758a\u5340\uff0c\u907f\u514d\u5c0d\u6578\u767e MB \u5c0d\u8a71\u6a94\u505a\u6574\u6a94\u8b80\u5165\u8207\u6574\u4efd lower() \u8907\u88fd\u3002
   try:
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
   except OSError:
@@ -1912,25 +2348,102 @@ def file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list)
       return False
     if not stat.S_ISREG(st.st_mode) or st.st_ino != indexed_inode or st.st_size < indexed_size:
       return False
-    buf = pread_exact(fd, st.st_size, 0) if st.st_size > 0 else b""
-    if buf is None:
+    if not token_bytes_list:
+      return True
+    if st.st_size == 0:
       return False
+    token_bytes_list = [tok for tok in token_bytes_list if UTF8_REPLACEMENT_BYTES not in tok]
+    if not token_bytes_list or any(any(marker in tok for marker in SYNTH_TOKEN_BYTES) for tok in token_bytes_list):
+      try:
+        return bool(os.pread(fd, 1, st.st_size - 1))
+      except OSError:
+        return False
+    # JSON numbers can change spelling when rendered.
+    remaining = []
+    overflow_tokens = set()
+    for tok in token_bytes_list:
+      fragment = tok.rstrip(b",}")
+      if fragment and NUMBER_TOKEN_BYTES_RE.fullmatch(fragment):
+        continue
+      if fragment and fragment in b"-infinity":
+        if fragment != tok:
+          continue
+        overflow_tokens.add(tok)
+      if tok:
+        remaining.append(tok)
+    if not remaining:
+      return True
+    need_slash_escape = any(b"\\" in tok or b"/" in tok for tok in remaining)
+    overlap = max(max(len(tok) for tok in remaining) - 1, 1)
+    if overflow_tokens:
+      overlap = max(overlap, 309)
+    if escaped_token is not None:
+      literal, pattern = escaped_token
+      # A supplementary code point may occupy two seven-byte nested JSON escapes.
+      overlap = max(overlap, len(literal.decode("utf-8")) * 14 - 1)
+    saw_escape = False
+    escaped_matched = False
+    carry = b""
+    off = 0
+    while off < st.st_size:
+      try:
+        chunk = os.pread(fd, min(chunk_size, st.st_size - off), off)
+      except OSError:
+        return False
+      if not chunk:
+        return False
+      off += len(chunk)
+      window = carry + chunk if carry else chunk
+      has_escape = (b"\\u" in window) or (need_slash_escape and b"\\" in window)
+      if has_escape:
+        saw_escape = True
+        if escaped_token is None:
+          possible = True
+        else:
+          if not escaped_matched and (literal in window or pattern.search(window) is not None):
+            escaped_matched = True
+          possible = escaped_matched
+      elif saw_escape:
+        if escaped_token is not None:
+          if not escaped_matched and literal in window:
+            escaped_matched = True
+          possible = escaped_matched
+        else:
+          possible = True
+      else:
+        low = window.lower()
+        remaining = [tok for tok in remaining if tok not in low]
+        if remaining and overflow_tokens and FLOAT_OVERFLOW_BYTES_RE.search(low):
+          remaining = [tok for tok in remaining if tok not in overflow_tokens]
+          overflow_tokens.clear()
+        if escaped_token is not None and not escaped_matched and literal in window:
+          escaped_matched = True
+        possible = not remaining
+      if possible:
+        if off < st.st_size:
+          try:
+            if not os.pread(fd, 1, st.st_size - 1):
+              return False
+          except OSError:
+            return False
+        return True
+      carry = window[-overlap:]
+    return False
   finally:
     os.close(fd)
-  if b"\\u" in buf:
-    return True
-  if any(any(marker in tok for marker in SYNTH_TOKEN_BYTES) for tok in token_bytes_list):
-    return True
-  if b"\\" in buf and any(b"\\" in tok or b"/" in tok for tok in token_bytes_list):
-    return True
-  low = buf.lower()
-  return all(tok in low for tok in token_bytes_list)
 
 
-def search_short_scan_legacy(db, args, short_tokens):
+def search_short_scan_legacy(db, args, short_tokens, version):
   if args.k == 0:
     return 0
-  filters, path_params = path_filters(args, "+path")
+  filters, path_params = path_filters(args, "+path", db=db)
+  if version == 2 and args.scan_limit > 0:
+    filters = (
+      " AND rowid IN ("
+      "SELECT mid FROM (SELECT path FROM files WHERE 1=1" + filters
+      + " ORDER BY mtime DESC LIMIT ?) CROSS JOIN message_refs USING (path))"
+    )
+    path_params.append(args.scan_limit)
   sql = "SELECT rowid, path, ts, role, text FROM messages WHERE 1=1"
   sql += " AND +text LIKE ? ESCAPE '!'" * len(short_tokens)
   sql += filters + " ORDER BY ts DESC LIMIT ?"
@@ -1953,7 +2466,7 @@ def search_short_scan_legacy(db, args, short_tokens):
 def search_short_scan_contentless(db, extractor, args, short_tokens):
   if args.k == 0:
     return 0
-  filters, params = path_filters(args, "paths.path")
+  filters, params = path_filters(args, "paths.path", db=db)
   sql = (
     "SELECT paths.path, paths.vendor, files.size, files.ino "
     "FROM paths JOIN files USING (path_id) WHERE 1=1" + filters
@@ -1968,9 +2481,16 @@ def search_short_scan_contentless(db, extractor, args, short_tokens):
     t.translate(SQLITE_LIKE_FOLD).encode("utf-8")
     for t in short_tokens
   ]
+  escaped_token = None
+  if extractor in (extract_rows, extract_rows_v1):
+    for token, raw in zip(short_tokens, token_bytes_list):
+      pattern = non_ascii_token_pattern(token)
+      if pattern is not None:
+        escaped_token = (raw, pattern)
+        break
   found = 0
   for path, vendor, indexed_size, indexed_inode in db.execute(sql, params):
-    if not file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list):
+    if not file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list, escaped_token=escaped_token):
       continue
     rows = read_hit_rows(extractor, path, vendor, indexed_size, indexed_inode)
     for ordinal in range(len(rows) - 1, -1, -1):
@@ -1991,6 +2511,14 @@ def search_short_scan_contentless(db, extractor, args, short_tokens):
       if found == args.k:
         return found
   return found
+
+
+def search_note(found, k):
+  # Search hits kept being reported as call or usage counts; point readers at the structured call stream.
+  tail = 'count real tool calls with: ccsi events --kind tool_call --tool <Tool> (Skill calls carry a "skill" field)'
+  if found:
+    return f"ccsi: the hits above are text matches (at most {k} shown), not call counts; {tail}"
+  return f"ccsi: no text match is not proof of zero calls; {tail}"
 
 
 def cmd_search(args):
@@ -2019,6 +2547,7 @@ def cmd_search(args):
                               "text, path UNINDEXED, ts UNINDEXED, role UNINDEXED, tokenize='trigram')")
         search_legacy(db, args, fts_query, short_tokens)
     print("(no hits)")
+    print(search_note(0, args.k), file=sys.stderr)
     return
   try:
     with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -2028,7 +2557,7 @@ def cmd_search(args):
         if version < SCHEMA_VERSION:
           if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'messages'").fetchone():
             sys.exit("ccsi: index database is empty or corrupted; run ccsi index to rebuild")
-          found = search_short_scan_legacy(db, args, short_scan_tokens)
+          found = search_short_scan_legacy(db, args, short_scan_tokens, version)
         else:
           if version == SCHEMA_VERSION and not has_v3_tables(db):
             sys.exit("ccsi: index database is corrupted or incomplete; run ccsi index to rebuild")
@@ -2053,33 +2582,220 @@ def cmd_search(args):
     sys.exit(f"ccsi: index database is corrupted or unreadable ({exc}); run ccsi index to rebuild")
   if not found:
     print("(no hits)")
+  print(search_note(found, args.k), file=sys.stderr)
+
+
+_EVENTS_PARALLEL_MIN_FILES = 8
+_EVENTS_PARALLEL_MIN_BYTES = 4 * 1024 * 1024
+_EVENTS_WRITE_BUF_BYTES = 65536
+
+
+def _write_all_fd(fd, data):
+  mv = memoryview(data)
+  written = 0
+  total = len(mv)
+  while written < total:
+    written += os.write(fd, mv[written:])
+
+
+def _emit_events_files(files, write_bytes, since, kinds, roles, tool_only, tool_name):
+  dumps = json.dumps
+  buf = []
+  buf_len = 0
+  for vendor, p, _sz in files:
+    try:
+      for ev in events_for(vendor, p, since=since, tool_only=tool_only, kinds=kinds, roles=roles):
+        if since and ev["ts"] and ev["ts"][:10] < since:
+          continue
+        if kinds and ev["kind"] not in kinds:
+          continue
+        if roles and ev["role"] not in roles:
+          continue
+        if tool_name and (ev["kind"] != "tool_call" or ev.get("tool") != tool_name):
+          continue
+        line = dumps(ev, ensure_ascii=False) + "\n"
+        try:
+          line = line.encode("utf-8")
+        except UnicodeEncodeError:
+          line = replace_surrogates(line).encode("utf-8")
+        buf.append(line)
+        buf_len += len(line)
+        if buf_len >= _EVENTS_WRITE_BUF_BYTES:
+          write_bytes(b"".join(buf))
+          buf.clear()
+          buf_len = 0
+    except OSError as e:
+      if isinstance(e, BrokenPipeError):
+        raise
+      sys.stderr.write(f"skip unreadable file: {p}: {e}\n")
+      continue
+  if buf:
+    write_bytes(b"".join(buf))
+    buf.clear()
+
+
+def _partition_files_by_size(files, n_workers):
+  # Contiguous byte-balanced slices preserve exact file output ordering.
+  total = sum(sz for _, _, sz in files)
+  chunks = []
+  n = len(files)
+  start = 0
+  acc = 0
+  for i in range(1, n_workers):
+    target = (total * i) // n_workers
+    end = start
+    while end < n - (n_workers - i) and (end == start or acc < target):
+      acc += files[end][2]
+      end += 1
+    chunks.append(files[start:end])
+    start = end
+  chunks.append(files[start:])
+  return [c for c in chunks if c]
+
+
+def _terminate_and_reap(pids):
+  for pid in pids:
+    if pid is None:
+      continue
+    try:
+      wpid, _ = os.waitpid(pid, os.WNOHANG)
+      if wpid == 0:
+        try:
+          os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+          pass
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+      pass
+
+
+def _run_events_parallel(files, total_bytes, out_buf, since, kinds, roles, tool_only, tool_name):
+  n_workers = min(os.cpu_count() or 1, 4, len(files) // 2)
+  if n_workers < 2:
+    return False
+  chunks = _partition_files_by_size(files, n_workers)
+  if len(chunks) < 2:
+    return False
+  sys.stdout.flush()
+  sys.stderr.flush()
+  tmp_files = []
+  pids = []
+  fork_failed = False
+  for i in range(1, len(chunks)):
+    tf = tempfile.TemporaryFile()
+    w_fd = tf.fileno()
+    try:
+      pid = os.fork()
+    except OSError:
+      tf.close()
+      fork_failed = True
+      break
+    if pid == 0:
+      rc = 1
+      try:
+        for prev_tf in tmp_files:
+          try:
+            prev_tf.close()
+          except OSError:
+            pass
+        _emit_events_files(
+          chunks[i],
+          lambda data, fd=w_fd: _write_all_fd(fd, data),
+          since, kinds, roles, tool_only, tool_name,
+        )
+        sys.stderr.flush()
+        rc = 0
+      except BaseException:
+        rc = 1
+      finally:
+        os._exit(rc)
+    else:
+      tmp_files.append(tf)
+      pids.append(pid)
+
+  if fork_failed:
+    _terminate_and_reap(pids)
+    for tf in tmp_files:
+      tf.close()
+    return False
+
+  failed = False
+  try:
+    _emit_events_files(chunks[0], out_buf.write, since, kinds, roles, tool_only, tool_name)
+    out_buf.flush()
+    for idx, (pid, tf) in enumerate(zip(pids, tmp_files)):
+      _, status = os.waitpid(pid, 0)
+      pids[idx] = None
+      if status != 0:
+        failed = True
+      if not failed:
+        tf.seek(0)
+        while True:
+          block = tf.read(1048576)
+          if not block:
+            break
+          out_buf.write(block)
+        out_buf.flush()
+      tf.close()
+  except BaseException:
+    _terminate_and_reap(pids)
+    for tf in tmp_files:
+      try:
+        tf.close()
+      except OSError:
+        pass
+    raise
+  if failed:
+    sys.exit(1)
+  return True
 
 
 def cmd_events(args):
   since = args.since or ""
   kinds = set(args.kind) if args.kind else None
+  roles = set(args.role) if args.role else None
+  exclude_subagents = bool(args.exclude_subagents)
+  tool_only = bool(args.tool) or kinds == {"tool_call"}
   out = sys.stdout
-  for vendor, p in iter_files(set(args.vendor or VENDORS)):
+  out_buf = getattr(out, "buffer", None)
+  files = []
+  total_bytes = 0
+  for vendor, p in iter_files(set(args.vendor or VENDORS), exclude_subagents=exclude_subagents):
     if args.session and args.session not in os.path.basename(p):
       continue
-    if since:
-      try:
-        if time.strftime("%Y-%m-%d", time.localtime(os.stat(p).st_mtime)) < since:
-          continue
-      except OSError:
-        continue
     try:
-      for ev in events_for(vendor, p):
-        if since and ev["ts"] and ev["ts"][:10] < since:
-          continue
-        if kinds and ev["kind"] not in kinds:
-          continue
-        if args.tool and (ev["kind"] != "tool_call" or ev.get("tool") != args.tool):
-          continue
-        out.write(json.dumps(ev, ensure_ascii=False) + "\n")
+      st = os.stat(p)
     except OSError as e:
-      print(f"skip unreadable file: {p}: {e}", file=sys.stderr)
+      if not since:
+        print(f"skip unreadable file: {p}: {e}", file=sys.stderr)
       continue
+    if since and time.strftime("%Y-%m-%d", time.localtime(st.st_mtime)) < since:
+      continue
+    files.append((vendor, p, st.st_size))
+    total_bytes += st.st_size
+
+  # Restrict parallel TMPDIR spooling to filtered queries so unfiltered `ccsi events | head`
+  # keeps immediate zero-spool streaming behavior.
+  use_parallel = bool(roles or kinds or args.tool)
+  if (
+    use_parallel
+    and out_buf is not None
+    and hasattr(os, "fork")
+    and len(files) >= _EVENTS_PARALLEL_MIN_FILES
+    and total_bytes >= _EVENTS_PARALLEL_MIN_BYTES
+  ):
+    if _run_events_parallel(files, total_bytes, out_buf, since, kinds, roles, tool_only, args.tool):
+      return
+
+  if out_buf is not None:
+    _emit_events_files(files, out_buf.write, since, kinds, roles, tool_only, args.tool)
+    out_buf.flush()
+  else:
+    _emit_events_files(
+      files,
+      lambda data: out.write(data.decode("utf-8")),
+      since, kinds, roles, tool_only, args.tool,
+    )
 
 
 def main():
@@ -2103,6 +2819,8 @@ def main():
   p_events.add_argument("--since", help="YYYY-MM-DD; skip files older than this and events before it")
   p_events.add_argument("--session", help="substring of the session file name")
   p_events.add_argument("--kind", action="append", choices=("text", "tool_call", "tool_result", "session_meta", "turn_context"))
+  p_events.add_argument("--role", action="append", help="only events matching this role (e.g. user, assistant)")
+  p_events.add_argument("--exclude-subagents", action="store_true", help="skip subagents directories and transcripts")
   p_events.add_argument("--tool", help="only tool_call events for this tool name")
   p_events.set_defaults(fn=cmd_events)
   args = ap.parse_args()

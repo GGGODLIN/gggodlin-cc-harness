@@ -3,9 +3,12 @@
 import os
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ.get("CLAUDE_ROOT_OVERRIDE") or Path(__file__).resolve().parents[2])
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", ROOT / "commands/pr-review.md"))
 AGENT_PATH = Path(os.environ.get("SPEC_COMPLIANCE_AGENT_PATH", ROOT / "agents/spec-compliance-reviewer.md"))
 
@@ -13,7 +16,7 @@ AGENT_PATH = Path(os.environ.get("SPEC_COMPLIANCE_AGENT_PATH", ROOT / "agents/sp
 class PrReviewC4DispatchContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
     cls.agent = AGENT_PATH.read_text()
     start = cls.command.index("- **`spec-compliance-reviewer`**")
     end = cls.command.index("### Codex Review", start)
@@ -187,7 +190,7 @@ class PrReviewC4DispatchContractTest(unittest.TestCase):
 class PrReviewSelectionContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
     cls.matrix = cls.between("## Step 2.98: Review Selection Matrix", "### 2.98.1")
     cls.shared = cls.between("#### Shared prompt to primary and general domain CC reviewers", "#### Consolidating CC-side findings")
     cls.baseline = cls.between("## Step 2.8:", "## Step 2.9:")
@@ -329,6 +332,7 @@ class PrReviewSelectionContractTest(unittest.TestCase):
       "pr-review-baseline-efficiency",
       "pr-review-baseline-design-decay",
       "pr-review-baseline-dependency-bumps",
+      "pr-review-baseline-failure-modes",
     ):
       with self.subTest(group=group):
         self.assertIn(f"`{group}`", self.baseline)

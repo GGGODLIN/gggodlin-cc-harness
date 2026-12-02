@@ -3,6 +3,9 @@
 import os
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", Path(__file__).resolve().parents[1] / "pr-review.md"))
@@ -11,7 +14,7 @@ COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", Path(__file__).reso
 class PrReviewFollowupContinuityContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
     recall_start = cls.command.index("## Step 2.52: Load Prior Review Findings")
     recall_end = cls.command.index("## Step 2.55: Authored vs Inherited Provenance", recall_start)
     cls.recall = cls.command[recall_start:recall_end]

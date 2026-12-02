@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # 防漂移型提示 gate：
 # 1. 字串比對 $PIPESTATUS（外層 shell 非 bash 時 deny）；
-# 2. 掃描單引號 `python3 -c '...'`（含可忠實還原的單雙引號／`'\''`／Python 字串內簡單變數拼接，亦支援 `-W` 警告旗標）內含 `\"` 的腳本並以 `ast.parse` 驗證語法，若因反斜線跳脫雙引號觸發 SyntaxError 則 deny；
+# 2. 掃描單引號 `python3 -c '...'`（含可忠實還原的單雙引號／`'\''`／Python 字串內簡單變數拼接，亦支援 `-W` 警告旗標）內含 `\"` 的腳本並以 `ast.parse` 驗證語法（外層雙引號內、能確定內層實際收到的字串時另做還原版；原文與還原版都解析失敗才 deny），若因反斜線跳脫雙引號觸發 SyntaxError 則 deny；
 # 3. 掃描常見測試／型別檢查／lint／格式化／建置／相依安裝與具名驗收命令（含 prettier／eslint／stylelint／biome、pnpm exec、含 `--prefix`/`--dir`/`--cwd`/`-C` 旗標的 npm/pnpm/yarn/bun test|install|ci、外包一層 `bash <wrapper.sh>` 的測試命令、Node 測試與 `*e2e*.[cm]js`／`tdd-policy.mjs`／`check_ui.mjs`、直接執行的 Python 測試檔、`session-retro.py validate`、`openspec validate`、`test-*.sh`、`pack-clean-archive.sh`、`playwright test`、以變數指向的 `$PY -m pytest|unittest`、react-doctor、herdr-app check；前綴 `time` 或包在 `{ … }` 內亦同）直接 `| tail`／`| head`／`| grep`（含 command 前綴）且未設 pipefail 或 PIPESTATUS 的吞錯寫法並 deny；
 # 4. 掃描測試／型別檢查／建置／具名驗收命令後段以分號直接接輸出指令或 eslint／prettier，讓後段狀態覆蓋前段退出碼的寫法並 deny（`else` 分支內亦同）；換行分隔只在測試失敗後仍會往下執行時算（該行已接 `||`、`&&` 或續行就不算）；第一句是 `set -e` 且測試段沒有 `||` 時放行。
-# 5. 掃描測試命令（不含 lint／格式化／建置／打包腳本）直接接 `|| true`（或 `|| :`）把失敗改成成功的寫法並 deny；測試先 pipe 給 grep 等、管線末端才接 `|| true` 的不在此列（未設 pipefail 時仍由第 3 條處理）。
-# 抓取與發布類命令（git push、curl）接 tail/head 的退出碼契約不同，刻意不納入。
-# 不承諾完整 shell 語意，也會攔到只是談論該指令的文字（替代路徑：改用 Write/Edit 落檔或 `python3 - <<'PY'` 單引號 heredoc）。
+# 5. 掃描測試命令（不含 lint／格式化／建置／打包腳本）直接接 `|| true`（或 `|| :`）把失敗改成成功的寫法並 deny；管線末端接 `|| true` 仍由第 3 條處理。
+# 只豁免可辨認的獨立查用法／查版本旗標（`|| true` 只豁免查版本），以及明確由 cat、tee、Python、Node 消費的 quoted heredoc 內文；寫出檔案後段出現任何 shell 執行入口，或 heredoc 包在群組／子 shell／命令替換內時，照常掃描。抓取與發布類命令（git push、curl）的退出碼契約另計。
+# 明文不保證防止刻意規避或完整解析 shell；寫出的檔案交給 Python／Node 執行時，不追蹤它內部再呼叫 shell。查用法豁免以真實工具收到 --help／-h 只印用法為前提，自製腳本收到旗標仍跑測試則不保證。遇到不明的 heredoc 語法則沿用原判定，仍可能攔到範例文字，也保留舊版已放行的寫法（含部分交給 shell 的 heredoc）。範例資料也可用 Write/Edit 落檔。
 # Surface table: Locked = 本 gate 與測試檔；Editable = 待檢 Bash 指令；Append-only = 審計 JSONL；Human-controlled = settings.json hooks 註冊。
 # Locked lifecycle: bootstrap 由 settings.json 掛載；update 直接編輯本檔並跑 pipestatus-zsh-gate.test.py；recovery 從 settings.json 移除或改用落檔執行。
 import ast
@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -76,14 +77,24 @@ _TEST_START = r'(?:^|[;&(){\n]|&&|\|\|)\s*(?:time\s+(?:-p\s+)?)?' + _ENV_PREFIX 
 # 中段 `|` 後的空白只交給 `[^;&|\n]` 吃，不讓 `|[ \t]*` 也能吃：兩條路都能吃同一段空白時，一長串 `| cat` 會指數回溯。
 TEST_PIPE_SWALLOW = re.compile(
   _TEST_START + r'(?P<runner>' + _PIPE_RUNNERS + r')'
-  r'(?:[^;&|\n]|(?<=>)&|\|(?!\|)(?![ \t]*(?:command\s+)?(?:[^\s;|&\n]*/)?(?:tail|head|grep)\b))*\|(?!\|)[ \t]*(?:command\s+)?(?:[^\s;|&\n]*/)?(?P<sink>tail|head|grep)\b'
+  r'(?P<tail>(?:[^;&|\n]|(?<=>)&|\|(?!\|)(?![ \t]*(?:command\s+)?(?:[^\s;|&\n]*/)?(?:tail|head|grep)\b))*)\|(?!\|)[ \t]*(?:command\s+)?(?:[^\s;|&\n]*/)?(?P<sink>tail|head|grep)\b'
 )
 # 只認 `|| true` 直接接在測試本身：中間隔了 pipe（例如先 grep 篩失敗再容錯）是使用者選擇保留的診斷寫法。
 TEST_OR_TRUE = re.compile(
   r'(?:^|[;&(){\n]|&&|\|\|)\s*(?:else\s+)?(?:time\s+(?:-p\s+)?)?' + _ENV_PREFIX + _LAUNCHER_PREFIX +
   r'(?P<runner>' + _TEST_ONLY_RUNNERS + r')'
-  r'(?:[^;&|\n]|(?<=>)&)*\|\|\s*(?P<fallback>true|:)(?=[\s;)&|]|$)'
+  r'(?P<tail>(?:[^;&|\n]|(?<=>)&)*)\|\|\s*(?P<fallback>true|:)(?=[\s;)&|]|$)'
 )
+# runner 後面只有版本旗標（可接重導向）才算查版本；旗標出現在測試名稱、腳本參數或其他位置都不算。
+VERSION_QUERY_TAIL = re.compile(r'^[ \t]+(?:--version|-V)(?:[ \t]+\d?>&?[ \t]*[^\s;|&]+)*[ \t]*\|\|[ \t]*$')
+# 直接執行的測試檔（`python3 tests/x.py --version`）會把旗標交給測試腳本，照樣跑測試，不豁免。
+SCRIPT_FILE_RUNNER = re.compile(r'\.(?:py|sh|js|mjs|cjs|ts)["\']?$')
+USAGE_QUERY_TAIL = re.compile(
+  r'[ \t]+(?:--help|-h|--version|-V)(?:[ \t]+[0-9]*>[ \t]*(?:&[0-9]+|[\w./-]+))*[ \t]*'
+)
+# 套件 script 和 shell wrapper 可能把參數原樣交給測試程式。
+PACKAGE_SCRIPT_RUNNER = re.compile(r'(?:bun|npm|pnpm|yarn|cargo|go)\s')
+SHELL_SCRIPT_WRAPPER = re.compile(r'(?:^|[\s;&({])(?:[^\s;|&]*/)?(?:bash|sh)\s+[^\s;|&]+\.sh\s')
 TEST_TRAILING_MASK = re.compile(
   r'(?:^|[;&()\n]|&&|\|\|)\s*(?:else\s+)?' + _ENV_PREFIX + _LAUNCHER_PREFIX +
   r'(?P<runner>'
@@ -107,9 +118,51 @@ SAFE_QUOTED_HEREDOC = re.compile(
   r'^(?P<prefix>\s*[^<#\r\n]*\S)\s*(?<!\\)<<(?P<strip_tabs>-)?\s*'
   r'(?P<quote>[\'\"])(?P<delimiter>[^\'\"\r\n]+)(?P=quote)\s*$'
 )
+_HEREDOC_WORD = r'''(?:[^\s"'`;&|<>()\\]|'[^']*'|"(?:[^"\\`()]|\\.)*")+'''
+_HEREDOC_OUTPUT = r'[0-9]*>>?[ \t]*' + _HEREDOC_WORD
+DATA_HEREDOC_OPENER = re.compile(
+  r'[ \t]*(?:command[ \t]+)?(?:/[\w./-]+/)?(?P<consumer>cat|tee|python(?:3(?:\.\d+)?)?|node)'
+  r'(?P<args>(?:[ \t]+(?:' + _HEREDOC_OUTPUT + r'|' + _HEREDOC_WORD + r'))*)'
+  r'[ \t]+<<(?P<strip_tabs>-)?[ \t]*(?P<quote>[\'\"])(?P<delimiter>[A-Za-z0-9_]+)(?P=quote)'
+  r'(?P<suffix>(?:[ \t]+(?:' + _HEREDOC_OUTPUT + r'|' + _HEREDOC_WORD + r'))*)[ \t]*'
+)
+STDIN_PROGRAM_ARGS = re.compile(r'(?:[ \t]+-[A-Za-z]+)*[ \t]+-')
+HEREDOC_ARGUMENT = re.compile(r'(?P<output>[0-9]*>>?[ \t]*)?(?P<word>' + _HEREDOC_WORD + r')')
+HEREDOC_METADATA_COMMAND = re.compile(
+  r'^[ \t]*(?:chmod|(?:/[\w./-]+/)?(?:bash|sh|zsh)[ \t]+-n)'
+  r'(?:[ \t]+' + _HEREDOC_WORD + r')+[ \t]*(?=$|[;&|])'
+)
+HEREDOC_VAR_BRACES = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
+# 變數、cd 後的相對路徑都能指回寫出的檔案，字面比對追不到；後段只要出現任何 shell 執行入口就不豁免。
+HEREDOC_FOLLOWUP_EXEC = re.compile(
+  r'(?<![\w.-])(?:bash|sh|zsh|dash|ksh|fish|source|eval|exec)(?![\w./-])'
+  r'|(?<![\w.-])-exec(?:dir)?(?![\w.-])'
+  r'|(?:^|[;&|(){}])[ \t]*\.[ \t]+\S'
+)
+_PATH_COMMAND = r'[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*(?:\$|~|/|\.{1,2}/|[\w.-]+/)'
+HEREDOC_PATH_COMMAND = re.compile(r'(?:[;&|(){}]|\b(?:then|do|else)\b)' + _PATH_COMMAND)
+HEREDOC_LINE_START_PATH_COMMAND = re.compile(r'^' + _PATH_COMMAND)
+# 續行只有接在分隔符之後才回到指令位置；接在參數後面的路徑只是參數。
+COMMAND_POSITION_CONTINUATION = re.compile(r'(?:&&|\|\||[;|({]|\b(?:then|do|else))[ \t]*$')
+# 同一段指令重新定義消費端名稱時，heredoc 實際交給誰看不出來。
+CONSUMER_REDEFINED = re.compile(
+  r'(?:^|[;&|\s])(?:function[ \t]+(?:cat|tee|python(?:3(?:\.\d+)?)?|node|command)\b'
+  r'|(?:cat|tee|python(?:3(?:\.\d+)?)?|node|command)[ \t]*\(\)'
+  r'|alias[ \t]+(?:cat|tee|python(?:3(?:\.\d+)?)?|node|command)=)',
+  re.M,
+)
+QUOTED_SEGMENT = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+BRACE_GROUP_OPEN = re.compile(r'(?:^|[\s;&|(])\{(?=\s|$)')
+BRACE_GROUP_CLOSE = re.compile(r'(?:^|[\s;&|])\}')
 
 
-def strip_safe_single_quoted_heredoc(command):
+def structure_depth_delta(line):
+  code = QUOTED_SEGMENT.sub('', line)
+  return (code.count('(') + len(BRACE_GROUP_OPEN.findall(code))
+          - code.count(')') - len(BRACE_GROUP_CLOSE.findall(code)))
+
+
+def strip_legacy_heredoc(command):
   if command.count('<<') != 1:
     return command
   lines = command.splitlines(keepends=True)
@@ -131,6 +184,93 @@ def strip_safe_single_quoted_heredoc(command):
       return ''.join(output)
     return command
   return command
+
+
+def heredoc_output_reused(opener, following):
+  targets = []
+  for argument in HEREDOC_ARGUMENT.finditer(opener['args'] + opener['suffix']):
+    word = HEREDOC_VAR_BRACES.sub(r'$\1', shlex.split(argument['word'])[0])
+    if word and (argument['output'] or (opener['consumer'] == 'tee' and not word.startswith('-'))):
+      target = re.escape(word.removeprefix('./'))
+      targets.append(r'(?<![\w./-])(?:\./)?' + target + r'(?![\w./-])')
+      # 寫進 PATH 目錄後可只用檔名執行。
+      basename = word.rstrip('/').rsplit('/', 1)[-1]
+      if basename and '$' not in basename and basename != word:
+        targets.append(r'(?<![\w./-])' + re.escape(basename) + r'(?![\w./-])')
+  if not targets:
+    return False
+  reference = re.compile('|'.join(targets))
+  command_position = True
+  for line in following:
+    if line.lstrip().startswith('#'):
+      continue
+    # 寫完立刻執行產物時仍需掃描內文，chmod 和純語法驗證不執行產物。
+    executable = HEREDOC_VAR_BRACES.sub(r'$\1', HEREDOC_METADATA_COMMAND.sub('', line).replace('"', '').replace("'", ''))
+    if HEREDOC_FOLLOWUP_EXEC.search(executable) or HEREDOC_PATH_COMMAND.search(executable):
+      return True
+    if command_position and HEREDOC_LINE_START_PATH_COMMAND.match(executable):
+      return True
+    body = line.rstrip()
+    command_position = not body.endswith('\\') or bool(COMMAND_POSITION_CONTINUATION.search(body.removesuffix('\\')))
+    if reference.search(executable):
+      return True
+  return False
+
+
+def strip_data_heredocs(command):
+  if '<<' not in command or CONSUMER_REDEFINED.search(command):
+    return command
+  lines = command.split('\n')
+  spans = []
+  index = 0
+  continued = False
+  depth = 0
+  while index < len(lines):
+    line = lines[index]
+    index += 1
+    if line.lstrip().startswith('#'):
+      continue
+    if '<<' not in line:
+      # 跨行引號內可能有另一層 shell。看不出外層命令的範圍時，保留原文。
+      if '`' in line:
+        break
+      if '"' in line or "'" in line:
+        try:
+          shlex.split(line.removesuffix('\\'), comments=True)
+        except ValueError:
+          break
+      depth += structure_depth_delta(line)
+      if depth < 0:
+        break
+      continued = line.endswith('\\')
+      continue
+    match = DATA_HEREDOC_OPENER.fullmatch(line)
+    # 遇到其他 heredoc 就停止，避免把 shell 內文中的 cat 認成外層資料。
+    # 包在群組、子 shell 或命令替換裡時，輸出可能流進 bash 或 eval，不豁免。
+    if continued or depth > 0 or match is None:
+      break
+    if match['consumer'] not in ('cat', 'tee') and not STDIN_PROGRAM_ARGS.fullmatch(match['args']):
+      break
+    delimiter = match['delimiter']
+    strip_tabs = match['strip_tabs'] is not None
+    for end in range(index, len(lines)):
+      candidate = lines[end].lstrip('\t') if strip_tabs else lines[end]
+      if candidate == delimiter:
+        spans.append((match, index, end))
+        index = end + 1
+        break
+    else:
+      break
+  # 後面 cat/tee 的內文是要寫出的資料；真正執行產物的指令仍留在後段，照樣檢查。
+  # Python／Node 的內文是程式，可能呼叫 shell 執行前面寫出的檔案，保留檢查。
+  commands_only = lines.copy()
+  for match, start, end in spans:
+    if match['consumer'] in ('cat', 'tee'):
+      commands_only[start:end] = [''] * (end - start)
+  for match, start, end in spans:
+    if not heredoc_output_reused(match, commands_only[end + 1:]):
+      lines[start:end] = [''] * (end - start)
+  return '\n'.join(lines)
 
 
 def read_payload():
@@ -251,8 +391,13 @@ def _decode_posix_double_quoted(raw):
 
 
 def extract_python_c_single_quoted_scripts(command):
+  return [raw for raw, _decoded in _python_c_scripts(command)]
+
+
+def _python_c_scripts(command):
   # 單調前進掃描單引號 `-c '...'` 及緊鄰的可還原拼接段（`'\''`、純字面 `"..."`、以及 Python 字串引號內的簡單 `$VAR`/`${VAR}`）；
   # 外層已被雙引號包住時遇 `"` 即停，遇無法忠實還原的動態展開則放棄語法誤殺判定。
+  # 回傳 (原文, 外層雙引號還原後的版本或 None)；還原版只用來放行，不會讓原文本來放行的指令被擋。
   scripts = []
   n = len(command)
   cursor = 0
@@ -324,28 +469,105 @@ def extract_python_c_single_quoted_scripts(command):
         break
     cursor = max(i, match.end())
     if closed and parts and not unfaithful:
-      scripts.append(''.join(parts))
+      raw = ''.join(parts)
+      scripts.append((raw, _outer_double_decoded(command, match.end(), raw) if in_outer_double else None))
   return scripts
 
 
-def find_python_c_escaped_quote_error(command):
-  for code in extract_python_c_single_quoted_scripts(command):
-    if '\\"' not in code:
+def _outer_double_decoded(command, pos, raw):
+  # 外層雙引號（ssh host "..."、bash -c "..."）裡的 `\"` 送到內層時已是 `"`（避免誤擋遠端引號）。
+  # 只在能確定內層收到什麼時才還原：有裸 `"`（外層引號本身寫壞）、本地會展開的 `$`／反引號、heredoc、
+  # 或腳本不直接位在外層雙引號（中間隔著 `$(`、`(`、`<(`）時一律回 None，照舊版判定。
+  if _has_bare_double_quote(raw) or '<<' in command[:pos]:
+    return None
+  if not _directly_in_double_quotes(command, pos):
+    return None
+  decoded, has_dynamic = _decode_posix_double_quoted(raw)
+  return None if has_dynamic else decoded
+
+
+def _directly_in_double_quotes(command, pos):
+  # 從整段指令開頭掃：從行首掃會把跨行雙引號字串的結尾當成開頭。任何 `(`（含 `$((`、`<(`、子 shell）都算新的一層；
+  # 遇到反引號（舊式指令替換，反斜線規則不同）直接放棄。
+  stack = []
+  i = 0
+  while i < pos:
+    ch = command[i]
+    top = stack[-1] if stack else None
+    if top == "'":
+      if ch == "'":
+        stack.pop()
+    elif ch == '`':
+      return False
+    elif ch == '\\':
+      i += 2
       continue
-    try:
-      ast.parse(code)
-    except SyntaxError as err:
-      return err.msg or 'SyntaxError'
+    elif top == '"':
+      if ch == '"':
+        stack.pop()
+      elif command.startswith('$(', i):
+        stack.append('(')
+        i += 2
+        continue
+    else:
+      if ch == "'":
+        stack.append("'")
+      elif ch == '"':
+        stack.append('"')
+      elif ch == '(':
+        stack.append('(')
+      elif ch == ')' and top == '(':
+        stack.pop()
+    i += 1
+  return bool(stack) and stack[-1] == '"'
+
+
+def _has_bare_double_quote(text):
+  i = 0
+  while i < len(text):
+    if text[i] == '\\':
+      i += 2
+      continue
+    if text[i] == '"':
+      return True
+    i += 1
+  return False
+
+
+def _syntax_error(code):
+  try:
+    ast.parse(code)
+  except SyntaxError as err:
+    return err.msg or 'SyntaxError'
   return None
+
+
+def find_python_c_escaped_quote_error(command):
+  for raw, decoded in _python_c_scripts(command):
+    if '\\"' not in raw:
+      continue
+    err = _syntax_error(raw)
+    # 原文失敗才可能擋；還原版解析得過就放行。還原版也失敗（例如少了結尾引號）照擋，所以新版擋下的一定是舊版也擋的。
+    if err is not None and (decoded is None or _syntax_error(decoded) is not None):
+      return err
+  return None
+
+
+def is_usage_query(match, tail):
+  if not USAGE_QUERY_TAIL.fullmatch(tail):
+    return False
+  runner = match['runner'].strip()
+  prefix = match.string[match.start():match.start('runner')]
+  return not (SCRIPT_FILE_RUNNER.search(runner) or PACKAGE_SCRIPT_RUNNER.match(runner) or SHELL_SCRIPT_WRAPPER.search(prefix))
 
 
 def find_unprotected_test_pipe(command):
   if PIPEFAIL_GUARD.search(command):
     return None
-  match = TEST_PIPE_SWALLOW.search(command)
-  if not match:
-    return None
-  return f"{match.group('runner').strip()} | {match.group('sink')}"
+  for match in TEST_PIPE_SWALLOW.finditer(command):
+    if not is_usage_query(match, match['tail']):
+      return f"{match.group('runner').strip()} | {match.group('sink')}"
+  return None
 
 
 def find_trailing_test_mask(command):
@@ -361,7 +583,7 @@ def find_trailing_test_mask(command):
     exempt = match.group('sep') == '\n' and ('||' in code_tail or code_tail.endswith(('&&', '|', '\\')))
     # 頂層 set -e 讓測試一失敗 shell 就退出；只看測試這一段自己有沒有 `||`，下一行指令自帶的 fallback 不影響。
     exempt = exempt or (errexit and '||' not in tail)
-    if not exempt:
+    if not exempt and not is_usage_query(match, code_tail):
       mask_cmd = match.group('mask').strip().split()[0]
       separator = ';' if match.group('sep') == ';' else '⏎'
       return f"{match.group('runner').strip()} ...{separator} {mask_cmd}"
@@ -370,10 +592,13 @@ def find_trailing_test_mask(command):
 
 
 def find_test_or_true(command):
-  match = TEST_OR_TRUE.search(command)
-  if not match:
-    return None
-  return f"{match.group('runner').strip()} ... || {match.group('fallback')}"
+  for match in TEST_OR_TRUE.finditer(command):
+    # 只查版本（--version／-V）不跑測試，接 `|| true` 沒有測試失敗可吞（避免誤擋版本查詢）。
+    # 使用者只授權「查版本」，--help／-h 接 `|| true` 不豁免（--help 只在接 tail/head/grep 或尾接輸出指令時豁免）。
+    if not SCRIPT_FILE_RUNNER.search(match.group('runner').strip()) and VERSION_QUERY_TAIL.match(command[match.end('runner'):match.start('fallback')]):
+      continue
+    return f"{match.group('runner').strip()} ... || {match.group('fallback')}"
+  return None
 
 
 def find_missing_bare_timeout(command):
@@ -398,15 +623,25 @@ def main():
   command = tool_input.get('command', '')
   if not isinstance(command, str):
     return
-  scan_command = strip_safe_single_quoted_heredoc(command)
+  legacy_command = strip_legacy_heredoc(command)
+  scan_command = strip_data_heredocs(legacy_command)
+
+  def find_violation(detector):
+    result = detector(scan_command)
+    # 略過資料也可能移掉舊版看見的 pipefail，或改變引號配對。各規則只縮小既有的拒絕範圍。
+    if result is not None and scan_command != legacy_command and detector(legacy_command) is None:
+      return None
+    return result
+
   shell = outer_shell()
-  py_err = find_python_c_escaped_quote_error(scan_command)
+  py_err = find_violation(find_python_c_escaped_quote_error)
   if py_err is not None:
     append_audit(command, payload.get('session_id', ''), shell, reason='python-c-escaped-quote-syntax-error')
     reason = (
-      f'單引號 `python3 -c \'...\'` 內含 `\\"` 且無法通過 Python AST 語法解析（{py_err}）。'
+      '單引號 `python3 -c \'...\'` 內含 `\\"` 且無法通過 Python AST 語法解析。'
       '在單引號腳本的雙引號 f-string 表達式內寫 `\\"` 會直接觸發 SyntaxError；'
       '請改用 `python3 - <<\'PY\'` 多行單引號 heredoc、在 f-string 內改用單引號（或 Python 3.12+ 直接不加反斜線），或先抽為局部變數。'
+      f'解析錯誤：{py_err}'
     )
     print(json.dumps({
       'hookSpecificOutput': {
@@ -416,13 +651,14 @@ def main():
       }
     }, ensure_ascii=False))
     return
-  swallowed = find_unprotected_test_pipe(scan_command)
+  swallowed = find_violation(find_unprotected_test_pipe)
   if swallowed is not None:
     append_audit(command, payload.get('session_id', ''), shell, reason='unprotected-test-pipe-tail-head')
     reason = (
-      f'偵測到測試／檢查命令直接 pipe 給 tail/head/grep（`{swallowed}`），但未設定 `set -o pipefail`。'
+      '偵測到測試／檢查命令直接 pipe 給 tail/head/grep，但未設定 `set -o pipefail`。'
       '這會讓 tail/head/grep 自己的退出碼取代上游測試或編譯失敗的退出碼；'
       '請在實際執行該管線的 shell 內加上 `set -o pipefail;`（若管線包在 `bash -c` 內，須加在內層 shell，或先執行測試保存退出碼再處理輸出；直接移除 `| tail`／`| head`／`| grep` 亦可），若只是寫文件或測試資料請改用 Write/Edit 落檔或 `<<\'EOF\'` 單引號 heredoc。'
+      f'命中片段：`{swallowed}`'
     )
     print(json.dumps({
       'hookSpecificOutput': {
@@ -432,13 +668,14 @@ def main():
       }
     }, ensure_ascii=False))
     return
-  trailing_mask = find_trailing_test_mask(scan_command)
+  trailing_mask = find_violation(find_trailing_test_mask)
   if trailing_mask is not None:
     append_audit(command, payload.get('session_id', ''), shell, reason='trailing-command-masks-test-exit')
     reason = (
-      f'偵測到測試／檢查命令後段直接用分號 `;` 或換行尾接可能遮住前段狀態的指令（`{trailing_mask}`）。'
+      '偵測到測試／檢查命令後段直接用分號 `;` 或換行尾接可能遮住前段狀態的指令。'
       '即使前段已設 `set -o pipefail`，尾段的 `ls`／`echo`／`true` 或成功的 eslint／prettier 仍會把整個 shell 的退出碼覆蓋為 0（吞掉測試紅燈）；'
       '請改用 `&&` 串接、拆成獨立呼叫，或顯式保存 `rc=$?; ...; exit $rc`，若只是寫文件或測試資料請改用 Write/Edit 落檔或 `<<\'EOF\'` 單引號 heredoc。'
+      f'命中片段：`{trailing_mask}`'
     )
     print(json.dumps({
       'hookSpecificOutput': {
@@ -448,13 +685,14 @@ def main():
       }
     }, ensure_ascii=False))
     return
-  missing_timeout = find_missing_bare_timeout(scan_command)
+  missing_timeout = find_violation(find_missing_bare_timeout)
   if missing_timeout is not None:
     append_audit(command, payload.get('session_id', ''), shell, reason='missing-gnu-timeout-command')
     reason = (
-      f'偵測到命令使用裸 `timeout` 前綴（`{missing_timeout}`），但目前 macOS 環境 PATH 未安裝 GNU `timeout`（執行會報 Exit 127 command not found）。'
+      '偵測到命令使用裸 `timeout` 前綴，但目前 macOS 環境 PATH 未安裝 GNU `timeout`（執行會報 Exit 127 command not found）。'
       '若需要「到期強制終止子程序」，請改用該命令自帶的限時旗標（如 `curl -m`）或 `python3 -I -c "import subprocess; subprocess.run([\'...\'], timeout=N, check=True)"`；'
       '若只需設定「前景等待上限」（注意：Bash 工具的 `timeout` 參數逾時後會將命令轉入背景繼續執行，不會自動終止子程序），請改填 Bash 工具的 `timeout` 參數，若只是寫文件或測試資料請改用 Write/Edit 落檔或 `<<\'EOF\'` 單引號 heredoc。'
+      f'命中片段：`{missing_timeout}`'
     )
     print(json.dumps({
       'hookSpecificOutput': {
@@ -465,13 +703,14 @@ def main():
     }, ensure_ascii=False))
     return
   # 排在既有規則之後：同一呼叫同時命中時，保留原本的拒絕原因。
-  test_or_true = find_test_or_true(scan_command)
+  test_or_true = find_violation(find_test_or_true)
   if test_or_true is not None:
     append_audit(command, payload.get('session_id', ''), shell, reason='test-or-true-swallow')
     reason = (
-      f'偵測到測試命令直接接 `|| true`／`|| :`（`{test_or_true}`），測試失敗會被改成成功退出，外層看不到紅燈。'
+      '偵測到測試命令直接接 `|| true`／`|| :`，測試失敗會被改成成功退出，外層看不到紅燈。'
       '請改成 `cmd; rc=$?; ...; exit $rc` 保存退出碼，或拆成獨立呼叫直接看結果；'
       '若只是寫文件或測試資料請改用 Write/Edit 落檔或 `<<\'EOF\'` 單引號 heredoc。'
+      f'命中片段：`{test_or_true}`'
     )
     print(json.dumps({
       'hookSpecificOutput': {
@@ -481,9 +720,9 @@ def main():
       }
     }, ensure_ascii=False))
     return
-  if not PIPESTATUS_USE.search(scan_command):
+  if not PIPESTATUS_USE.search(scan_command) or not PIPESTATUS_USE.search(legacy_command):
     return
-  if BASH_PREFIX.search(scan_command):
+  if BASH_PREFIX.search(scan_command) or BASH_PREFIX.search(legacy_command):
     return
   if outer_shell_is_bash(shell):
     return

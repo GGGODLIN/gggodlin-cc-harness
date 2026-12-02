@@ -1,6 +1,6 @@
 ---
 name: wizard
-description: Generate an interactive bash wizard that walks a human through steps only they can perform. Use when provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover. Don't invoke this for steps the agent can perform itself, nor when the procedure has fewer than 4 human steps and no values to persist — list those steps in chat instead.
+description: Generate an interactive bash wizard for human-only steps (provisioning infra, credentials/CI secrets, third-party dashboards, one-off migrations). Use when ≥4 human steps or values must persist. Do not use for agent-doable steps or <4 simple steps (list in chat).
 upstream: mattpocock/skills
 upstream-path: skills/engineering/wizard/SKILL.md
 upstream-pinned: 4ae2317

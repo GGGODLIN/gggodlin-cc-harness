@@ -195,30 +195,34 @@ def handle_pi(obj):
     stats["errors_found"] += 1
 
 
-# Auto-detect platform from first few lines, then process all
 detected = None
-buffer = []
+objects = []
 
 for line in sys.stdin:
     line = line.strip()
     if not line:
         continue
-    buffer.append(line)
     stats["lines"] += 1
 
-    if not detected:
-        try:
-            obj = json.loads(line)
-            if obj.get("type") == "session" and "cwd" in obj:
-                detected = "pi"
-            elif obj.get("type") in ("user", "assistant", "permission-mode", "file-history-snapshot", "queue-operation"):
-                detected = "claude"
-            elif obj.get("type") in ("session_meta", "turn_context", "response_item", "event_msg"):
-                detected = "codex"
-            elif obj.get("role") in ("user", "assistant") and "type" not in obj:
-                detected = "cursor"
-        except (json.JSONDecodeError, KeyError):
-            pass
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        stats["parse_errors"] += 1
+        continue
+    if not isinstance(obj, dict):
+        stats["parse_errors"] += 1
+        continue
+    objects.append(obj)
+
+    if detected is None:
+        if obj.get("type") == "session" and "cwd" in obj:
+            detected = "pi"
+        elif obj.get("type") in ("user", "assistant", "permission-mode", "file-history-snapshot", "queue-operation"):
+            detected = "claude"
+        elif obj.get("type") in ("session_meta", "turn_context", "response_item", "event_msg"):
+            detected = "codex"
+        elif obj.get("role") in ("user", "assistant") and "type" not in obj:
+            detected = "cursor"
 
 # Cursor transcripts don't log tool results — no errors to extract
 def handle_noop(obj):
@@ -226,13 +230,6 @@ def handle_noop(obj):
 
 handlers = {"claude": handle_claude, "codex": handle_codex, "cursor": handle_noop, "pi": handle_pi}
 handler = handlers.get(detected, handle_noop)
-
-objects = []
-for line in buffer:
-    try:
-        objects.append(json.loads(line))
-    except (json.JSONDecodeError, KeyError):
-        stats["parse_errors"] += 1
 
 if detected == "pi":
     objects = _pi_context_objects(objects)

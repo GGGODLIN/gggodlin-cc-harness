@@ -49,7 +49,7 @@ Changed-files mutation：只 mutate 這次 diff 動到的 `.ts` / `.tsx` 檔、�
 #!/usr/bin/env bash
 set -e
 
-# Default: 對比 working tree vs HEAD（staged + unstaged + untracked）
+# Default: 對比 working tree vs HEAD（staged + unstaged）
 BASE="${STRYKER_DIFF_BASE:-HEAD}"
 
 if [ "$BASE" = "HEAD" ]; then
@@ -97,7 +97,7 @@ npx stryker run \
 yarn mutate:changed
 ```
 
-跑 staged + unstaged + untracked `.ts` / `.tsx` 檔的 mutation。
+跑 staged + unstaged `.ts` / `.tsx` 檔的 mutation。
 
 ### PR-scope：跑 branch diff
 

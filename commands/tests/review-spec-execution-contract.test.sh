@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMMAND="${REVIEW_SPEC_COMMAND_PATH:-$ROOT/commands/review-spec.md}"
 MODEL_ROUTING="${MODEL_ROUTING_PATH:-$ROOT/model-routing.env}"
 SSOT_REFERENCE="${SSOT_REFERENCE_PATH:-$ROOT/references/review-spec-ssot.md}"

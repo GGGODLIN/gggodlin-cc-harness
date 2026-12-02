@@ -342,6 +342,127 @@ class DotenvReadGateTest(unittest.TestCase):
       )
       self.assertEqual(bystander.read_text(), 'untouched\n')
 
+  def test_6_double_env_slug_and_control_char_prefilter_parity(self):
+    # Prevent .env<slug>.env bypass (e.g. partition('.env') bug) and control-char split tokens.
+    for path in ('/tmp/x/.env-prod.env', '/tmp/x/.env2.env', '/tmp/x/.envs.env.bak'):
+      self.assertDenied({'tool_name': 'Read', 'tool_input': {'file_path': path}})
+    self.assertDenied({'tool_name': 'Bash', 'tool_input': {'command': 'cat .env2.env'}})
+    self.assertDenied({'tool_name': 'Bash', 'tool_input': {'command': 'cat .e\x01nv'}})
+
+  def test_7_background_clauses_and_git_config_denied(self):
+    commands = (
+      "grep -o '^[A-Z_]+=' .env & read-fixture .env",
+      'ls .env & read-fixture .env',
+      'ls .env&read-fixture .env',
+      'git -c core.fsmonitor="echo .env >&2" status',
+      'git -ccore.fsmonitor=false status -- .env',
+      'git --config-env core.fsmonitor=FIXTURE_MONITOR status -- .env',
+      'git --config-env=core.fsmonitor=FIXTURE_MONITOR status -- .env',
+      'GIT_OPTIONAL_LOCKS=0 command git status -- .env',
+      'git -c core.fsmonitor=false diff --name-only -- .env',
+    )
+    for command in commands:
+      with self.subTest(command=command):
+        self.assertDenied({'tool_name': 'Bash', 'tool_input': {'command': command}})
+
+  def test_8_background_clauses_and_git_metadata_allowed(self):
+    commands = (
+      "grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env | cut -d= -f1",
+      "grep -E '^[[:alpha:]_][[:alnum:]_]*=' .env | cut -d= -f1",
+      "grep -E --color=never '^[A-Za-z_][A-Za-z0-9_]*=' .env | cut -d= -f1",
+      "grep -E '^(PORT|NODE_ENV|API_URL|HOST)=' .env",
+      "ls -a | grep -Fx '.env'",
+      "ls -a | grep --line-buffered -Fx '.env'",
+      "ls -a | grep --binary-files=text -Fx '.env'",
+      "ls -a | rg -SFx '.env'",
+      "ls -a | rg -sFx '.env'",
+      'git diff --stat -- .env',
+      'git diff --numstat -- .env',
+      'git diff --shortstat -- .env',
+      'git diff --name-only -- .env',
+      'git diff --name-status -- .env',
+      'git diff --stat --stat-width=80 -- .env',
+      'git diff --name-only --diff-filter=M -- .env',
+      'git diff --name-only --relative -- .env',
+      'git --no-optional-locks diff --stat -- .env',
+      'git status',
+      'git diff --stat',
+      'git -C /tmp/repo diff --stat -- .env',
+      'ls -la | grep foo',
+      "grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env | cut -d= -f1 | sort",
+      'echo a & echo b',
+      'sleep 1 & wait',
+      'ls .env & git status -- .env',
+      'ls .env 2>&1 & echo done',
+      'ls .env &>/dev/null & echo done',
+      'echo "a & b .env"',
+    )
+    for command in commands:
+      with self.subTest(command=command):
+        self.assertAllowed({'tool_name': 'Bash', 'tool_input': {'command': command}})
+
+  def test_9_background_clauses_with_shell_comments(self):
+    commands = (
+      'ls -ld .env # existence & permissions (.env)',
+      'ls -l -- .env & # Check .env metadata\nwait',
+      'ls -a & # Look for .env\nwait',
+      'ls -l -- .env # Check existence & report .env metadata',
+      'ls -- .env&# unmatched " and & .env\nwait',
+    )
+    for command in commands:
+      with self.subTest(command=command):
+        self.assertAllowed({'tool_name': 'Bash', 'tool_input': {'command': command}})
+
+  def test_10_hash_literals_and_commands_after_comments_still_checked(self):
+    commands = (
+      'ls -- .env # Check .env metadata\nread-fixture .env',
+      'ls -- .env & # Check .env metadata\nread-fixture .env',
+      'ls -- .env "# remark" & read-fixture .env',
+      r'ls -- .env \#remark & read-fixture .env',
+      r'ls -- .env word\ #remark & read-fixture .env',
+      'ls -- .env word#remark & read-fixture .env',
+      'ls -- .env word\\\n#remark & read-fixture .env',
+      "python3 - <<'PY'\n# fixture text references .env\nPY",
+    )
+    for command in commands:
+      with self.subTest(command=command):
+        self.assertDenied({'tool_name': 'Bash', 'tool_input': {'command': command}})
+
+  def test_11_key_listing_denies_substitution_and_glob_targets(self):
+    targets = (
+      '"$(printf %s .env)"',
+      '`printf %s .env`',
+      '<(printf %s .env)',
+      '$D/*/.env',
+    )
+    for target in targets:
+      with self.subTest(target=target):
+        command = f"command grep -E '^[A-Za-z_][A-Za-z0-9_]*=' {target} | cut -d= -f1"
+        self.assertDenied({'tool_name': 'Bash', 'tool_input': {'command': command}})
+
+  def test_12_key_listing_treats_plain_variable_paths_as_literal(self):
+    allowed = (
+      '"$D/.env.local"',
+      '$D/.env.local',
+      '"${ROOT}/svc/.dev.env"',
+      '"$HOME/proj/$APP/.env"',
+    )
+    denied = (
+      '"${D:-.}/.env"',
+      '"${D}"/{a,b}/.env',
+      '"$@/.env"',
+      '"$1/.env"',
+      '"$D"/.env.lo?',
+    )
+    for target in allowed + denied:
+      with self.subTest(target=target):
+        command = f"command grep -E '^[A-Za-z_][A-Za-z0-9_]*=' {target} | cut -d= -f1"
+        payload = {'tool_name': 'Bash', 'tool_input': {'command': command}}
+        if target in allowed:
+          self.assertAllowed(payload)
+        else:
+          self.assertDenied(payload)
+
 
 if __name__ == '__main__':
   suite = unittest.defaultTestLoader.loadTestsFromTestCase(DotenvReadGateTest)

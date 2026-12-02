@@ -542,6 +542,9 @@ def map_finding(finding, targets):
 def seat_reply(seat_result, channel):
   if not isinstance(seat_result, dict) or seat_result.get("seat_id") != f"pr-review-{channel}":
     return {"status": "error", "reason": "seat-failed: invalid seat identity"}
+  # finish-seat 遇到回合未結束會保留席位、回 still_running；記成失敗等於放棄一個還在工作的席。
+  if seat_result.get("status") == "still_running":
+    return {"status": "pending", "reason": "seat-still-running"}
   checks = seat_result.get("checks")
   if not isinstance(checks, dict):
     return {"status": "error", "reason": "seat-failed: invalid checks"}
@@ -601,6 +604,9 @@ def collect(payload):
     "unmapped_findings": [],
     "failed_channels": [],
   }
+  if is_seat_result and reply.get("status") == "pending":
+    result.update({"status": "PENDING", "reason": reply["reason"]})
+    return result
   if reply.get("status") != "ok":
     result.update({"status": "FAILED", "reason": str(reply.get("reason") or "error"),
                    "findings": [], "failed_channels": [{"channel": channel,
@@ -660,10 +666,14 @@ def merge(payload):
   findings = []
   unmapped = []
   failed = []
+  pending = []
   channel_results = payload.get("channel_results")
   for item in channel_results if isinstance(channel_results, list) else []:
     if not isinstance(item, dict):
       continue
+    if item.get("status") == "PENDING":
+      # 還在跑的席沒有結論；彙整成 OK 會讓它從報告裡消失。
+      pending.append({"channel": item.get("channel"), "reason": item.get("reason")})
     if isinstance(item.get("findings"), list):
       findings.extend(item["findings"])
     if isinstance(item.get("unmapped_findings"), list):
@@ -671,10 +681,11 @@ def merge(payload):
     if isinstance(item.get("failed_channels"), list):
       failed.extend(item["failed_channels"])
   return {
-    "status": "OK" if not failed else "PARTIAL",
+    "status": "PENDING" if pending else "OK" if not failed else "PARTIAL",
     "findings": findings,
     "unmapped_findings": unmapped,
     "failed_channels": failed,
+    "pending_channels": pending,
     "verified": False,
     "unverified": True,
   }

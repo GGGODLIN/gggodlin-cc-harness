@@ -12,12 +12,13 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
 EXPECTED="$HOME/Desktop/projects"
 [ "$CWD" != "$EXPECTED" ] && exit 0
 
-MARKER="/tmp/trial-review-session-${SESSION_ID}"
+MARKER_DIR="${TRIAL_REVIEW_MARKER_DIR:-/tmp}"
+MARKER="${MARKER_DIR%/}/trial-review-session-${SESSION_ID}"
 QUERY_ONLY="${TRIAL_REVIEW_QUERY_ONLY:-0}"
 if [ "$QUERY_ONLY" != "1" ]; then
   [ -f "$MARKER" ] && exit 0
   # 2026-08-06 fix: /tmp 是 symlink、BSD find 不跟隨起始點 → 補尾斜線才真的會 GC（review finding 9）
-  find /tmp/ -maxdepth 1 -name "trial-review-session-*" -type f -mtime +1 -delete 2>/dev/null
+  find "${MARKER_DIR%/}/" -maxdepth 1 -name "trial-review-session-*" -type f -mtime +1 -delete 2>/dev/null
 fi
 
 TRIALS_FILE="$HOME/Desktop/projects/.claude/trials/active.md"
@@ -26,7 +27,12 @@ TRIALS_FILE="$HOME/Desktop/projects/.claude/trials/active.md"
 # 2026-08-06 fix: 比較基準統一為「日期午夜」。舊寫法 REVIEW_TS 用 date -j -f "%Y-%m-%d" 解析
 # 會繼承當下時分秒，與先抓的 TODAY_TS 差一秒即讓「今天到期」entry 整批靜默掉光（friction-sweep.test.sh c6 曝露）。
 # TODAY_TS 解析失敗時為空 → 下方 guard 跳過時間制段（bash 對 [ x -le "" ] 靜默回 1，不能放進比較）。
-TODAY_TS=$(date -j -f "%Y-%m-%d %H:%M:%S" "$(date +%Y-%m-%d) 00:00:00" "+%s" 2>/dev/null)
+# 相容 macOS BSD date（-j -f）與 GNU/Linux date（-d）。
+date_to_epoch() {
+  date -j -f "%Y-%m-%d %H:%M:%S" "$1 00:00:00" "+%s" 2>/dev/null \
+    || date -d "$1 00:00:00" "+%s" 2>/dev/null
+}
+TODAY_TS=$(date_to_epoch "$(date +%Y-%m-%d)")
 DUE_LINES=""
 DUE_COUNT=0
 
@@ -130,7 +136,7 @@ while IFS= read -r line; do
   if [[ "$line" =~ $re ]]; then
     NAME="${BASH_REMATCH[1]% }"
     REVIEW_DATE="${BASH_REMATCH[2]}"
-    REVIEW_TS=$(date -j -f "%Y-%m-%d %H:%M:%S" "$REVIEW_DATE 00:00:00" "+%s" 2>/dev/null) || continue
+    REVIEW_TS=$(date_to_epoch "$REVIEW_DATE") || continue
     if [ "$REVIEW_TS" -le "$TODAY_TS" ]; then
       META=$(entry_metadata "$line")
       IFS=$'\t' read -r HAS_STARTED HAS_STATUS HAS_DETAIL STARTED DETAIL_REL <<< "$META"

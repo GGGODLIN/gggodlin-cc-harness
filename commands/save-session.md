@@ -6,29 +6,15 @@ description: Save current session state to a dated file in ~/.claude/sessions/ s
 
 # Save Session Command
 
-Capture everything that happened in this session — what was built, what worked, what failed, what's left — and write it to a dated file so the next session can pick up exactly where this one left off.
-
-## When to Use
-
-- End of a work session before closing Claude Code
-- Before hitting context limits (run this first, then start a fresh session)
-- After solving a complex problem you want to remember
-- Any time you need to hand off context to a future session
+將本 session 的進度、成功／失敗做法、決策與下一步寫入 `~/.claude/sessions/` 的獨立日期檔（供下個 session 用 `/resume-session` 接續；每次存新檔、不 append 舊檔，中途存檔請標明進行中項目）。
 
 ## Process
 
 ### Step 1: Gather context
 
-Before writing the file, collect:
+寫檔前逐一 Read 本 session 改過的全部檔案（git diff 與對話紀錄）、回顧討論／嘗試與決策、整理每個遇到的錯誤與解法（或未解），相關時確認當前測試／build 狀態。
 
-- Read all files modified during this session (use git diff or recall from conversation)
-- Review what was discussed, attempted, and decided
-- Note any errors encountered and how they were resolved (or not)
-- Check current test/build status if relevant
-
-### Step 2: Create the sessions folder if it doesn't exist
-
-Create the canonical sessions folder in the user's Claude home directory:
+### Step 2: Ensure sessions folder
 
 ```bash
 mkdir -p ~/.claude/sessions
@@ -36,41 +22,25 @@ mkdir -p ~/.claude/sessions
 
 ### Step 3: Write the session file
 
-Create `~/.claude/sessions/YYYY-MM-DD-<short-id>-session.tmp` using today's actual date and a short-id satisfying:
+建立唯一合法檔名格式 `~/.claude/sessions/YYYY-MM-DD-<short-id>-session.tmp`（實際今日日期 + `short-id` 僅允許小寫 `a-z`、`0-9`、`-` 且 ≥ 8 字元，禁大寫／底線／空白；例：`2026-07-08-abc123de-session.tmp`、`frontend-worktree-1`）。
 
-- Allowed characters: lowercase `a-z`, digits `0-9`, hyphens `-`
-- Minimum length: 8 characters
-- No uppercase letters, no underscores, no spaces
+### Step 4: Populate all sections
 
-Valid examples: `abc123de`, `a1b2c3d4`, `frontend-worktree-1`
-Invalid examples: `ABC123de` (uppercase), `short` (under 8 chars), `test_id1` (underscore)
+逐段據實填寫，不得省略必要 section（無內容明寫 `"Nothing yet"` / `"N/A"` / `"None stated"`）。
 
-Full valid filename example: `2026-07-08-abc123de-session.tmp`
+- **Project（repo 身分鍵）**：有 owning git repo 時，**Project 欄必須寫入 owning git repo 的絕對路徑**（`<human-readable name> — <absolute repo path>`）；純研究無 owning project 固定寫 `N/A — pure research`。不得只寫 project name；無法唯一解析時先查證，仍無法解析才問 user，不用 cwd 猜。
+- **引用不重複**：spec / plan / ADR / commit / diff 已載明者只寫 path 或 commit hash，不貼全文。
+- **Exact-form constraint literals（逐字保存，hard rule）**：使用者給過的精確值（DSN / connection string、port、hostname、env var 值、token 名、檔案路徑、含 flags 完整命令列、ID、seed、version pin）**必須逐 byte 原樣保存**（backticks、標點、僅差 port 的兩個 DSN 各留一份；不確定就當作是、照抄），且 resume 起手要用的識別碼優先放結構化欄位（Current State of Files / Exact Next Step / Environment）而非只埋敘述段。**唯一例外：secret 值本身**（API key / password / token 值 / private key / DSN 內嵌密碼段）改寫指位（env var 名 / `.env` 路徑＋行 / keychain 條目名），同值的非 secret 部分（host / port / db / user）照舊原樣保存。
+- **Must-Keep（語意判準）**：逐句掃使用者對話中以交代語氣明示保留／之後要用的內容（看語意不限字面「記住」；agent 自判重要者不入免通膨），原文逐字收進 `Must-Keep` 並附一句出處脈絡，後續摘要／STATE.md 投影均不得壓縮改寫。即使其他 section 已提過仍必收進 Must-Keep；有交代句未判即本步未完成。完成接 Step 4.5。
 
-### Step 4: Populate the file with all sections below
+### Step 4.5: Self-Verify（mandatory — 寫完檔後、呈使用者前）
 
-Write every section honestly. Do not skip sections — write "Nothing yet" or "N/A" if a section genuinely has no content. An incomplete file is worse than an honest empty section.
+寫完檔後**必須**派 verify subagent 稽核才進 Step 5（唯二例外：subagent 失敗、政策禁派 Agent）。
+- `Agent` tool、`subagent_type: skill-verify-auditor`（sonnet+medium、僅 Read）
+- description 固定含 marker 字串 `skill-verify:save-session`（統計 grep 用，勿改字）
+- 先跑 `wc -l < {path}` 取總行數，prompt 只放下方 template（三行快照欄位填實際值，缺這三行會全判 FAIL）；auditor 回來前不改 session 檔。
 
-`Project` 是後續 resume 的 repo 身分鍵：有 owning git repo 時，**Project 欄必須寫入 owning git repo 的絕對路徑**，格式為 `<human-readable name> — <absolute repo path>`；純研究且沒有 owning project 時固定寫 `N/A — pure research`。不得只寫 project name。若應有 project 但無法唯一解析絕對路徑，先完成事實查找；仍無法解析才向 user 收斂，不得用 cwd 猜測後寫檔。
-
-**引用不重複**：spec / plan / ADR / commit message / diff 已載明的內容不貼進 session 檔——寫 path 或 commit hash 引用即可（resume 時自取），session 檔只寫 artifact 之外的脈絡。
-
-**Exact-form constraint literals（逐字保存，hard rule）**：session 中使用者給過的精確值——connection string / DSN、port、hostname、env var 值、token 名、檔案路徑、完整命令列含 flags、ID、seed、version pin——寫進任何 section 時必須**逐 byte 原樣保存**（backticks、標點、兩個只差 port 的 DSN 要分開各留一份）。摘要成「使用者給了一個 DB 設定」等於把值弄丟——這些值存在的意義就是下個 session 逐字召回。不確定算不算精確值 → 當作是，照抄。逐字之外還有**擺位**：resume 起手就要用的識別碼（下一步的命令 / 檔案路徑 / 錯誤碼）優先落在結構化欄位（Current State of Files 表 / Exact Next Step / Environment），不要只埋在敘述段——敘述會被略讀，欄位不會。**唯一例外：secret 值本身**（API key / password / token 值 / private key / DSN 內嵌的密碼段）不逐字保存——改寫指位（env var 名 / `.env` 路徑＋行 / keychain 條目名），下個 session 照指位自取；同一值的非 secret 部分（host / port / db 名）照舊原樣。理由：session 檔會被轉發接手（resume-session 明文支援），secret 原文落檔 = 外洩面。
-
-**Must-keep（使用者明示保留，語意判準）**：回顧本 session 對話，找出使用者曾以交代語氣明確要求保留／之後要用的具體內容——判斷看語意、不看字面用詞（使用者不一定會說「記住」二字）。Agent 自認重要但使用者沒交代的不算：豁免區一通膨，壓縮就名存實亡。命中的內容寫進「Must-Keep」section（原文逐字、每條附一句出處脈絡），該 section 在後續任何摘要／投影（含 STATE.md）不得壓縮改寫。做法是逐句掃使用者訊息裡的交代語氣句、每句明判入或不入——內容已寫進其他 section（What WORKED / Environment 等）不豁免，仍要在 Must-Keep 收一份：分散提及不等於保全標記，resume 時只有這區保證不被壓。有交代句未判 = 本步未完成。寫完接 Step 4.5。
-
-### Step 4.5: Self-Verify（mandatory — 檔案寫完後、呈給使用者前）
-
-Session 檔寫完後，**必須**派一個 verify subagent 檢查檔案是否遵守本 command 的規矩，才進 Step 5。唯二例外是下方兩條降級路徑（subagent 失敗、政策禁派 Agent）。
-
-Dispatch 規格：
-
-- `Agent` tool、`subagent_type: skill-verify-auditor`（sonnet+medium、tools 僅 Read，定義檔釘死）
-- description 固定含 marker 字串 `skill-verify:save-session`（採用率統計 grep 用，不要改字）
-- 用 auditor 的讀檔模式：派工前跑 `wc -l < {path}` 取總行數，prompt 只放下方 template 全文（三個快照欄位填實際值）。只給路徑而沒有這三行，auditor 依它的輸入契約會把每條都判 FAIL
-- auditor 回來前不改 session 檔；它讀的是磁碟上的檔，中途改動會讓稽核對象跟著變
-
-Verify prompt template（原文嵌入、`{path}` 換成檔案絕對路徑、`{lines}` 換成總行數）：
+Verify prompt template（原文嵌入、`{path}` 換絕對路徑、`{lines}` 換總行數）：
 
 ```
 AUDIT_INPUT_MODE: FILE_SNAPSHOT
@@ -104,68 +74,46 @@ R6: PASS|FAIL — <一句證據>
 VERDICT: COMPLIANT | VIOLATIONS: <R 編號逗號列表>
 ```
 
-Verify 結果處理。**本回合這個 command 只有一次 auditor 額度**：不論結果如何都不得重派，也不得用 SendMessage 續問同一個 auditor。末尾那行的狀態只能是下列四個之一：
+**本回合這個 command 只有一次 auditor 額度**：不論結果皆不得重派，也不得用 SendMessage 續問同一個 auditor。結果收尾：
+- 全 PASS → 進 Step 5，末尾附 `🔎 self-verify: COMPLIANT (6/6)`
+- 任一 FAIL 且已修正 → **先修檔案再進 Step 5**，末尾列 `🔎 self-verify: FIXED_AFTER_AUDIT — R#（…）` 並明寫「未經第二次獨立稽查」。修 R6 時只將 secret 段改指位，保留非 secret 部分（host / port / db / user）免變 R4 違規
+- 任一 FAIL 且修不掉 → 標 `🔎 self-verify: FAILED — R#（缺口）`，並將無法佐證的項目從檔案刪除或收窄後才進 Step 5
+- subagent 失敗（timeout / 空輸出 / 格式錯 / agent error）→ 進 Step 5 末尾標 `🔎 self-verify: SKIPPED (agent error)`，不靜默省略
+- 政策禁派 Agent（system prompt 含 `Do not call the AgentTool unless the user requested it` 等禁令）→ main 依同一 rubric inline 逐條判並附證據句（判不出標 FAIL），照常標 self-verify 行並加註「inline 執行」與降級原因，不得省略或標 SKIPPED
 
-- 全 PASS → 進 Step 5，訊息末尾附一行「🔎 self-verify: COMPLIANT (6/6)」
-- 任一 FAIL 且已修正 → **先修檔案再進 Step 5**（改名 / 補 section / 補證據 / 還原 literal），修完不重驗、在 Step 5 訊息末尾如實列出「🔎 self-verify: FIXED_AFTER_AUDIT — R4（…）」並明寫「未經第二次獨立稽查」。修 R6（secret 形跡）時只把 secret 段本身改指位，同一值的非 secret 部分（host / port / db 名 / user 名）必須保留原樣——整行刪掉或整值改「請自 .env 取得」是把 R6 修成 R4 違規
-- 任一 FAIL 且修不掉 → 標「🔎 self-verify: FAILED — R#（缺口）」，並把無法佐證的那幾條從檔案刪除或收窄後才進 Step 5，不得留著不實內容
-- Verify subagent 失敗（timeout / 空輸出 / 格式錯誤 / agent error）→ 照進 Step 5、末尾標「🔎 self-verify: SKIPPED (agent error)」，不要靜默省略
-- 政策禁派 Agent（system prompt 出現 `Do not call the AgentTool unless the user requested it` 一類禁令）→ 改由 main 依同一份 rubric inline 逐條判，末尾照常標 self-verify 行並加註「inline 執行」，同時寫明降級原因。降級只換執行者、不換標準：每條仍要判、仍要附證據句，判不出來標 FAIL，不得整段省略或改標 SKIPPED
-
-R4 的已知限制：verify agent 沒有對話 context，只能驗「格式面」（有沒有 backtick 原樣保存的形跡、有沒有摘要化句子），驗不了「有沒有漏抄某個使用者給過的值」——漏抄仍靠 Step 5 使用者過目把關。
+（R4 限制：auditor 無對話 context，僅驗格式面；有無漏抄由 Step 5 使用者過目把關。）
 
 ### Step 5: Show the file to the user
 
-After writing, display the full contents and ask:
-
+貼出檔案全文並問：
 ```
 Session saved to [actual resolved path to the session file]
 
 Does this look accurate? Anything to correct or add before we close?
 ```
-
-Must-Keep section 非空時，過目訊息中把該清單明列出來請使用者確認（標錯的當場刪）；超過 5 條時附一句「must-keep 已達 N 條，建議回收不再需要的」——過目是防 marker 通膨的第二道保險。
-
-Wait for confirmation. Make edits if requested.
+Must-Keep 非空時在過目訊息明列清單請使用者確認（指出錯標者當場從 Must-Keep 移除）；超過 5 條附「must-keep 已達 N 條，建議回收不再需要的」。等確認並依要求修改後才進 Step 6。
 
 ### Step 6: Sync STATE.md via /state-update (handoff layer 2)
 
-`.tmp` is the global superset and the source of truth. STATE.md is its **project-local concise projection** — same source, NOT a separate merge, NOT the full `.tmp` context.
+`.tmp` 是全域全集來源；STATE.md 只是專案精簡投影（frontmatter + key decisions + blockers + exact next step；投影中引用的 exact-form literals 照抄 `.tmp` 逐字版、不改寫）。
 
-**Resolve the OWNING PROJECT dir from the session file, not from cwd:**
+**依 session 檔 `Project` 欄解析 owning dir（不看 cwd）**：
+1. 唯一絕對 git repo path → 驗證 `.git` 存在後呼叫 `/state-update <owning-dir>`（由其負責缺檔時按模板建檔並處理 `docs/owner/` gitignore、既有檔增量 Edit、Bitbucket PR 檢查——非 Bitbucket 或 API 失敗自動略過、ship／merge 時導向 `/state-archive` 與 Step 9 bd（beads）支線捕捉；本 command 不 inline 改 STATE.md、不自行跑任何 `bd` 指令）。
+2. `Project: N/A — pure research` → **跳過 STATE.md**（絕不在 `~/Desktop/projects/` 根目錄寫 STATE.md），記 `BD_CAPTURE: not-evaluated no owning project`。
+3. 缺絕對 path、無效或有多候選 → 不以 cwd 補猜，先修 session 檔 Project 欄並讓 user 過目再 sync。
 
-1. `Project` 欄含唯一絕對 git repo path → owning dir = 該 path；重新驗證 `.git` 存在
-2. `Project: N/A — pure research` → **SKIP STATE.md entirely**。Never write STATE.md under the `~/Desktop/projects/` root. The `.tmp` alone is the handoff
-3. `Project` 欄缺絕對 path、path 無效或有多個候選 → 不用 cwd 補猜；先修正 session file 的 Project 欄並讓 user 過目，再進行 STATE sync
-
-**For a resolved owning dir, invoke `/state-update <owning-dir>`** to handle STATE.md mutation. `/state-update` owns:
-
-- create from template if STATE.md missing (with `docs/owner/` gitignore handling)
-- incremental update if exists (Edit only changed sections, do NOT rewrite the whole file)
-- PR stale-check via Bitbucket API (auto-skip on non-Bitbucket repos / API failure)
-- ship/merge case → redirect user to `/state-archive`
-
-**Boundary**: this step resolves the OWNING dir; `/state-update` owns the mutation. Do NOT edit STATE.md inline here. bd（beads）支線捕捉也由 `/state-update` Step 9 統一負責——本 command 不自行跑任何 `bd` 指令（避免重複記帳）。
-
-`/state-update` 返回後，驗收其最後一個 `BD_CAPTURE` 收據：只接受 `created`、`existing`、`not-needed`、`skipped-error`、`not-evaluated` 五種終態。找不到收據時不要自行補跑或建立 bead，記為 `BD_CAPTURE: not-evaluated beads 捕捉未驗證：state-update 未回傳收據`。pure research 因沒有 owning project 跳過 Step 6 時，記為 `BD_CAPTURE: not-evaluated no owning project`。完成（或確定跳過）後接 Step 6.5。
+`/state-update` 返回後驗收最後一個 `BD_CAPTURE` 收據（只接受 `created`、`existing`、`not-needed`、`skipped-error`、`not-evaluated` 五終態）；缺收據不自行補跑，記 `BD_CAPTURE: not-evaluated beads 捕捉未驗證：state-update 未回傳收據`。完成或跳過接 Step 6.5。
 
 ### Step 6.5: 摩擦盤點（通用摩擦協議）
 
-回顧本 session 的執行型摩擦（卡住、繞路、重複踩坑、規則沒被遵守；含 pure research session）並分流落點：
-
-1. 有主（屬於某個 skill / command / agent / hook）→ append 該機制目錄的 `friction-log.md`
+回顧本 session 執行型摩擦（卡住、繞路、重複踩坑、規則未遵守；含 pure research）：
+1. 有主（屬某 skill / command / agent / hook）→ append 該機制目錄 `friction-log.md`
 2. 無主（工作流級）→ append `~/.claude/friction/workflow-general.md`
-3. 盤點結果一律在 Step 7 最終訊息帶一行（放 `BD_CAPTURE` 行之前）：`摩擦盤點：無` 或 `摩擦盤點：N 筆 → <落點檔>`——無摩擦也明寫、不靜默跳過，friction-log 本身則無摩擦不留紀錄
-
-格式與門檻見 `~/.claude/friction/PROTOCOL.md`，本步只 append 不折入（折入由 sweep 提醒後使用者拍板）。
+3. 在 Step 7 最終訊息（`BD_CAPTURE` 行前）必帶一行：`摩擦盤點：無` 或 `摩擦盤點：N 筆 → <落點檔>`（無摩擦也要寫，friction-log 則無摩擦不留紀錄）。格式與門檻見 `~/.claude/friction/PROTOCOL.md`，只 append 不折入。
 
 ### Step 7: Final handoff receipt
 
-STATE sync 與 Step 6.5 摩擦盤點完成後才送最終狀態訊息；**最終訊息最後一行**固定放且只放一個 `BD_CAPTURE` 終態：state-update 有合法收據就逐字轉貼，沒有就用上一段的 `not-evaluated`。該行之後不得再加 self-verify、解釋或問句，讓呼叫端可以固定擷取最後一行。
-
-STATE.md stays concise: frontmatter + key decisions + blockers + exact next step. The full worked/failed/files context lives in `.tmp` only.
-
-精簡投影時 exact-form literals 不豁免：Resume Notes / Recent Decisions 裡若引用到使用者給過的精確值（命令列 / 路徑 / port 等），照抄 `.tmp` 的逐字版本，不要在投影時改寫。
+Step 6 與 Step 6.5 完成後送最終訊息；**最終訊息最後一行**固定放且只放一個 `BD_CAPTURE` 終態（有合法收據逐字轉貼，否則用 Step 6 的 `not-evaluated`），該行之後不得再加 self-verify、解釋或問句。
 
 ---
 
@@ -177,239 +125,71 @@ STATE.md stays concise: frontmatter + key decisions + blockers + exact next step
 **Started:** [approximate time if known]
 **Last Updated:** [current time]
 **Project:** [project name — absolute git repo path / N/A — pure research]
-**Topic:** [one-line summary of what this session was about]
+**Topic:** [one-line summary]
 
 ---
 
 ## What We Are Building
-
-[1-3 paragraphs describing the feature, bug fix, or task. Include enough
-context that someone with zero memory of this session can understand the goal.
-Include: what it does, why it's needed, how it fits into the larger system.]
+[1-3 段說清目標、原因與在系統中的位置，讓零記憶者可看懂]
 
 ---
 
 ## Task Constraints (must survive into every future session)
-
-[使用者在任務開場或途中講過的限制——「不要動 X」「必須相容 Y」「只改 Z 範圍」。
-這些最容易在長 session 後段被忘掉，resume 時又最致命，所以獨立成段放前面，
-不與過程敘述混寫。逐字保留使用者原話中的精確範圍。]
-
+[逐字保留使用者在開場或途中提出的禁令、正向義務、相容要求與範圍限制；無則寫 "None stated."]
 - [constraint]
-
-If none stated: "None stated."
 
 ---
 
 ## Must-Keep（使用者明示要保留的內容）
-
-[使用者曾明確交代要保留／之後要用的具體內容。語意判斷、不限字面用詞。
-原文逐字保留，每條附一句出處脈絡。Agent 自判重要的不放這裡。]
-
-- [content] — 出處：[使用者在什麼脈絡交代的]
-
-If none: "None."
+[語意判準；原文逐字＋出處脈絡；無則寫 "None."]
+- [content] — 出處：[脈絡]
 
 ---
 
 ## What WORKED (with evidence)
-
-[List only things that are confirmed working. For each item include WHY you
-know it works — test passed, ran in browser, Postman returned 200, etc.
-Without evidence, move it to "Not Tried Yet" instead.]
-
-- **[thing that works]** — confirmed by: [specific evidence]
-- **[thing that works]** — confirmed by: [specific evidence]
-
-If nothing is confirmed working yet: "Nothing confirmed working yet — all approaches still in progress or untested."
+[只列已驗證者＋具體證據；無證據移到 Not Tried Yet；無則寫 "Nothing confirmed working yet — all approaches still in progress or untested."]
+- **[thing]** — confirmed by: [specific evidence]
 
 ---
 
 ## What Did NOT Work (and why)
-
-[This is the most important section. List every approach tried that failed.
-For each failure write the EXACT reason so the next session doesn't retry it.
-Be specific: "threw X error because Y" is useful. "didn't work" is not.]
-
-- **[approach tried]** — failed because: [exact reason / error message]
-- **[approach tried]** — failed because: [exact reason / error message]
-
-If nothing failed: "No failed approaches yet."
+[最關鍵段：列出本輪每個已試而失敗的做法，每項必寫確切失敗原因／錯誤訊息避免重踩；無則寫 "No failed approaches yet."]
+- **[approach]** — failed because: [exact reason / error message]
 
 ---
 
 ## What Has NOT Been Tried Yet
-
-[Approaches that seem promising but haven't been attempted. Ideas from the
-conversation. Alternative solutions worth exploring. Be specific enough that
-the next session knows exactly what to try.]
-
+[具體可起手的未試方向；無則寫 "No specific untried approaches identified."]
 - [approach / idea]
-- [approach / idea]
-
-If nothing is queued: "No specific untried approaches identified."
 
 ---
 
 ## Current State of Files
-
-[Every file touched this session. Be precise about what state each file is in.]
-
-| File              | Status         | Notes                      |
-| ----------------- | -------------- | -------------------------- |
-| `path/to/file.ts` | ✅ Complete    | [what it does]             |
-| `path/to/file.ts` | 🔄 In Progress | [what's done, what's left] |
-| `path/to/file.ts` | ❌ Broken      | [what's wrong]             |
-| `path/to/file.ts` | 🗒️ Not Started | [planned but not touched]  |
-
-If no files were touched: "No files modified this session."
+[列出本 session 碰過的每個檔案與確切狀態]
+| File | Status | Notes |
+| --- | --- | --- |
+| `path/to/file.ts` | ✅ Complete / 🔄 In Progress / ❌ Broken / 🗒️ Not Started | [state] |
+[未改檔寫 "No files modified this session."]
 
 ---
 
 ## Decisions Made
-
-[Architecture choices, tradeoffs accepted, approaches chosen and why.
-These prevent the next session from relitigating settled decisions.]
-
-- **[decision]** — reason: [why this was chosen over alternatives]
-
-If no significant decisions: "No major decisions made this session."
+- **[decision]** — reason: [why over alternatives]
+[無重大決策寫 "No major decisions made this session."]
 
 ---
 
 ## Blockers & Open Questions
-
-[Anything unresolved that the next session needs to address or investigate.
-Questions that came up but weren't answered. External dependencies waiting on.]
-
 - [blocker / open question]
-
-If none: "No active blockers."
+[無則寫 "No active blockers."]
 
 ---
 
 ## Exact Next Step
-
-[If known: The single most important thing to do when resuming. Be precise
-enough that resuming requires zero thinking about where to start.]
-
-[If not known: "Next step not determined — review 'What Has NOT Been Tried Yet'
-and 'Blockers' sections to decide on direction before starting."]
+[已知時只列恢復後最優先的一個動作（具體到零思考可起手的檔案／指令／動作），其餘放對應段；未定則寫 "Next step not determined — review 'What Has NOT Been Tried Yet' and 'Blockers' sections to decide on direction before starting."]
 
 ---
 
 ## Environment & Setup Notes
-
-[Only fill this if relevant — commands needed to run the project, env vars
-required, services that need to be running, etc. Skip if standard setup.]
-
-[If none: omit this section entirely.]
+[選填：跑專案指令、env vars、需啟動服務；無則省略整段]
 ```
-
----
-
-## Example Output
-
-```markdown
-# Session: 2026-07-08
-
-**Started:** ~2pm
-**Last Updated:** 5:30pm
-**Project:** my-app — /Users/you/code/my-app
-**Topic:** Building JWT authentication with httpOnly cookies
-
----
-
-## What We Are Building
-
-User authentication system for the Next.js app. Users register with email/password,
-receive a JWT stored in an httpOnly cookie (not localStorage), and protected routes
-check for a valid token via middleware. The goal is session persistence across browser
-refreshes without exposing the token to JavaScript.
-
----
-
-## Task Constraints (must survive into every future session)
-
-- 不動既有的 Prisma schema（user 明示 migration 已鎖）
-- Token 一律 httpOnly cookie，不落 localStorage
-
----
-
-## Must-Keep（使用者明示要保留的內容）
-
-- `JWT_SECRET` 放 `.env.local` 第 3 行、不進 git — 出處：使用者設定 env 時交代「這個位置之後會用到」
-
----
-
-## What WORKED (with evidence)
-
-- **`/api/auth/register` endpoint** — confirmed by: Postman POST returns 200 with user
-  object, row visible in Supabase dashboard, bcrypt hash stored correctly
-- **JWT generation in `lib/auth.ts`** — confirmed by: unit test passes
-  (`npm test -- auth.test.ts`), decoded token at jwt.io shows correct payload
-- **Password hashing** — confirmed by: `bcrypt.compare()` returns true in test
-
----
-
-## What Did NOT Work (and why)
-
-- **Next-Auth library** — failed because: conflicts with our custom Prisma adapter,
-  threw "Cannot use adapter with credentials provider in this configuration" on every
-  request. Not worth debugging — too opinionated for our setup.
-- **Storing JWT in localStorage** — failed because: SSR renders happen before
-  localStorage is available, caused React hydration mismatch error on every page load.
-  This approach is fundamentally incompatible with Next.js SSR.
-
----
-
-## What Has NOT Been Tried Yet
-
-- Store JWT as httpOnly cookie in the login route response (most likely solution)
-- Use `cookies()` from `next/headers` to read token in server components
-- Write middleware.ts to protect routes by checking cookie existence
-
----
-
-## Current State of Files
-
-| File                             | Status         | Notes                                           |
-| -------------------------------- | -------------- | ----------------------------------------------- |
-| `app/api/auth/register/route.ts` | ✅ Complete    | Works, tested                                   |
-| `app/api/auth/login/route.ts`    | 🔄 In Progress | Token generates but not setting cookie yet      |
-| `lib/auth.ts`                    | ✅ Complete    | JWT helpers, all tested                         |
-| `middleware.ts`                  | 🗒️ Not Started | Route protection, needs cookie read logic first |
-| `app/login/page.tsx`             | 🗒️ Not Started | UI not started                                  |
-
----
-
-## Decisions Made
-
-- **httpOnly cookie over localStorage** — reason: prevents XSS token theft, works with SSR
-- **Custom auth over Next-Auth** — reason: Next-Auth conflicts with our Prisma setup, not worth the fight
-
----
-
-## Blockers & Open Questions
-
-- Does `cookies().set()` work inside a Route Handler or only in Server Actions? Need to verify.
-
----
-
-## Exact Next Step
-
-In `app/api/auth/login/route.ts`, after generating the JWT, set it as an httpOnly
-cookie using `cookies().set('token', jwt, { httpOnly: true, secure: true, sameSite: 'strict' })`.
-Then test with Postman — the response should include a `Set-Cookie` header.
-```
-
----
-
-## Notes
-
-- Each session gets its own file — never append to a previous session's file
-- The "What Did NOT Work" section is the most critical — future sessions will blindly retry failed approaches without it
-- If the user asks to save mid-session (not just at the end), save what's known so far and mark in-progress items clearly
-- The file is meant to be read by Claude at the start of the next session via `/resume-session`
-- Use the canonical global session store: `~/.claude/sessions/`
-- 檔名格式 `YYYY-MM-DD-<short-id>-session.tmp` 是唯一合法格式（見 Step 3）

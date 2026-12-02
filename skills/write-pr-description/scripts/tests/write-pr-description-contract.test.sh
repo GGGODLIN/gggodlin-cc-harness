@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="${WRITER_CONTRACT_ROOT:-${HOME}/.claude}"
+SCRIPT_ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd) || exit 1
+ROOT="${WRITER_CONTRACT_ROOT:-${CLAUDE_DIR:-$SCRIPT_ROOT}}"
 python3 - "$ROOT" <<'PY'
 import re
 import sys

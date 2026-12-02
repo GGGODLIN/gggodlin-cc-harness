@@ -135,6 +135,8 @@ def archived_body_reason(body):
             value = value.split(":", 1)[1]
         return first_sentence(value)
     for line in body:
+        if line.strip() == INDEX_PENDING:
+            continue
         value = clean_value(line)
         if value in {"---", UNKNOWN} or value.startswith("#") or value.startswith("試用週期"):
             continue
@@ -190,12 +192,27 @@ def proofread_entry(anchor, body):
     }
 
 
+def short_label(value, cap=24):
+    value = clean_value(value)
+    if value == UNKNOWN:
+        return value
+    head = re.split(r"[。！？!?（(—–：:]", value, maxsplit=1)[0].strip()
+    label = head or value
+    return label if len(label) <= cap else label[:cap].rstrip() + "…"
+
+
+def short_sentence(value, cap=80):
+    sent = first_sentence(value)
+    return sent if len(sent) <= cap else sent[:cap].rstrip() + "…"
+
+
 def factcheck_entry(anchor, body, topic):
     match = FACTCHECK_ENTRY_RE.fullmatch(anchor)
     values = labeled_values(body)
     identifier = match.group(1) or UNKNOWN
-    classification = values.get("判定", UNKNOWN)
-    reason = first_sentence(values.get("判定", values.get("宣稱", UNKNOWN)))
+    raw_verdict = values.get("判定", UNKNOWN)
+    classification = short_label(raw_verdict)
+    reason = short_sentence(raw_verdict if raw_verdict != UNKNOWN else values.get("宣稱", UNKNOWN))
     return {
         "id": identifier,
         "topic": topic_slug(topic) if topic != UNKNOWN else UNKNOWN,

@@ -48,6 +48,13 @@ def run_ccsi(home, *args, check=True, extra_env=None, script=SCRIPT, timeout=20,
   )
 
 
+SEARCH_NOTE_PREFIXES = ("ccsi: the hits above are text matches", "ccsi: no text match is not proof")
+
+
+def without_search_note(stderr):
+  return "".join(line for line in stderr.splitlines(keepends=True) if not line.startswith(SEARCH_NOTE_PREFIXES))
+
+
 def cc_session(home, name, text):
   path = home / ".claude/projects/probe" / f"{name}.jsonl"
   path.parent.mkdir(parents=True, exist_ok=True)
@@ -172,15 +179,21 @@ class ContentlessUpgradeTest(unittest.TestCase):
       old = run_ccsi(home, "search", "indexedversionneedle").stdout
       self.assertIn(">>>indexedversionneedle<<<", old)
       future = home / "ccsi-next.py"
-      script = SCRIPT.read_text().replace("EXTRACTOR_VERSION = 1", "EXTRACTOR_VERSION = 2", 1)
-      old_mapping = "EXTRACTORS = {1: extract_rows}"
-      next_mapping = """def next_extract_rows(path, vendor=None, records=None):
+      # derive the bump from the shipped version so a real extractor upgrade does not break this test
+      src = SCRIPT.read_text()
+      current = next(int(line.split("=", 1)[1]) for line in src.splitlines()
+                     if line.startswith("EXTRACTOR_VERSION = "))
+      script = src.replace(f"EXTRACTOR_VERSION = {current}", f"EXTRACTOR_VERSION = {current + 1}", 1)
+      next_extractor = f"""def next_extract_rows(path, vendor=None, records=None):
   return [(text + ' nextversion', source, ts, role)
-          for text, source, ts, role in extract_rows(path, vendor, records)]
+          for text, source, ts, role in EXTRACTORS[{current}](path, vendor, records)]
 
 
-EXTRACTORS = {1: extract_rows, 2: next_extract_rows}"""
-      future.write_text(script.replace(old_mapping, next_mapping, 1))
+EXTRACTORS[{current + 1}] = next_extract_rows
+
+
+if __name__ == "__main__":"""
+      future.write_text(script.replace('\nif __name__ == "__main__":', "\n" + next_extractor, 1))
       self.assertEqual(run_ccsi(home, "search", "indexedversionneedle", script=future).stdout, old)
       rebuild = run_ccsi(home, "index", script=future)
       self.assertIn("updated=1 failed=0 rows=1 ", rebuild.stdout)
@@ -324,6 +337,32 @@ class PruneDeletedSessionsTest(unittest.TestCase):
       self.assertEqual(run_ccsi(home, "search", "restoreneedle").stdout, initial)
 
 
+class SearchNoteTest(unittest.TestCase):
+  def test_search_tells_the_reader_that_hits_are_text_matches_not_calls(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      cc_session(home, "note", "noteneedle appears here")
+      run_ccsi(home, "index")
+
+      found = run_ccsi(home, "search", "noteneedle", "-k", "3")
+      self.assertIn("note.jsonl", found.stdout)
+      self.assertNotIn("ccsi events", found.stdout)
+      self.assertIn("text matches", found.stderr)
+      self.assertIn("at most 3", found.stderr)
+      self.assertIn("ccsi events --kind tool_call --tool", found.stderr)
+
+      missing = run_ccsi(home, "search", "absentneedle")
+      self.assertEqual(missing.stdout, "(no hits)\n")
+      self.assertIn("not proof of zero calls", missing.stderr)
+      self.assertIn("ccsi events --kind tool_call --tool", missing.stderr)
+
+  def test_query_errors_do_not_add_the_note(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      bad = run_ccsi(Path(tmp), "search", "ab", check=False)
+      self.assertEqual(bad.returncode, 2)
+      self.assertNotIn("ccsi events", bad.stderr)
+
+
 class SearchEquivalenceTest(unittest.TestCase):
   def test_same_corpus_has_identical_legacy_and_contentless_stdout(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -425,7 +464,7 @@ class IndexSafetyTest(unittest.TestCase):
         result = run_ccsi(home, "search", "sharedreadneedle")
         self.assertIn(available.name, result.stdout)
         self.assertNotIn(blocked.name, result.stdout)
-        self.assertEqual(result.stderr, "")
+        self.assertEqual(without_search_note(result.stderr), "")
       finally:
         blocked.chmod(0o600)
 
@@ -563,7 +602,7 @@ class SearchQueryTest(unittest.TestCase):
           expected = run_ccsi(home, "search", query, check=False, script=LEGACY_SCRIPT, extra_env=old_env)
           result = run_ccsi(home, "search", query, check=False)
           self.assertEqual(expected.returncode, code)
-          self.assertEqual((result.returncode, result.stdout, result.stderr),
+          self.assertEqual((result.returncode, result.stdout, without_search_note(result.stderr)),
                            (expected.returncode, expected.stdout, expected.stderr))
   def test_queries_with_fts_punctuation_match_literally(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -803,7 +842,7 @@ class ObeliskEnhancementsTest(unittest.TestCase):
       s.write_text(
         json.dumps({"type": "user", "timestamp": "2026-11-19T07:00:00Z", "message": {"role": "user", "content": "symlinkneedle"}}) + "\n"
       )
-      team = home / ".claude-team"
+      team = home / ".claude-alt"
       team.mkdir()
       (team / "projects").symlink_to(real / "projects")
       first = run_ccsi(home, "index").stdout
@@ -1621,6 +1660,244 @@ class HardeningChaosTest(unittest.TestCase):
         with mock.patch("sys.stdout", buf):
           found = ccsi_mod.search_contentless(db, ccsi_mod.extract_rows, args, "targetlargeraceneedle", [])
       self.assertEqual(found, 0)
+
+  def test_streaming_token_and_ts_prefilters_bound_memory_and_handle_chunk_boundaries(self):
+    import tracemalloc
+
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      ccsi_mod = load_ccsi_module()
+
+      # 1. Cross-chunk boundary token detection in file_may_contain_tokens
+      boundary = home / "boundary.jsonl"
+      token = "跨區塊關鍵詞AbCd".translate(ccsi_mod.SQLITE_LIKE_FOLD).encode("utf-8")
+      chunk_sz = 64
+      payload = b"z" * (chunk_sz - len(token) // 2) + "跨區塊關鍵詞ABCD".encode("utf-8") + b"\n"
+      boundary.write_bytes(payload)
+      st_b = boundary.stat()
+      self.assertTrue(
+        ccsi_mod.file_may_contain_tokens(str(boundary), st_b.st_size, st_b.st_ino, [token], chunk_size=chunk_sz)
+      )
+      self.assertFalse(
+        ccsi_mod.file_may_contain_tokens(str(boundary), st_b.st_size, st_b.st_ino, [b"notpresent"], chunk_size=chunk_sz)
+      )
+
+      # 2. >20 MiB modified session file prefiltered with bounded memory (< 24 MiB vs >42 MiB whole-file + lower())
+      session = home / ".claude/projects/probe/huge-stream.jsonl"
+      session.parent.mkdir(parents=True)
+      filler = "一般對話背景文字填充" * 4000  # ~120 KB UTF-8 per line
+      with session.open("w", encoding="utf-8") as fh:
+        fh.write(
+          json.dumps({
+            "type": "user",
+            "timestamp": "2026-10-20T00:00:00Z",
+            "message": {"role": "user", "content": f"uniquelonganchor 記憶檢索 {filler}"},
+          }, ensure_ascii=False) + "\n"
+        )
+        for i in range(1, 180):
+          fh.write(
+            json.dumps({
+              "type": "assistant",
+              "timestamp": f"2026-10-20T00:{i // 60:02d}:{i % 60:02d}Z",
+              "message": {"role": "assistant", "content": filler},
+            }, ensure_ascii=False) + "\n"
+          )
+      run_ccsi(home, "index")
+
+      # Append one byte line after indexing so file is modified (triggers non-unchanged prefilter path)
+      with session.open("a", encoding="utf-8") as fh:
+        fh.write(
+          json.dumps({
+            "type": "user",
+            "timestamp": "2026-10-20T01:00:00Z",
+            "message": {"role": "user", "content": "appended tail"},
+          }) + "\n"
+        )
+      st_huge = session.stat()
+      self.assertGreater(st_huge.st_size, 20 * 1024 * 1024)
+
+      short_tok_bytes = ["記憶".encode("utf-8")]
+      tracemalloc.start()
+      try:
+        may_hit = ccsi_mod.file_may_contain_tokens(
+          str(session), st_huge.st_size - 200, st_huge.st_ino, short_tok_bytes, chunk_size=2 * 1024 * 1024
+        )
+        may_miss = ccsi_mod.file_may_contain_tokens(
+          str(session), st_huge.st_size - 200, st_huge.st_ino, ["不存在詞".encode("utf-8")], chunk_size=2 * 1024 * 1024
+        )
+        with closing(sqlite3.connect(db_path_for(home).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+          pid = db.execute("SELECT path_id FROM paths WHERE path = ?", (str(session),)).fetchone()[0]
+          status_rej, _ = ccsi_mod.resolve_or_prefilter_hit(
+            db, {}, pid, str(session), "cc", 0, "2026-10-20T00:00:00Z", "user",
+            ["別詞"], 0, st_huge.st_size - 200, st_huge.st_ino, 0, full_prefiltered=set(),
+          )
+          status_hit, _ = ccsi_mod.resolve_or_prefilter_hit(
+            db, {}, pid, str(session), "cc", 0, "2026-10-20T00:00:00Z", "user",
+            ["記憶"], 0, st_huge.st_size - 200, st_huge.st_ino, 0, full_prefiltered=set(),
+          )
+        _, peak_bytes = tracemalloc.get_traced_memory()
+      finally:
+        tracemalloc.stop()
+
+      self.assertTrue(may_hit)
+      self.assertFalse(may_miss)
+      self.assertEqual(status_rej, "reject")
+      self.assertEqual(status_hit, "full")
+      self.assertLess(peak_bytes, 16 * 1024 * 1024, f"Prefilter peak memory too high: {peak_bytes / (1024 * 1024):.2f} MiB")
+
+  def test_short_scan_prefilter_checks_all_tokens_without_unicode_escape_and_matches_escaped_cjk(self):
+    # Regression: without \u, non-ASCII + ASCII short-scan must still reject
+    # files missing the ASCII token; with \u escapes, escaped non-ASCII token must match.
+    ccsi_mod = load_ccsi_module()
+    with tempfile.TemporaryDirectory() as td:
+      p_plain = Path(td) / "plain.jsonl"
+      p_plain.write_text('{"type":"user","timestamp":"2026-11-26T10:00:00.000Z","message":{"role":"user","content":"測試資料"}}\n', encoding="utf-8")
+      st_plain = p_plain.stat()
+      pat = ccsi_mod.non_ascii_token_pattern("測試")
+      self.assertIsNotNone(pat)
+      escaped_tok = ("測試".encode("utf-8"), pat)
+      # Has "測試" but lacks "ab" and has no \u -> must reject
+      self.assertFalse(ccsi_mod.file_may_contain_tokens(
+        str(p_plain), st_plain.st_size, st_plain.st_ino,
+        ["測試".encode("utf-8"), b"ab"], escaped_token=escaped_tok,
+      ))
+      # Escaped CJK with \uXXXX must match
+      p_esc = Path(td) / "esc.jsonl"
+      p_esc.write_text(json.dumps({"type": "user", "timestamp": "2026-11-26T10:00:00.000Z", "message": {"role": "user", "content": "測試 ab"}}, ensure_ascii=True) + "\n", encoding="utf-8")
+      st_esc = p_esc.stat()
+      self.assertTrue(ccsi_mod.file_may_contain_tokens(
+        str(p_esc), st_esc.st_size, st_esc.st_ino,
+        ["測試".encode("utf-8"), b"ab"], escaped_token=escaped_tok,
+      ))
+      # Escaped CJK without the target non-ASCII token must reject even when \u is present
+      p_other_esc = Path(td) / "other_esc.jsonl"
+      p_other_esc.write_text(json.dumps({"type": "user", "timestamp": "2026-11-26T10:00:00.000Z", "message": {"role": "user", "content": "其他文字"}}, ensure_ascii=True) + "\n", encoding="utf-8")
+      st_other = p_other_esc.stat()
+      self.assertFalse(ccsi_mod.file_may_contain_tokens(
+        str(p_other_esc), st_other.st_size, st_other.st_ino,
+        ["測試".encode("utf-8")], escaped_token=escaped_tok,
+      ))
+
+  def test_events_since_and_tool_filter_real_cc_key_order_and_streaming(self):
+    # Regression: real CC lines place timestamp near the end (often followed
+    # by toolUseResult) and must preserve exact since/tool filtering with bounded streaming memory.
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      proj = home / ".claude/projects/-proj"
+      proj.mkdir(parents=True)
+      session = proj / "real-shape.jsonl"
+      old_line = json.dumps({
+        "parentUuid": "p0",
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t0", "name": "Bash", "input": {"command": "echo old"}}]},
+        "uuid": "u0",
+        "timestamp": "2026-11-20T09:00:00.000Z",
+        "toolUseResult": {"ok": True},
+      })
+      new_line = json.dumps({
+        "parentUuid": "p1",
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "echo new"}}]},
+        "uuid": "u1",
+        "timestamp": "2026-11-26T09:00:00.000Z",
+        "toolUseResult": {"ok": True},
+      })
+      session.write_text(old_line + "\n" + new_line + "\n", encoding="utf-8")
+      res = run_ccsi(home, "events", "--since", "2026-11-25", "--kind", "tool_call", "--tool", "Bash")
+      rows = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+      self.assertEqual(len(rows), 1)
+      self.assertEqual(rows[0]["ts"], "2026-11-26T09:00:00.000Z")
+      self.assertEqual(rows[0]["text"], "echo new")
+
+  def test_iter_cc_lines_parity_vs_load_lines_and_role_subagents_filters(self):
+    # Regression: verify _iter_cc_lines + events_cc matches
+    # load_lines + events_cc across escaped keys, shuffled key order, duplicate "message",
+    # non-string content types, >1 MiB multi-chunk lines, and --role / --exclude-subagents.
+    ccsi_mod = load_ccsi_module()
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      proj = home / ".claude/projects/-proj"
+      sub = proj / "subagents"
+      proj.mkdir(parents=True)
+      sub.mkdir(parents=True)
+      edge_file = proj / "edge.jsonl"
+      big_pad = "p" * (1200 * 1024)
+      lines = [
+        # Escaped keys & role
+        '{"type":"\\u0075ser","timestamp":"2026-11-26T01:00:00Z","\\u006dessage":{"role":"\\u0075ser","content":"escaped user msg"}}',
+        # Shuffled key order with content before role
+        '{"timestamp":"2026-11-26T01:01:00Z","message":{"content":[{"type":"text","text":"shuffled list text"}],"role":"user"},"type":"user"}',
+        # Duplicate "message" substring inside an earlier string value + list content without text
+        '{"type":"user","timestamp":"2026-11-26T01:02:00Z","note":"\\"message\\":{\\"role\\":\\"user\\",\\"content\\":\\"fake\\"}","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}',
+        # Duplicate "message" substring + real string content
+        '{"type":"user","timestamp":"2026-11-26T01:03:00Z","note":"\\"message\\"","message":{"role":"user","content":"real string after dup message"}}',
+        # Non-string / non-list content: dict, null, int
+        '{"type":"user","timestamp":"2026-11-26T01:04:00Z","message":{"role":"user","content":{"k":"v"}}}',
+        '{"type":"user","timestamp":"2026-11-26T01:05:00Z","message":{"role":"user","content":null}}',
+        '{"type":"user","timestamp":"2026-11-26T01:06:00Z","message":{"role":"user","content":42}}',
+        # Synthesized system role via isCompactSummary
+        '{"type":"user","isCompactSummary":true,"timestamp":"2026-11-26T01:07:00Z","message":{"role":"user","content":"compact summary"}}',
+        # Multi-chunk >1 MiB line (tests chunk-list carry without O(k^2) concat)
+        json.dumps({"type": "user", "timestamp": "2026-11-26T01:08:00Z", "pad": big_pad, "message": {"role": "user", "content": "after 1200kib pad"}}),
+        # No trailing newline on last line
+        '{"type":"assistant","timestamp":"2026-11-26T01:09:00Z","message":{"role":"assistant","content":[{"type":"text","text":"assistant reply"}]}}',
+      ]
+      edge_file.write_text("\n".join(lines), encoding="utf-8")
+      (sub / "child.jsonl").write_text(
+        '{"type":"user","timestamp":"2026-11-26T02:00:00Z","message":{"role":"user","content":"subagent prompt"}}\n',
+        encoding="utf-8",
+      )
+
+      for kinds, roles in [
+        (None, None),
+        ({"text"}, {"user"}),
+        ({"text"}, {"system"}),
+        ({"tool_result"}, {"user"}),
+        ({"text"}, {"assistant"}),
+      ]:
+        ref = list(ccsi_mod.events_cc(str(edge_file), records=ccsi_mod.load_lines(str(edge_file)), kinds=kinds, roles=roles))
+        got = list(ccsi_mod.events_cc(str(edge_file), kinds=kinds, roles=roles))
+        self.assertEqual(got, ref, f"mismatch for kinds={kinds} roles={roles}")
+
+      # Keyword-only exclude_subagents contract
+      with self.assertRaises(TypeError):
+        list(ccsi_mod.iter_files({"cc"}, None, True))
+
+      # CLI --role user --exclude-subagents excludes subagents & assistant rows
+      res = run_ccsi(home, "events", "--vendor", "cc", "--kind", "text", "--role", "user", "--exclude-subagents")
+      rows = [json.loads(l) for l in res.stdout.splitlines() if l.strip()]
+      self.assertTrue(all(r["role"] == "user" and "/subagents/" not in r["path"] for r in rows))
+      self.assertEqual(
+        [r["text"] for r in rows],
+        ["escaped user msg", "shuffled list text", "real string after dup message", "after 1200kib pad"],
+      )
+
+  def test_events_parallel_filtered_order_and_unfiltered_streaming(self):
+    # Filtered queries over >=8 files & >=4 MiB use parallel spool and preserve exact file order;
+    # unfiltered queries stay single-process streaming (no TMPDIR spool).
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      proj = home / ".claude/projects/-proj"
+      proj.mkdir(parents=True)
+      pad = "x" * 500
+      for i in range(10):
+        rows = [
+          json.dumps({"type": "user", "timestamp": f"2026-11-26T00:{i:02d}:00Z", "pad": pad, "message": {"role": "user", "content": f"msg-{i}-{j}"}})
+          for j in range(900)
+        ]
+        (proj / f"f{i:02d}.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+      res_par = run_ccsi(home, "events", "--vendor", "cc", "--kind", "text", "--role", "user")
+      par_lines = res_par.stdout.splitlines()
+      self.assertEqual(len(par_lines), 9000)
+      # Verify ordering across files is deterministic and identical to single-process emit
+      seen_files = []
+      for l in par_lines:
+        bn = os.path.basename(json.loads(l)["path"])
+        if not seen_files or seen_files[-1] != bn:
+          seen_files.append(bn)
+      self.assertEqual(len(seen_files), 10)
+      self.assertEqual(len(set(seen_files)), 10)
 
 
 if __name__ == "__main__":

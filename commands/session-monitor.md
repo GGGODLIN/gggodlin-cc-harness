@@ -1,5 +1,5 @@
 ---
-description: Use when：session-limit-nudge hook 注入 95% 提醒時、啟動長時間無人值守工作（/goal、長 plan 執行）想預掛保險時、使用者問「session 撞 5h 額度怎麼自動續跑」時、或想停掉已掛的 watcher。Do not use for：背景 Workflow 的限額守護（那是 /workflow-monitor 的事，它需要 pause/resume + journal cache，session 不需要）、互動式對話（撞牆後使用者手動續即可）、額度以外的 session 錯誤處理。
+description: Use when session-limit-nudge 95% 提醒、啟動無人值守長任務（/goal、長 plan）預掛 5h 額度自動續跑，或停掉既有 watcher。Do not use for 背景 Workflow 守護（/workflow-monitor）、互動對話或非額度錯誤。
 ---
 
 # /session-monitor — session 層 5h 額度恢復自動續跑

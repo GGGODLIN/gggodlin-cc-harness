@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SKILL="${HOME}/.claude/skills/resolving-merge-conflicts/SKILL.md"
+TEST_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/." && pwd) || exit 1
+SKILL="$TEST_DIR/../../SKILL.md"
 PASS=0
 FAIL=0
 
@@ -65,7 +66,7 @@ assert_grep "main owns fresh reviewer completion across worker handoffs" 'delega
 assert_order "checks precede the side review" '^6\. Discover the project' '^7\. \*\*Review every conflicted file'
 assert_order "side review precedes finishing" '^7\. \*\*Review every conflicted file' '^8\. \*\*Finish the merge'
 
-python3 "${HOME}/.claude/skills/resolving-merge-conflicts/scripts/tests/test_prepare_merge_review.py"
+python3 "$TEST_DIR/test_prepare_merge_review.py"
 
 printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
 

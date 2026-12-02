@@ -19,6 +19,7 @@ from pathlib import Path
 CONTINUE_TEXT = "繼續原本的工作。（上一輪因系統斷線中斷，不是任務完成）"
 MAX_CONSECUTIVE = 2
 SEND_DELAY_SECONDS = 3
+OVERLOAD_DELAY_SECONDS = 15
 RATE_LIMIT_DELAY_SECONDS = 30
 MAX_RATE_LIMIT_DELAY_SECONDS = 960
 READY_POLL_SECONDS = 15
@@ -28,6 +29,12 @@ HC_READY_STATES = ("idle", "done", "error")
 RETRYABLE_TYPES = {"server_error", "overloaded"}
 # 中繼站在上游串流沒送完就斷線時固定回這句，CC 把它歸成 error=unknown
 STREAM_CUT_MARKER = "stream disconnected before completion"
+# 串流開始後（例如已有 thinking block）上游才回容量過載時，中繼站已送出 HTTP 200，
+# 只能改送 SSE error(type=api_error)，CC 會歸成 error=unknown；只收已實證的暫時性過載原句
+OVERLOAD_MARKERS = (
+  "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+  "Our servers are currently overloaded. Please try again later.",
+)
 # 只收上游 HTTP 429 的 API Error，排除 Claude 訂閱自身的 "You've hit your ... limit"（由 cc-seat-swap 處理）
 RATE_LIMIT_MARKER = "API Error: Request rejected (429)"
 HELD_UNTIL_RE = re.compile(
@@ -65,6 +72,8 @@ def classify(payload):
     return error
   if error == "unknown" and STREAM_CUT_MARKER in message:
     return "stream_cut"
+  if error == "unknown" and message.startswith("API Error:") and any(m in message for m in OVERLOAD_MARKERS):
+    return "transient_overload"
   if error == "rate_limit" and RATE_LIMIT_MARKER in message:
     return "rate_limit"
   return None
@@ -206,6 +215,10 @@ def on_failure(payload):
   write_count(session_id, count + 1)
   if kind == "rate_limit":
     delay = rate_limit_delay(payload.get("last_assistant_message") or "")
+    log({**base, "action": "continue_scheduled", "count": count + 1, "pane": pane, "delay": delay})
+    spawn(["--send", pane, session_id, transcript, str(delay)])
+  elif kind == "transient_overload":
+    delay = OVERLOAD_DELAY_SECONDS
     log({**base, "action": "continue_scheduled", "count": count + 1, "pane": pane, "delay": delay})
     spawn(["--send", pane, session_id, transcript, str(delay)])
   else:

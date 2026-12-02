@@ -4,9 +4,12 @@ import os
 import re
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pr_review_contract_loader import load_pr_review_command
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ.get("CLAUDE_ROOT_OVERRIDE") or Path(__file__).resolve().parents[2])
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", ROOT / "commands/pr-review.md"))
 MODEL_ROUTING_PATH = Path(os.environ.get("MODEL_ROUTING_PATH", ROOT / "model-routing.env"))
 
@@ -14,7 +17,7 @@ MODEL_ROUTING_PATH = Path(os.environ.get("MODEL_ROUTING_PATH", ROOT / "model-rou
 class PrReviewSpecTransportContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
-    cls.command = COMMAND_PATH.read_text()
+    cls.command = load_pr_review_command(COMMAND_PATH)
     cls.model_routing = MODEL_ROUTING_PATH.read_text().strip()
     step_start = cls.command.index("## Step 2.6: Detect Spec / Plan Docs in PR")
     step_end = cls.command.index("## Step 2.65: Formal Normative Spec Gate", step_start)

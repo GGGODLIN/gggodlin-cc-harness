@@ -25,9 +25,11 @@
 - Claude Code 的 scratchpad 目錄是 session 級，`/resume` 會清空。brief、收據、watch-log 不放那裡。
 - 已進「Usage limit reached · continuing at HH:MM」的 worker 不會吃到 main 的 `/login` 切帳號；要 `/exit` 後在同一 pane `claude --resume <session id>`。
 
-## 新 worktree 的信任確認框（2026-09-22 實測、2026-11-23 更新）
+## 新 worktree 的信任確認框（2026-09-22 實測、2026-11-23 更新、2026-11-30 改按法）
 
-- Claude Code 在新 worktree 跳「Yes, I trust this folder」信任確認框時（預設游標在 `No, exit`），`start-worker.sh` 的 `herdr-core` 在首輪輪詢逾時未啟動後會讀畫面，自動送出方向鍵與 Enter 代按同意並重新計算首輪啟動等待。
+- Claude Code 在新 worktree 跳「Yes, I trust this folder」信任確認框時（預設游標在 `No, exit`），`start-worker.sh` 的 `herdr-core` 在首輪輪詢逾時未啟動後會讀畫面，自動送出方向鍵與 Enter 代按同意並重新計算首輪啟動等待。`open-seat.py` 對 `~/Desktop`、`~/code`、`~/.claude` 底下的目錄也照同樣方式代按。
+- 只有從未信任過的 git repo 會跳框；一般資料夾沿用上層已信任目錄（2026-11-30 實測 `~/Desktop/projects` 底下的非 repo 資料夾不跳框）。
+- 按法（2026-11-30 實測後修正）：框剛畫出約 1.4 秒內送的方向鍵會被吞，方向鍵和 Enter 相隔 70 毫秒連發會選到 `No, exit` 讓 Claude Code 直接退出。所以兩支程式都先等一下才按、方向鍵沒移動就重送，連續兩次重讀畫面都看到游標在 Yes 才送 Enter；停不到 Yes 就不送 Enter 並報 `cursor did not settle on the Yes option; Enter not sent`。按下 Yes 後 Claude 啟動期間 `hc wait` 會立刻回無狀態，`open-seat.py` 會繼續等到真的就緒。
 - 帶 `--add-dir` 開席時，代按工作目錄那個之後，每個未信任的額外目錄會再跳「Adding a new directory… Yes, add it」。`start-worker.sh` 依序代按，最多「`--add-dir` 數＋1」次；只看畫面底部最後一個確認框，捲動歷史裡已按過的不會再按。2026-11-23 實測：多 PR 審查的 Gemini Pro 席因只代按第一個而卡死。
 - 若代按後仍停留在確認框或首輪未開始，`start-worker.sh` 會附註 `folder trust dialog remained active after auto-accept`，執行 `kill`＋`rm` 後再以 `hc get` 核對視窗不再為 `live`，若仍活著則如實回報 `terminal close failed`。
 
@@ -76,3 +78,17 @@
 - `herdr pane run <pane> unset A B` 會把多個參數拼成一行指令執行；shell 已就緒時有效。
 - 舊版 Herdr 在 shell 初始化時可能靜默丟掉 `pane run`。腳本先用 `pane wait-output` 等 `AGENT_DISPATCH_SHELL_READY` 標記，若配方要求 unset，就在印標記前執行。腳本只重送就緒探針，啟動命令只送一次。
 - 實測當下新 tab 的 shell 不含任何 `ANTHROPIC_*` 變數；`tab create --env` 只能設值，清變數只能靠上面的 `pane run`。
+
+## 子席被上游依內容拒絕（Herdr Core、Claude Code 外殼，2026-12-02 實測）
+
+觸發訊號：`worker-turns.py --turn` 的 reply 是 `API Error: 4xx …`，錯誤類型表示請求內容被上游拒絕（例如 `intention_rejected`、content policy），`hc wait` 回 `status: error`。
+
+- **不能直接重送的原因**：被拒的那則 `[main]` 訊息已留在席位的對話紀錄，之後每一發請求都帶著它。在同一 session 換說法 `hc send`，或用 `open-seat.py --resume` 叫回，都會再被拒（實測下一輪普通問題同樣被拒）。這類拒絕實測不扣額度，`api-error-auto-continue` hook 也不會代為重試。
+- **移除被拒訊息、保留前面脈絡**，每步按完先 `hc read <terminal>` 確認畫面再按下一步：
+  1. `hc keys <terminal> esc esc` 開 Rewind 選單。不要用 `hc send "/rewind"`：它會被包成 `<hc from=…>` 一般訊息送給模型，再被拒一次（同上方 `/model` 的坑）。
+  2. 選單由上到下是舊到新，游標預設在最下面的 `(current)`。`hc keys <terminal> up` 一次一格，按到游標 `❯` 停在被拒那則；之後才送的訊息也一起移除。
+  3. `hc keys <terminal> enter`，確認選項游標在 `1. Restore conversation` 後再 `hc keys <terminal> enter`。
+  4. Restore 會把被拒訊息放回輸入框當草稿。`hc keys <terminal> ctrl+c` 只按一次清掉；畫面出現 `Press Ctrl-C again to exit` 就停，再按會關掉席位。不清掉的話，下一則送出時會夾帶被拒內容。
+  5. 改寫措辭、避開觸發內容後 `hc send --json <terminal> "[main] ..."`。`worker-turns.py --turn` 照常用上一個送出輪次＋1，被移除的輪次仍算在編號裡。
+- **救不回來時**（再被拒、選單找不到那則、席位已退出）：改開全新席位，不帶 `--resume`。brief 只帶需要的前情，回報寫明前情已遺失。
+- 哪些內容會觸發看各上游，不寫在這裡；遇到新的觸發型態，記到該上游的 memory。

@@ -11,7 +11,7 @@ from datetime import datetime
 
 DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
 DEFAULT_SINCE = "2026-07-18"
-LOCAL_TIMEZONE = datetime.now().astimezone().tzinfo
+LOCAL_TIMEZONE = None  # Use the system's local offset for each timestamp.
 
 
 def percentile(values, ratio):
@@ -52,7 +52,7 @@ def format_stats(values):
   )
 
 
-def parse_timestamp(value):
+def parse_timestamp(value, *, localize=True):
   if not value:
     return None
   normalized = str(value).replace("Z", "+00:00")
@@ -60,16 +60,27 @@ def parse_timestamp(value):
     result = datetime.fromisoformat(normalized)
   except ValueError:
     return None
-  if result.tzinfo is None:
-    result = result.replace(tzinfo=LOCAL_TIMEZONE)
+  if localize and result.tzinfo is None:
+    if LOCAL_TIMEZONE is not None:
+      return result.replace(tzinfo=LOCAL_TIMEZONE)
+    try:
+      return result.astimezone()
+    except (OSError, OverflowError, ValueError):
+      return result.replace(tzinfo=datetime.now().astimezone().tzinfo)
   return result
 
 
 def timestamp_date(entry):
-  value = parse_timestamp(entry.get("timestamp"))
+  value = parse_timestamp(entry.get("timestamp"), localize=False)
   if value is None:
     return ""
-  return value.astimezone(LOCAL_TIMEZONE).date().isoformat()
+  if value.tzinfo is not None:
+    try:
+      value = value.astimezone(LOCAL_TIMEZONE)
+    except (OSError, OverflowError, ValueError):
+      # Keep the recorded date when conversion exceeds the local calendar range.
+      pass
+  return value.date().isoformat()
 
 
 def user_payload(message):
@@ -226,9 +237,10 @@ def read_entries(path, before=None):
         continue
       if not isinstance(entry, dict):
         continue
-      timestamp = parse_timestamp(entry.get("timestamp"))
-      if before is not None and timestamp is not None and timestamp >= before:
-        continue
+      if before is not None:
+        timestamp = parse_timestamp(entry.get("timestamp"))
+        if timestamp is not None and timestamp >= before:
+          continue
       entries.append(entry)
   return entries
 

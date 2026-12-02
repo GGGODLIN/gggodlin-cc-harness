@@ -2,7 +2,7 @@
 # sem-pr-blast-radius.sh <repo> <base-ref> [<review-diff>]
 # 對 PR diff（base..HEAD）中 modified 的既有 entity 算彙總 blast radius，給 /pr-review
 # Step 2.9 注入 CC reviewer context。graceful: 無 sem / 非 git / parse 失敗 → 靜默 exit 0。
-# 補強而非依賴。對應工具: sem (Ataraxy-Labs/sem)。trial — review 2026-06-22。
+# 補強而非依賴。對應工具: sem (Ataraxy-Labs/sem)。常態接線（2026-07-06 KEEP 結案）。
 set -euo pipefail
 export SEM_CACHE_DIR="${SEM_CACHE_DIR:-$HOME/.cache/sem}"
 repo="${1:-.}"; base="${2:-}"; review_diff="${3:-}"

@@ -1373,7 +1373,14 @@ PY
   then
     ONLY_REASON=$(cat "$ONLY_ERR" 2>/dev/null || echo "unverifiable pathspec")
     audit deny only-pathspec "$ONLY_REASON"
-    deny "agent contract commit gate cannot safely inspect --only commit ($ONLY_REASON); stage files with git add and run git commit without pathspec"
+    case "$ONLY_REASON" in
+      "path already staged in shared index:"*)
+        deny "agent contract commit gate cannot safely inspect --only commit ($ONLY_REASON); stop and check git diff --cached --name-only — do NOT run git commit without pathspec on a shared index; only if the staged diff is confirmed yours (no staged deletions, partial hunks, or locked surfaces), run git restore --staged <tracked-files> (plus git add -N <new-files> for newly added files) then retry git commit --only -- <your-files>"
+        ;;
+      *)
+        deny "agent contract commit gate cannot safely inspect --only commit ($ONLY_REASON); stop and verify your pathspecs and git status before retrying — do NOT run git commit without pathspec on a shared index"
+        ;;
+    esac
     exit $?
   fi
 

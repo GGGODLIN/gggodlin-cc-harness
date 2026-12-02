@@ -8,25 +8,22 @@ The guard, wiring and tests remain editable through the normal checked-in update
 path. A human can revert the registration from outside Claude Code for recovery.
 """
 
-import ast
 import json
 import os
 import re
-import shlex
 import sys
-from pathlib import Path
 
 TOOLS = {"Bash", "Edit", "Write"}
 COPY_TO_LAST = {"cp", "install", "ln"}
 MUTATORS = {"mv", "tee", "rm", "unlink", "truncate", "touch", "chmod", "chown", "rmdir", "mkdir"}
-OUTPUT_REDIRECT = re.compile(r"(?:>|>>|>\||<>|&>|&>>)$")
-SEPARATOR = re.compile(r"^(?:[;()\n]+|&&|\|\||\||\|&|&)$")
-HEREDOC_OPENER = re.compile(
+OUTPUT_REDIRECT = r"(?:>|>>|>\||<>|&>|&>>)$"
+SEPARATOR = r"^(?:[;()\n]+|&&|\|\||\||\|&|&)$"
+HEREDOC_OPENER = (
   r"<<<|\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?<![^\s;&|()<>])#.*"
   r"|<<(?P<strip_tabs>-?)[ \t]*(?:(?P<quote>['\"])(?P<quoted>.*?)(?P=quote)"
   r"|(?P<bare>[A-Za-z0-9_.-]+))(?=$|[\s;&|()<>])"
 )
-BUTTON_SOURCE = re.compile(r"(?<![\w-])--source(?:\s+|=)button(?=$|[\s'\";&|()<>])")
+BUTTON_SOURCE = r"(?<![\w-])--source(?:\s+|=)button(?=$|[\s'\";&|()<>])"
 
 
 def require_text(mapping, name, empty=False):
@@ -37,6 +34,8 @@ def require_text(mapping, name, empty=False):
 
 
 def resolve_arg(word, cwd):
+  from pathlib import Path
+
   home = str(Path.home())
   for prefix in ("$HOME", "${HOME}"):
     if word == prefix or word.startswith(prefix + "/"):
@@ -50,17 +49,23 @@ def is_within(path, root):
 
 
 def protected(word, cwd, root):
+  from pathlib import Path
+
   path = resolve_arg(word, cwd)
   return (is_within(Path(os.path.abspath(path)), root.parent)
           or is_within(path.resolve(), root.parent.resolve()))
 
 
 def skip_literal_heredoc_bodies(command):
+  if "<<" not in command:
+    yield command
+    return
+  opener = re.compile(HEREDOC_OPENER)
   lines = iter(command.splitlines(keepends=True))
   for line in lines:
     # Retain the entire opener so redirects on either side still get checked.
     yield line
-    for match in HEREDOC_OPENER.finditer(line):
+    for match in opener.finditer(line):
       quoted, bare = match.group("quoted", "bare")
       if quoted is None and bare is None:
         continue
@@ -74,12 +79,15 @@ def skip_literal_heredoc_bodies(command):
 
 
 def segments(command):
+  import shlex
+
+  separator = re.compile(SEPARATOR)
   lexer = shlex.shlex("".join(skip_literal_heredoc_bodies(command)), posix=True, punctuation_chars=";&|()<>\n")
   lexer.whitespace = " \t\r"
   lexer.whitespace_split = True
   words = []
   for token in lexer:
-    if SEPARATOR.fullmatch(token):
+    if separator.fullmatch(token):
       if words:
         yield words
         words = []
@@ -89,11 +97,12 @@ def segments(command):
     yield words
 
 
-def literal_string(node):
-  return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
-
-
 def inline_python_targets(source):
+  import ast
+
+  def literal_string(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
   try:
     tree = ast.parse(source)
   except SyntaxError:
@@ -114,20 +123,23 @@ def inline_python_targets(source):
 
 
 def match_bash(command, cwd, root):
+  from pathlib import Path
+
   try:
     parsed = list(segments(command))
   except ValueError:
     if "logs/auto-mode/modes" in command:
       return "state"
-    if "auto-mode/mode.py" in command and BUTTON_SOURCE.search(command):
+    if "auto-mode/mode.py" in command and re.search(BUTTON_SOURCE, command):
       return "button"
     return None
   relative_mode = Path("scripts/auto-mode/mode.py")
   modes = {(Path.home() / ".claude" / relative_mode).resolve(),
            (Path(__file__).resolve().parents[1] / relative_mode).resolve()}
+  output_redirect = re.compile(OUTPUT_REDIRECT)
   for words in parsed:
     for operator, target in zip(words, words[1:]):
-      if OUTPUT_REDIRECT.fullmatch(operator) and protected(target, cwd, root):
+      if output_redirect.fullmatch(operator) and protected(target, cwd, root):
         return "state"
     program = next((i for i, word in enumerate(words)
                     if "=" not in word and Path(word).name not in {"command", "env", "sudo"}), None)
@@ -155,6 +167,27 @@ def match_bash(command, cwd, root):
   return None
 
 
+_SKIP_PROGS = frozenset({"command", "env", "sudo"})
+_WRITE_VERBS = COPY_TO_LAST | MUTATORS
+
+
+def _bash_fast_harmless(command):
+  if "button" in command or not command.isascii():
+    return False
+  if any(ch in command for ch in "<>;&|()\n'\"\\#\v\f"):
+    return False
+  words = command.split()
+  program = next(
+    (i for i, w in enumerate(words)
+     if "=" not in w and os.path.basename(w.rstrip("/")) not in _SKIP_PROGS),
+    None,
+  )
+  if program is None:
+    return True
+  verb = os.path.basename(words[program].rstrip("/"))
+  return verb != "cd" and verb not in _WRITE_VERBS and verb not in ("sed", "perl") and not verb.startswith("python")
+
+
 def decide(payload):
   if not isinstance(payload, dict):
     raise ValueError("payload")
@@ -164,15 +197,23 @@ def decide(payload):
   if tool not in TOOLS:
     return None
   require_text(payload, "session_id")
-  cwd = Path(require_text(payload, "cwd"))
-  if not cwd.is_absolute():
+  cwd = require_text(payload, "cwd")
+  if not os.path.isabs(cwd):
     raise ValueError("cwd")
   tool_input = payload.get("tool_input")
   if not isinstance(tool_input, dict):
     raise ValueError("tool_input")
-  root = Path.home() / ".claude" / "logs" / "auto-mode" / "modes"
   if tool == "Bash":
-    return match_bash(require_text(tool_input, "command"), cwd, root)
+    command = require_text(tool_input, "command")
+    if _bash_fast_harmless(command):
+      return None
+    from pathlib import Path
+
+    return match_bash(command, Path(cwd), Path.home() / ".claude" / "logs" / "auto-mode" / "modes")
+  from pathlib import Path
+
+  cwd = Path(cwd)
+  root = Path.home() / ".claude" / "logs" / "auto-mode" / "modes"
   path = require_text(tool_input, "file_path")
   if tool == "Write":
     require_text(tool_input, "content", empty=True)

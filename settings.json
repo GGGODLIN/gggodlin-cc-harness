@@ -447,6 +447,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -IB ~/.claude/hooks/auto-mode-stop.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

@@ -1,6 +1,6 @@
 ---
 name: deep-check
-description: 全 repo 深度健檢的單一入口，也接單獨掃描某個模組或系統的狀態機與記憶波及長尾清查。Use when 使用者說「深度健檢／完整健檢／全 repo 健檢／deep check／跑完整版」、要求全庫設計與一致性檢查、要求掃某個模組或系統的（隱含）狀態機找 bug、要求清查記憶波及長尾候選，或 implement 收尾問要不要跑 /deep-check 而使用者同意。Do not use for 單票收尾的簡單版檢查（implement 收尾已內建）、每日例行前 8 檔記憶波及巡檢（memory-audit M-1 已內建）、implement 開工時選的狀態與併發核驗（照 implement）、畫狀態圖（diagram-route）、用 prototype 試狀態機設計（prototype）、修已知的狀態機 bug（debugging）、只想跑 mutation testing（mutation-testing）、多輪調優單一效能指標（hillclimb）、安全審查（security-review）、PR 審查（pr-review）。
+description: 全 repo 深度設計健檢、單模組隱含狀態機掃描，或記憶波及長尾清查。Use when 要求深度／全 repo 健檢、掃某個模組或系統的（隱含）狀態機找 bug、要求清查記憶波及長尾候選，或 implement 收尾同意跑 /deep-check。Do not use for 單票收尾檢查（implement）、每日記憶巡檢（memory-audit）或已知 bug 除錯（debugging）。
 ---
 
 <!-- 本檔在契約測試底下：python3 ~/.claude/commands/tests/test_ub_mode_grafts.py；python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py -->

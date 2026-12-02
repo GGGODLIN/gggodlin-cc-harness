@@ -3,129 +3,59 @@ name: to-tickets
 description: "Break a plan, spec, or the current conversation into tracer-bullet tickets, each declaring its blocking edges (landing in the repo's OpenSpec tasks.md or .scratch/{feature-slug}/issues/). Use when a spec or plan has converged and is ready to split into executable units — 拆 ticket / 排 task / to-tickets, or when the local pipeline reaches its ticketing stage after to-spec. Do not use for: single-step fixes too small to slice, or editing an existing ticket set (edit it directly)."
 upstream: mattpocock/skills
 upstream-path: skills/engineering/to-tickets/SKILL.md
-upstream-pinned: 49dd158
+upstream-pinned: fe3b143d813e0d9f0b22531e4e4c5f239745d643
 ---
 
 <!-- 本檔在契約測試底下：node ~/.claude/skills/implement/scripts/tests/testing-mode-contract.test.mjs && bash ~/.claude/commands/tests/failure-mode-loop-contract.test.sh -->
 
 # To Tickets
 
-Break a plan, spec, or conversation into a set of **tickets** — tracer-bullet vertical slices, each declaring the tickets that **block** it.
+將已收斂的規格、計畫或對話拆成可獨立驗證的縱向切片（tracer-bullet）票組並標明 `Blocked by` 依賴邊（先讀齊來源規格／留言，沿用領域詞彙與相關 ADR）。
 
 ## Process
 
-### 1. Gather context
+### 1. Draft slices, verification classes & readiness
 
-Work from whatever is already in the conversation context. If the user passes a reference (a spec path, an issue number or URL) as an argument, fetch it and read its full body and comments. Done when: the source spec/plan is fully in context.
+1. **Verification-shaped acceptance items（產出答案或證據而非程式碼者）必標三類並決定排程**：
+   - **Gate**：答錯會讓下游白做 → 抽成獨立前置票，block 所有依賴它的票（只貼標籤不抽前無效）。有兩種結果且決定整塊工作存廢時，當下建條件票（blocked by gate、blocking 下游），待 gate 結果決定啟用或刪除。
+   - **Confirmation**：預期為 yes 但需留證 → 實作後集中一批驗，不逐票串行。
+   - **Contract**：產出下游文件引用的樣本／量測 → 與 confirmation 合併，但須畫 blocking edge 確保早於引用它的票。
 
-### 2. Explore the codebase (optional)
+2. **Wide refactors 走 expand–contract（縱向切片的例外）**：跨多 package／大量呼叫點的機械重構（如改共用欄名或型別，單次修改會炸全庫）不硬塞縱向切片，改排三段：① **Expand**（新增新版與舊版並存，保 CI 綠）→ ② **Migrate**（按影響範圍／package 分批遷移呼叫端，每批 blocked by expand）→ ③ **Contract**（無舊呼叫端後刪舊版，blocked by 所有遷移批；若各批無法單獨綠則共用整合分支匯入終局驗收票）。
 
-If you have not already explored the codebase, do so to understand the current state of the code. Ticket titles and descriptions should use the project's domain glossary vocabulary, and respect ADRs in the area you're touching.
+3. **best-of-N 留到 `/implement` preflight 單點詢問**：除非使用者拆票時點名某票走 `best-of-N`，本步不另問（由 `/implement` preflight 對解空間寬／核心模組／難回滾票提議）。
 
-Look for opportunities to prefactor the code to make the implementation easier. "Make the change easy, then make the easy change."
+4. **核票前確認每票測試義務，不選執行順序**：每票必填 `Tests: required` 或 `Tests: waived`（沉默無效）。`required` 票寫明公開測試邊界與回歸範圍；若來源規格 `Testing Decisions` 含條件式 `P1..Pn` 不變量，將本票負責的 `Pi`、輸入域與獨立 Oracle 邊界寫入該票的 `Regression scope` 與 `Validation method`。`waived` 票只准用四個封閉代碼：`docs-only`、`generated-only`、`no-stable-seam`、`non-executable-artifact`，並在編號核票審查列出每筆豁免；僅於使用者核准後寫 `ticket-breakdown-user-approved`，後續 controller／worker 不得增改 waiver。原 TDD／回歸收尾只由 implement 開頭選本批一次，這裡不另問、不預填模式、不把回歸收尾列成 waived。
 
-### 3. Draft vertical slices
+5. **Acceptance-readiness pass（進 Step 2 前）**：
+   - 每條重要驗收項映射到 `Story <N>` 或 `Requirement: <title>`、寫明可觀察訊號，並由 `Validation method` 與 `Evidence required` 覆蓋；`Needs` 無法支援可行驗證時標 `blocked`（不標 `ready-for-agent`）。
+   - 凡涉及非同步、後端資料、第三方或跨處共用規則，寫負向驗收前先讀 `~/.claude/references/failure-mode-taxonomy.md`，走過適用分類（先看檔頭 top-2：F1 timing、F2 data shape、F3 third-party contract、F4 external failure、F5 multi-entry drift、F6 boundaries），為規格或已知入口隱含的每個不同可觀察失敗結果補條目並標 `— Failure: Fn.m`（單條涵蓋多個耦合細項可合併如 `— Failure: F2.8, F4.2`；無對應細項才用 `— Failure: Fn`），不適用類省略。風險觸及既有行為時加 must-not-change 條目；極簡票只留一條映射驗收＋精簡驗證。
+   - Done when: every important criterion is traceable and observable, no applicable probe class has an uncovered distinct failure outcome implied by the current spec or known entrypoints, applicable non-regression behavior is present, and every ready ticket has feasible validation and evidence.
 
-Break the work into **tracer bullet** tickets.
+### 2. Quiz the user
 
-<vertical-slice-rules>
+以編號清單呈現每票：**Title**、**Blocked by**、**What it delivers**、**Tests**（`required`＋邊界／回歸，或 `waived`＋封閉代碼，非執行模式）、**Validation**（方法／證據／來源映射及任何 blocked 項）。詢問粒度、blocking edges 是否正確、有無須合併或再拆，迭代至使用者核准後進 Step 3。
 
-- Each slice cuts a narrow but COMPLETE path through every layer (schema, API, UI, tests) — vertical, NOT a horizontal slice of one layer
-- A completed slice is demoable or verifiable on its own
-- Each slice is sized to fit in a single fresh context window
-- Any prefactoring should be done first
+### 3. Land the tickets
 
-</vertical-slice-rules>
-
-Give each ticket its **blocking edges** — the other tickets that must complete before it can start. A ticket with no blockers can start immediately.
-
-**Classify every verification-shaped acceptance item, because the class decides where it goes.** An item is verification-shaped when its output is an answer or a piece of evidence rather than code:
-
-- **Gate** — a wrong answer makes downstream work wasted (does the platform even support this? what does production actually have?). A gate does not belong inside the ticket it informs: pull it into its own ticket at the front of the dependency graph, blocking everything that depends on the answer. Labelling a gate without moving it forward buys nothing.
-- **Confirmation** — the answer is expected to be "yes" and you need the evidence. These batch into one pass after the code is complete. Running them ticket-by-ticket serializes the chain to prove things you already believe.
-- **Contract** — produces samples or measurements that a later artifact quotes (a handoff doc, an acceptance spec). Batch with the confirmations, but "after the code" must still be *before* the ticket that quotes them — draw that blocking edge.
-
-Done when: every verification-shaped acceptance item carries one of the three labels, and every gate sits in its own ticket that blocks whatever it informs.
-
-**A gate with two possible answers can produce a conditional ticket.** When the answer decides whether a whole body of work exists at all (upgrade needed or not, migration needed or not), write that work as a ticket now, marked conditional on the gate's outcome, blocked by the gate and blocking whatever it would gate. The gate's result then either activates it or deletes it — no mid-flight replanning, and no work spent on a branch that turned out not to exist.
-
-**best-of-N is asked once at `/implement` preflight rather than during ticket slicing.** N parallel implementations cost N times the tokens and only help where objective tests can eliminate broken candidates; `/implement` preflight is the single place that proposes `best-of-N` for wide-solution-space / core-module / hard-to-rollback tickets (where `best-of-n-implement.js` filters by candidate test status and passes each survivor's approach summary plus diff to the judge), unless the user already named a ticket for `best-of-N` during breakdown.
-
-**Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change — rename a column, retype a shared symbol — whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket — green is promised only there.
-
-**核票前確認每票測試義務，不選執行順序。** Every ticket carries `Tests: required` or `Tests: waived`; silence is invalid. Required 票寫明公開測試邊界與已確認需維持的回歸行為，不要求此時決定何時寫測試；如果來源規格的 `Testing Decisions` 含有條件式 `P1..Pn` 不變量，拆票時將該票負責的 `Pi`、適用輸入域與獨立 Oracle 邊界一併寫入該 required 票的 `Regression scope` 與 `Validation method`（讓只讀單票的 worker 拿得到契約）。Waived tickets use one closed reason code — `docs-only`, `generated-only`, `no-stable-seam`, or `non-executable-artifact`. Show every waiver in the numbered breakdown review. Write `ticket-breakdown-user-approved` only after the user approves that one-round breakdown; implement controllers and workers preserve the test obligation and may not add or change a waiver later. 原 TDD／回歸收尾只由 implement 開頭選本批一次，這裡不另問、不預填模式、不把回歸收尾列成 waived。Then continue to the acceptance-readiness pass below.
-
-**Run a lightweight acceptance-readiness pass before step 4.** For every important acceptance criterion, map it directly to `Story <N>` or `Requirement: <title>`, state an observable signal, and cover it in the ticket's Validation method and Evidence required. Unhappy paths come from the failure-mode probe table, not from imagination: if the ticket has any async action, backend data, third party, or a rule that also lives elsewhere, read `~/.claude/references/failure-mode-taxonomy.md` before writing its negative criteria, walk the classes that apply (checking the header's top-2 classes first; F1 timing, F2 data shape, F3 third-party contract, F4 external failure, F5 multi-entry drift, F6 boundaries), and cover every distinct observable failure outcome implied by the current spec or known entrypoints, tagging each criterion with its sub-item ID `— Failure: Fn.m` (when one concrete behavioral criterion covers multiple coupled sub-items, combine their tags on that single bullet such as `— Failure: F2.8, F4.2` instead of splitting duplicate prose; class-level `— Failure: Fn` remains accepted only when no sub-item fits); skip classes the ticket has no surface for. Why: a generic "add an unhappy path" produced single-action failures (API error → Alert) on 33 real tickets while every post-ship fix was a state transition or a real-data shape nobody had listed, and a one-tag-per-class quota stops after the easiest check while leaving distinct failure outcomes in the same class uncovered. Add a must-not-change criterion when the slice risks existing behavior. If the ticket's Needs cannot support a feasible validation method, mark it blocked rather than `ready-for-agent`. Keep trivial tickets to one source-mapped criterion plus concise validation/evidence; omit inapplicable negative or non-regression bullets instead of adding ceremony. Done when: every important criterion is traceable and observable, no applicable probe class has an uncovered distinct failure outcome implied by the current spec or known entrypoints (a single `— Failure: Fn.m` or `Fn` tag does not satisfy a class when a second distinct outcome on this ticket remains omitted), applicable non-regression behavior is present, and every ready ticket has feasible validation and evidence.
-
-### 4. Quiz the user
-
-Present the proposed breakdown as a numbered list. For each ticket, show:
-
-- **Title**: short descriptive name
-- **Blocked by**: which other tickets (if any) must complete first
-- **What it delivers**: the end-to-end behaviour this ticket makes work
-- **Tests**: required 與公開測試邊界／回歸保護範圍，或 waived 與封閉理由；不是本批執行模式
-- **Validation**: the method/evidence and source mapping for important criteria, including any blocked validation
-
-Ask the user:
-
-- Does the granularity feel right? (too coarse / too fine)
-- Are the blocking edges correct — does each ticket only depend on tickets that genuinely gate it?
-- Should any tickets be merged or split further?
-
-Iterate until the user approves the breakdown. Done when: the user has approved. Then continue to step 5.
-
-### 5. Land the tickets
-
-**Repo has an OpenSpec scaffold** (`openspec/AGENTS.md`, `openspec/changes/`, or `openspec/specs/` exists) → append the tickets to the change's `openspec/changes/<change-name>/tasks.md`, one `## <NN> — <title>` section per ticket in dependency order (blockers first), each section using the per-ticket template fields below. End the file with a `## Verification Log` section (empty at first) — implementation-time Minor findings land there, not in any tool-owned workspace. Done when: every approved ticket has a section and the Verification Log section exists.
-
-**No OpenSpec scaffold** (no `openspec/` directory, or `openspec/` contains only `decisions/` / `glossary*` from `domain-modeling` without `AGENTS.md`, `changes/`, or `specs/`) → write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order. Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket template — one ticket per file, never a single combined file. Done when: every approved ticket has a file.
-
-Before handing off, check ticket fields once with the same parser /implement will use: `MATT_TDD_ROOT=$(mktemp -d) node ~/.claude/skills/implement/scripts/tdd-policy.mjs init --session check --run check --tickets <canonical-ticket-set>`；scratch 傳完整 `.scratch/<feature-slug>/issues/`，OpenSpec 傳該 change 的 `tasks.md`。這份隔離暫存 manifest 只檢查欄位，不是正式 run、不替使用者選模式；省略模式旗標的舊相容值不可當成開工批准。A non-zero exit names the ticket and field to fix (`Test waiver:` with a closed reason and `Test waiver approved:`). 舊票 `TDD:`／`TDD seam:`／`TDD waiver:`／`TDD waiver approved:` 一族仍接受；單票不能混用兩族。Done when: the command prints `ticket_count` equal to the approved number of tickets.
-
-Ticket sections/files are **ordered** blockers-first; **execution** follows the frontier — any ticket whose blockers are all done, which for a purely linear chain means top to bottom — and execution is /implement's job. Hand off there.
-
-Do NOT close or modify any parent issue or Asana card — cards stay card-level SSOT; tickets are plan-level artifacts.
+- **有 OpenSpec 骨架**（存在 `openspec/AGENTS.md`、`openspec/changes/` 或 `openspec/specs/`）→ 依 blockers-first 寫入 `openspec/changes/<change-name>/tasks.md`（每票 `## <NN> — <title>` 含下方欄位），檔尾必加空白 `## Verification Log`。
+- **無 OpenSpec 骨架**（無 `openspec/`，或僅有 `domain-modeling` 的 `decisions/`／`glossary*`）→ 每票獨立寫 `.scratch/<feature-slug>/issues/<NN>-<slug>.md`（`01` 起編，禁合併單檔）。
+- **交接前用 parser 驗欄位一次**：跑 `MATT_TDD_ROOT=$(mktemp -d) node ~/.claude/skills/implement/scripts/tdd-policy.mjs init --session check --run check --tickets <canonical-ticket-set>`（scratch 傳 `.scratch/<feature-slug>/issues/`，OpenSpec 傳 `tasks.md`），僅驗欄位不當正式 run 或開工批准；非 0 照錯誤修正（舊 `TDD:` 欄位族仍相容但單票不能混用兩族），確認印出 `ticket_count` 等於核准票數。
+- 禁關閉或修改父 issue／Asana 卡片（卡片是卡層 SSOT，票組是 plan 層產物）；依 frontier 交給 `/implement` 執行。
+- 避寫易過時的檔案路徑與程式碼片段（例外：prototype 產出比散文精確的決策片段如 state machine／schema 可精簡內嵌並標註來源）。
 
 <local-ticket-template>
-
 # {{NN}} — {{Ticket title}}
 
-**What to build:** the end-to-end behaviour this ticket makes work, from the user's perspective — not a layer-by-layer implementation list.
-
-**Blocked by:** the numbers/titles of the tickets that gate this one, or "None — can start immediately".
-
-**Status:** `ready-for-agent` when every important criterion has a feasible validation method; otherwise `blocked — validation method unresolved`
-
-**Needs:** whatever an acceptance item requires before it can be checked at all — real store or account, VPN, running REPL or dev server, browser session, a teammate's answer — or "None — a worker can check every item unaided". Written per ticket so /implement sees the setup cost before dispatching into it, rather than a worker discovering it mid-flight.
-
-**Validation method:** the smallest feasible check that covers every important acceptance criterion — test, command, inspection, or manual observation
-
-**Evidence required:** the exact observable output, state, artifact, or receipt that proves those criteria passed
-
+**Parent (optional):** 父 issue 標題與追蹤器連結（來源非既有 issue 時省略）。
+**What to build:** 使用者視角端到端行為（非分層待辦清單）。
+**Blocked by:** 依賴票號／標題，或 `None — can start immediately`。
+**Status:** `ready-for-agent` 或 `blocked — validation method unresolved`
+**Needs:** 驗證前置資源（真帳號／VPN／dev server／瀏覽器／同事回覆），或 `None — a worker can check every item unaided`。
+**Validation method:** 覆蓋全部重要驗收的最小可行檢查
+**Evidence required:** 證明通過的確切可觀察輸出／狀態／收據
 **Tests:** `required` or `waived`
-
-Required tickets:
-
-**Test seam:** the public interface where approved behaviour is observed
-
-**Regression scope:** 已確認需維持的行為與本次不可改壞的既有行為；引用下方驗收來源，不保存任意實作細節
-
-Waived tickets:
-
-**Test waiver:** `docs-only`, `generated-only`, `no-stable-seam`, or `non-executable-artifact`
-
-**Test waiver approved:** `ticket-breakdown-user-approved`
-
-- [ ] {{Observable acceptance criterion 1}} — Source: {{Story N | Requirement: title}}
-- [ ] {{Observable acceptance criterion 2}} — Source: {{Story N | Requirement: title}}
-
+Required → **Test seam:** 公開觀察邊界 ｜ **Regression scope:** 需維持行為與不可改壞既有行為（引驗收來源，不鎖實作細節）
+Waived → **Test waiver:** `docs-only` | `generated-only` | `no-stable-seam` | `non-executable-artifact` ｜ **Test waiver approved:** `ticket-breakdown-user-approved`
+- [ ] {{Observable acceptance criterion}} — Source: {{Story N | Requirement: title}}
 </local-ticket-template>
-
-In either form, avoid specific file paths or code snippets — they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts — not a working demo, just the important bits.
-
-## 踩過的坑
-
-- 2026-07-28 fork 時刪掉上游的 real-tracker publish 分支（GitHub/Linear issue 發布）：本 stack 的 Asana 維持卡層 SSOT、plan 層 ticket 一律 openspec tasks.md 或 .scratch 本地檔。要恢復看 upstream 原文。
-- 2026-07-28 Self-Verify 段評估不加：step 4 Quiz the user 本身就是人審 checkpoint、產出再過一層 LLM rubric 是重複。
-- 2026-08-12 第二輪三張實作票都沒有顯式 TDD 分類，0/3 接線成功；分類必須前移到使用者核准 ticket breakdown 的時刻，否則 implementer 能把沉默直接解讀成跳過。第一版又把分類膨脹成命令、輸出、路徑與收據引擎，獨立 review 判定過度工程且擴大執行面；現只保留 required／waived 決策與 waiver 核准。

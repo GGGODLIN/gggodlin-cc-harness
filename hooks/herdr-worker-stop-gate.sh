@@ -57,16 +57,42 @@ SAME_LIMIT="${HERDR_STOP_GATE_LOOPGUARD_SAME:-3}"
 TOTAL_LIMIT="${HERDR_STOP_GATE_LOOPGUARD_TOTAL:-6}"
 
 exec 3<&0
+# Omit -S: Homebrew Python 3.14 slows down ~2x under -S; keep -I isolation and
+# postponed annotations so /usr/bin/python3 (3.9.6) also executes cleanly.
 python3 -I - "$HC_TERMINAL_ID" "$HC_BIN" "$LOG_PATH" "$LOOPGUARD_DIR" "$SAME_LIMIT" "$TOTAL_LIMIT" <<'PY'
-import json
+from __future__ import annotations
+
 import os
+
+
+def read_stop_payload() -> dict | None:
+  try:
+    with os.fdopen(3, "r", encoding="utf-8", errors="replace") as payload_fh:
+      raw = payload_fh.read()
+    # An unescaped JSON Stop event must contain this literal. Parse escaped input too.
+    if '"Stop"' not in raw and "\\" not in raw:
+      return None
+    import json
+
+    payload = json.loads(raw)
+  except (OSError, ValueError):
+    return None
+  if not isinstance(payload, dict) or payload.get("hook_event_name") != "Stop" or payload.get("agent_id"):
+    return None
+  return payload if str(payload.get("session_id") or "") else None
+
+
+# Only load Herdr and loopguard support for a main-session Stop.
+payload = read_stop_payload()
+if payload is None:
+  raise SystemExit(0)
+
+import json
 from pathlib import Path
 import re
-import shlex
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 hc_parent, hc_bin, log_path_s, loopguard_dir_s, same_limit_s, total_limit_s = sys.argv[1:7]
@@ -91,6 +117,7 @@ TRAILING_Q_RE = re.compile(r"[?？][\"'」』）)*_\s]*$")
 AGENT_APPS = {"claude-code", "claude", "codex", "pi"}
 SHELL_APPS = {"zsh", "bash", "sh", "fish", "-zsh", "-bash", "-sh", "-fish"}
 WORKING_STATES = {"working", "starting", "running"}
+V2_WAITABLE_STATES = WORKING_STATES | {""}
 STOPPED_WATCHABLE = {"idle", "done"}
 STOPPED_ATTENTION = {"blocked", "error"}
 
@@ -235,6 +262,8 @@ def read_guard_dict(path: Path) -> dict:
 
 
 def write_guard_atomic(lg_dir: Path, dest: Path, data: dict) -> bool:
+  import tempfile
+
   wfd, tmp_path = -1, ""
   try:
     wfd, tmp_path = tempfile.mkstemp(prefix=".herdr-stop-lg.", dir=str(lg_dir))
@@ -299,6 +328,8 @@ def load_ps_text() -> str:
 
 
 def split_cmd_tokens(cmd: str) -> list[str]:
+  import shlex
+
   try:
     return shlex.split(cmd)
   except ValueError:
@@ -329,9 +360,9 @@ def parse_watcher_line(line: str, excluded_pids: set[int]) -> dict | None:
   }
 
 
-def read_watchers() -> list[dict]:
+def read_watchers(process_lines: list[str]) -> list[dict]:
   excluded = {os.getpid(), os.getppid()}
-  parsed = [parse_watcher_line(ln, excluded) for ln in load_ps_text().splitlines()]
+  parsed = [parse_watcher_line(ln, excluded) for ln in process_lines]
   return [w for w in parsed if w is not None]
 
 
@@ -451,10 +482,10 @@ def parse_hc_wait_target(tokens: list[str], *, stop_at_env: bool = False) -> str
   return positional[0] if len(positional) == 1 else None
 
 
-def read_attributable_hc_waits(session_id: str) -> set[str]:
+def read_attributable_hc_waits(process_lines: list[str], session_id: str) -> set[str]:
   excluded = {os.getpid(), os.getppid()}
   candidates: list[tuple[int, str]] = []
-  for line in load_ps_text().splitlines():
+  for line in process_lines:
     if "wait" not in line or "hc" not in line:
       continue
     parts = line.strip().split(None, 1)
@@ -495,6 +526,9 @@ def fetch_v2_seat_addrs(children: list[dict]) -> set[str]:
     addr = raw_addr.strip() if isinstance(raw_addr, str) else ""
     if addr and isinstance(lbls, dict) and lbls.get("seat_dispatch") == "v2":
       v2.add(addr)
+  # A label query can only add information for children still missing a v2 match.
+  if all(str(t.get("address") or "").strip() in v2 for t in children):
+    return v2
   ls_v2 = run_hc_json(["ls", "--label", "seat_dispatch=v2", "--json"], 2)
   terminals = ls_v2.get("terminals") if isinstance(ls_v2, dict) else None
   if isinstance(terminals, list):
@@ -522,7 +556,7 @@ def classify_v2_child(t: dict, waited_targets: set[str]) -> tuple[list[str], str
   if (agent in SHELL_APPS) and (turn > 0):
     return [safe_addr, "v2_exited_to_shell"], f"{safe_addr}（{safe_name}：已退回 {clean_label(agent, 'shell')}，turn={turn}，請讀畫面後 hc kill/rm 關閉）"
   waited = (addr_raw in waited_targets) or (name_raw in waited_targets)
-  if st in WORKING_STATES or st == "":
+  if st in V2_WAITABLE_STATES:
     if waited:
       return None
     kind = "v2_working_unwaited" if st in WORKING_STATES else "v2_unreported_unwaited"
@@ -552,18 +586,6 @@ def classify_child(t: dict, watchers: list[dict]) -> tuple[list[str], str] | Non
   if (agent not in AGENT_APPS) and (st not in (WORKING_STATES | STOPPED_WATCHABLE | STOPPED_ATTENTION)):
     return None
   return classify_agent_state(safe_addr, safe_name, st, has_watcher(watchers, addr_raw, name_raw))
-
-
-def read_stop_payload() -> dict | None:
-  try:
-    with os.fdopen(3, "r", encoding="utf-8", errors="replace") as payload_fh:
-      raw = payload_fh.read()
-    payload = json.loads(raw) if raw.strip() else {}
-  except (OSError, ValueError):
-    return None
-  if not isinstance(payload, dict) or payload.get("hook_event_name") != "Stop" or payload.get("agent_id"):
-    return None
-  return payload if str(payload.get("session_id") or "") else None
 
 
 def emit_decision(session_id: str, pairs: list[tuple[list[str], str]]) -> None:
@@ -603,10 +625,33 @@ def emit_decision(session_id: str, pairs: list[tuple[list[str], str]]) -> None:
   print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
 
 
-def main() -> None:
-  payload = read_stop_payload()
-  if payload is None:
-    return
+def _needs_watchers(children_by_type) -> bool:
+  for t, is_v2 in children_by_type:
+    if is_v2:
+      continue
+    agent = str(t.get("agent") or "").strip()
+    if agent in SHELL_APPS and extract_turn_int(t.get("turn")) > 0:
+      continue
+    st = extract_status_state(t.get("status"))
+    if st in WORKING_STATES or st in STOPPED_WATCHABLE:
+      return True
+  return False
+
+
+def _needs_v2_waits(children_by_type) -> bool:
+  for t, is_v2 in children_by_type:
+    if not is_v2:
+      continue
+    agent = str(t.get("agent") or "").strip()
+    if agent in SHELL_APPS and extract_turn_int(t.get("turn")) > 0:
+      continue
+    st = extract_status_state(t.get("status"))
+    if st in V2_WAITABLE_STATES:
+      return True
+  return False
+
+
+def main(payload: dict) -> None:
   session_id = str(payload["session_id"])
   children = fetch_live_children()
   if children is None:
@@ -619,12 +664,15 @@ def main() -> None:
     append_audit("ALLOW_QUESTION", session_id, [])
     return
   v2_addrs = fetch_v2_seat_addrs(children)
-  watchers = read_watchers() if any(str(t.get("address") or "").strip() not in v2_addrs for t in children) else []
-  waited_targets = read_attributable_hc_waits(session_id) if v2_addrs else set()
+  children_by_type = [(t, str(t.get("address") or "").strip() in v2_addrs) for t in children]
+  check_watchers = _needs_watchers(children_by_type)
+  check_waits = _needs_v2_waits(children_by_type)
+  process_lines = load_ps_text().splitlines() if check_watchers or check_waits else []
+  watchers = read_watchers(process_lines) if check_watchers else []
+  waited_targets = read_attributable_hc_waits(process_lines, session_id) if check_waits else set()
   pairs = []
-  for t in children:
-    addr = str(t.get("address") or "").strip()
-    item = classify_v2_child(t, waited_targets) if addr in v2_addrs else classify_child(t, watchers)
+  for t, is_v2 in children_by_type:
+    item = classify_v2_child(t, waited_targets) if is_v2 else classify_child(t, watchers)
     if item is not None:
       pairs.append(item)
   if not pairs:
@@ -633,7 +681,6 @@ def main() -> None:
   emit_decision(session_id, pairs)
 
 
-if __name__ == "__main__":
-  main()
+main(payload)
 PY
 exit 0

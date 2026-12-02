@@ -9,181 +9,92 @@ description: Use when answering a factual question about a named repo, package, 
 
 涉及**事實**的問題預設**先查證再回答**，不要用訓練資料編。
 
-## 觸發條件（符合任一即 invoke）
+## 觸發與來源選路
 
-- 具體 repo / 專案 / 套件 / library / framework / SDK
-- API / CLI 用法、版本、release notes、deprecation
-- 公司、產品、人物、市場近況
-- 任何「現狀」「最新」「最近」「這個 X 怎麼用」類問題
-- 混合題（框架 + 事實）→ 先查事實部分，再套框架
-
-**不觸發**：純框架 / 原則 / 設計模式 / 概念解釋（用訓練知識即可）。
+**觸發**：具體 repo／套件／SDK／API／CLI／版本／deprecation／公司／產品／人物／市場近況，或「現狀／最新／怎麼用」題（混合題先查事實再套框架）。**不觸發**：純概念／設計模式解釋。
 
 ## 來源選路：先分最新外部題與個人歷史
 
-0. **跨本機對照的開放式研究才問 sharpen**：只有當需求是一兩句開放式研究、**同時涉及本機設定或既有專案對照**（例如「看這篇指南並檢查我的設定要不要改」「對照我的環境評估這套做法」），而且這輪還沒跑過 sharpen、使用者也沒說直接查時，才在開查前問一句：「要不要先跑 /sharpen（唯讀查到底，再帶發現回來對齊）？我推薦跑，因為〈一句理由〉。」然後等答案：同意就叫用 `Skill(sharpen)`，不同意就接下面第 1 步直接查。單純看外部連結／貼文／文章、單一 repo 初探、單一事實查證、個人歷史回顧、已給明確查證點，或任何你判斷「推薦不跑」的題目，一律**不問、不等回覆**，直接接下面第 1–3 步開查。
-1. 如果是最新外部事實查核或外部探索，就直接接「外部工具分流」，用網路搜尋、第一手來源或已配置的外部查詢工具。本機 memory、wiki、session、報告與歷史收錄不作探索入口，也不作搜尋失敗的替代；收錄內容無法代表最新外部資訊。
-2. 如果同時問「我能不能用」，就並行讀目前帳號、設定或即時資格回應；「我的」不因此觸發個人歷史檢索。外部功能現況與本人資格分開舉證。
-3. 如果是個人歷史、既有決策或經驗回顧，就接「個人資料層」。混合題只對回顧部分查本機紀錄，最新外部部分仍走第 1 步。
-
-完成條件：每個待答問題已分到外部現況、本人現況或個人歷史，選定來源後再查詢。
+0. **跨本機對照的開放式研究才問 sharpen**：僅限一兩句開放式研究且**同時對照本機設定或既有專案**、本輪未跑過 sharpen 且使用者未說直接查時，先問「要不要先跑 /sharpen（唯讀查到底，再帶發現回來對齊）？我推薦跑，因為〈一句理由〉。」同意則叫 `Skill(sharpen)`，否則直查；單純外部文章／repo／單一事實／個人歷史／明確查證點一律不問直接開查。
+1. 如果是最新外部事實查核或外部探索，直接接「外部工具分流」；本機 memory、wiki、session、報告與歷史收錄不作探索入口，也不作搜尋失敗的替代。
+2. 如果同時問「我能不能用」，並行讀目前帳號、設定或即時資格回應；「我的」不因此觸發個人歷史檢索，外部現況與本人資格分開舉證。
+3. 如果是個人歷史、既有決策或經驗回顧，接「個人資料層」；混合題僅回顧部分查本機。
 
 ### 個人資料層（只用於歷史／決策／經驗回顧）
 
-- **wiki** (`~/.claude/wiki/`): 個人經驗／偏好／踩過的坑
-  - 寫/改 entity 前：(1) `cat ~/.claude/wiki/_schema.md` 確認格式 (2) `grep -ri "<keyword>" ~/.claude/memory/` 撈既有 reference / project / feedback memory，不要只憑當次對話
-- **session memory** (`~/.claude/memory/`, canonical 由 `autoMemoryDirectory` setting 指定): hand-curated reference / project / feedback / user 4 類 .md + 兩層 index 結構（MEMORY.md + `_index_*.md` cluster files，2026-05-07 起）
-  - Step 0：**query 要回顧個人歷史（「我之前 X 怎處理」「我有沒有寫過」）→ 並行查 wiki 與 memory**，用既有散文／session 檢索路由列出 hit file，補捕 MEMORY.md 沒列 pointer 但 file 還在的 standalone reference。只有「我的 X setup」「我這台機器」時，依上一段讀目前設定，不啟動本段。
-  - Step 1：`cat ~/.claude/memory/MEMORY.md` 看索引（含 `### Cluster indexes` + `### Standalone reference` 兩段）
-  - Step 2：MEMORY.md 看到相關 cluster pointer → `Read ~/.claude/memory/_index_<topic>.md` 看 sub-entries
-  - Step 3：drill 進具體 topic file 取細節（**注意**：cluster index 內每 entry 的 1 行 description 通常已足夠形成 informed opinion，不要無腦 Read 對應 topic file 浪費 context）
-  - Cluster 結構是動態的（每次重新 `ls _index_*.md` 拿當下狀態，不要記住固定 cluster list），規則見 `feedback_memory_cluster_maintenance.md`
+- 並行查 `~/.claude/wiki/` 與 `~/.claude/memory/`（用既有散文／session 檢索路由；問目前機器／setup 讀即時設定，不走本段）。
+- Memory 採動態兩層索引（`MEMORY.md` → `_index_*.md` → 具體檔，1 行摘要夠判就別展開全檔；規則見 `feedback_memory_cluster_maintenance.md`）。寫／改 wiki entity 前讀 `~/.claude/wiki/_schema.md` 並 grep memory。
 
 ### 外部工具分流
 
-針對問題核心選工具，不要泛泛「搜相關資料」：
-
 | 問題類型 | 工具 |
 |---|---|
-| SDK / library 用法 | Context7 (`mcp__context7__*`) |
-| GitHub repo / issue / PR | `gh` CLI |
-| 套件（npm / pypi / crates） | registry search 或 WebSearch |
-| 市場 / 人物 / 公司動態 | WebSearch、Exa |
-| X／Twitter 熱點、關鍵字或帳號動態探索 | `bash ~/.claude/scripts/x-search.sh "<query>"`（預設走本機 Grok `x_search` 探索並附 URL、失敗自動退本機 Apify；拿到候選貼文 URL 後接下方「URL 內容抓取」以 X／Twitter 抓取退路（見 WIRING.md「非官方內容抓取」）核對原文，不用 LCU 硬刷 `x.com/search` 或 `site:x.com`） |
+| SDK／library | Context7（`mcp__context7__*`） |
+| GitHub repo／issue／PR | `gh` CLI |
+| 套件／市場／人物／公司 | registry search、WebSearch、Exa |
+| X／Twitter 熱點或帳號探索 | 🔌 接線點：非官方內容抓取 — 見 WIRING.md |
 | 深度多輪研究 | `Skill(deep-research)` 或 `Workflow({name:"deep-research-paced"})` |
 
-分流後，如果本次研究需要社群評價、實際使用經驗、跨平台評論或公開網頁資料，且 Monid 能補上資料缺口，就在任何 Monid 呼叫前讀 [Monid 贈額試用](references/monid-opt-in.md)。使用者已批准在剩餘原始贈額內跨任務直接使用，不逐次詢問；照 reference 查價、核餘額，贈額不足就退出並移除入口。不為耗贈額增加查詢；當次拒用、資料已足或不需外查時沿原路。下方搜尋配對、正文抓取與來源核對規則照常適用。
 
-### 搜尋 layer：同 query 一輪 nav + WS（2026-06-01 結案保留，agent_type 範圍化）
+### 搜尋 layer：同 query 配對 LCU Google SERP + WebSearch
 
-任何「給 query 找 URL」場景，一輪搜尋保留同 query 的 **LCU Google SERP + WebSearch**：
+main 與 `parallel-search` 受 `~/.claude/hooks/websearch-parallel-enforce.sh` 強制（其餘 fan-out subagent 豁免）：
+1. 先用 `mcp__lcu__js` 建分頁導航 `https://www.google.com/search?q=<URL-encoded query>` 並讀回真實結果（只印 URL 不算；失敗停止回報，不自動啟動 OBU、Cua 或 Agent Chrome）。
+2. 確認無 `isError` 後，在**下一則訊息**以相同 query 呼叫 `WebSearch`（1 次 nav 給 1 張同 query ticket；被擋不扣 ticket；同 query 重跑 WS 需補新 nav）。
+3. 比對兩邊結果並只關自建分頁。
 
-1. 依目前 LCU server 的 initialization instructions 與 tool descriptors，在 `mcp__lcu__js` 建立自己的 Google 搜尋分頁。`createBrowserTab`／`goto` 操作碼保留完整的 `https://www.google.com/search?q=<URL-encoded query>` 字面值，實際導航並讀回頁面；只印 URL 不算搜尋。
-2. 確認 LCU provider 沒有 isError，且頁面讀回有可用的搜尋結果，再在另一則訊息 call `WebSearch`，query 使用同一個原字串。未載入／失敗時停止並回報，不自動啟動 OBU、Cua 或 Agent Chrome。
-3. 交叉比對兩份真實結果；收尾只關自己的搜尋分頁，不處理使用者其他分頁。正式 host 的 Stop／SubagentStop 收尾不代替成功讀頁的證據。
-
-LCU 只改變 browser 入口；不取消同 query 配對、官方來源核對或成功 ticket 的要求。
-
-**規則（2026-05-11 ticket model）**：
-
-- 每張 nav 給一張 query-specific ticket，每次成功 WebSearch 消耗一張同 query ticket
-- **順序**：先 navigate 再 WebSearch（不是嚴格同 message 並行 — `PreToolUse` hook fire 時 nav 必須已寫進 transcript，所以拆兩個 message 比較穩）
-- **被 block 的 WS 不消耗 ticket**（retry-friendly：補 nav 後可直接 retry 同 query WS）
-- **同 query 跑兩次成功 WS 會被擋**（結果一樣浪費 quota；要再跑請補新 nav 表達明確意圖）
-- **不同 query 不共用 ticket**（每個 query 自己配對自己的 nav）
-
-**強制範圍（2026-06-01 結案）**：hook 只硬擋兩種 context — **main session** 跟 **`parallel-search` agent**；其他所有 fan-out subagent（deep-research-paced 的 Search / Verify agent 等）一律**豁免**、WebSearch 自由（否則上百個平行小兵被迫各開 chrome 會塞爆真實瀏覽器，實證見 trial review）。
-
-**派 subagent 做配對搜尋 → 用 `parallel-search` agent**：`Agent(subagent_type:'parallel-search')` 或 workflow `agent(prompt, {agentType:'parallel-search'})`。丟一個 query，它用自己的正式 LCU 呼叫讀 Google SERP，再把 SERP + WebSearch 兩段原始結果並列回來、自己關分頁，**不合成留給呼叫者**。如果目前 session 的工具列表本身沒有 `WebSearch`（例如在第三方 vendor runtime 下），則不派 `parallel-search`（因其內部呼叫 `WebSearch` 一樣不可用），直接由呼叫者走已配置的搜尋 API 搭配正式 LCU；如果派工後端無法提供正式 LCU MCP 與 host identity，就沿用可提供這些能力的原生 subagent 路徑；兩者都不可用時停止並回報，不用 Bash shared-client 假造正式接線。
-
-Hook: `~/.claude/hooks/websearch-parallel-enforce.sh`（agent_type gate：main + `parallel-search` 強制、其餘 subagent 豁免；subagent 走 `agent_id` → 自己 transcript 的 redirect）。覺得不好用 → 移除 `settings.json` PreToolUse `WebSearch` matcher。
-
-SERP 抽取 JS pattern 跟試用背景見 `~/.claude/memory/reference_search_tool_comparison_2026_05_10.md` + `feedback_websearch_misses_official_docs.md` + `feedback_parallel_decision_by_structural_failure.md`。
+派單筆配對搜尋可用 `Agent(subagent_type:'parallel-search')`（並列回原始結果不合成）；若當前 runtime 無 `WebSearch` 則改由呼叫者以現有搜尋 API 配正式 LCU，後端無正式 LCU 時用原生 subagent 或停報，禁 Bash shared-client 假造。
 
 ### URL 內容抓取
 
-先看這次抓頁面要拿來做什麼，再選工具。`WebFetch` 回的不是原文：頁面先交給小模型照你的 prompt 改寫成回答。它回 200、讀起來通順，細節卻可能被改掉或漏掉（實例：從相對日期推錯年份、讀錯表格欄位、憑空加一段「官方回應」），而且這種錯不會命中下面任何退路條件——「回傳看起來完整」不是判斷依據。
+`WebFetch` 經小模型改寫非原文，**只做導航**（找連結／確認頁面在），要讀正文或引用數字／日期／原句必抓原件存檔再 Read（長文先 `grep -n '^#'` 分段讀）。4xx/5xx、403、亂碼、`<200` 字或 JS 殼頁**強制 fallback**，禁直接回「抓不到」。
 
-**先判斷是否為 X／Twitter 單篇貼文或長文連結**（含 `/status/`、`/article/`、`/thread/`；包含使用者直接交付與搜尋找到的貼文 URL）：
-
-1. 預設先跑無頭腳本存檔後 Read（X／Twitter 抓取退路見 WIRING.md「非官方內容抓取」，可免開瀏覽器一次取回貼文原文、推文掛載 X 長文全部段落、引用貼文、留言串與 `pbs.twimg.com` 原圖網址；若需判讀貼文附圖，直接下載 `Media` 段列出的原圖後 Read）：
-   ```bash
-   # 執行 X／Twitter 抓取退路並存檔至 <scratchpad>/<名稱>.md（見 WIRING.md「非官方內容抓取」）
-   ```
-   若起點尚無單篇 URL、要先探索 X 上的話題熱點或某帳號近期發言（加 `--handle <user>`、`--from <YYYY-MM-DD>`），先執行 `bash ~/.claude/scripts/x-search.sh "<query>" > "<scratchpad>/x-search.md"` 存檔後 Read；預設 Grok `x_search` 模式的輸出經過模型整理（與 `WebFetch` 同理非資料庫原件），凡是要寫進答案的具體貼文數字、引文或宣稱，必拿其列出的貼文 URL 接回上方 X／Twitter 抓取退路核對第一手原文。
-2. 如果 X／Twitter 抓取退路回 exit `75`/`1`（例如 `/i/article/` 獨立編號長文無對應推文 ID、受保護貼文，或雙無頭通道皆失敗），或 Read 後確認仍缺研究所需內容（如長文截斷、需操作互動介面或觀看推文內嵌影片畫面），才升級以正式 LCU MCP（`mcp__lcu__js`）開任務分頁補讀；只操作任務指定或自己建立的分頁。
-3. 完成條件：已逐一核對研究所需的每則目標貼文正文、程式碼、附圖與外部連結皆從第一手原件讀到，缺少的項目已明寫缺口（不以 exit 0 或頁面載入成功當作完整；LCU 不可用時停止並回報，登入、CAPTCHA 與核准照既有權限邊界處理）。完成後接外部連結來源查證，答案成稿後接「交付前 inline 自查（R1–R3）」。
-
-**公開 HTML 研究頁（文章、產品官網、HTML 文件／表格）預設先用 Context.dev Scrape API**，取得 Markdown 後再查證與分析。它不必開瀏覽器、subagent 與腳本都能呼叫，且保留表格結構。先分流：需要本人登入狀態、庫存或視覺／互動的頁面走正式 LCU；Reddit 沿用專用腳本；官方原生 Markdown 直接讀；直接交付的 X 研究連結走上方路線。日報／workflow 的既有批次腳本不因這條研究規則自動改接服務。
-
-1. 透過包裝腳本抓取並存檔（內建本機 2-slot `flock` 並行鎖避免平行 subagent 撞免費方案 2 並行上限，程序內讀 `~/.config/context-dev/api-key` 與 `~/.config/firecrawl/api-key` 不回顯 key，並攔截 `< 200` 字或錯誤／驗證頁 stub 自動退 Firecrawl `/v2/scrape`）：
-   ```bash
-   python3 ~/.claude/scripts/context-dev-scrape.py "<url>" "<scratchpad>/<名稱>.md"
-   ```
-   需要現況時加 `--fresh`（同時對 Context.dev 設 `maxAgeMs: 0`、對 Firecrawl 設 `maxAge: 0`）；輸出 JSON 的 `cache_status` 為 `hit` 時不宣稱即時抓取。腳本只收公開 `http(s)` URL，不帶 cookies、自訂 header 或私人檔案，也不選 Firecrawl Summary／Query／模型 JSON extraction（避免多扣點數）。
-2. 確認印出 JSON 的 `ok` 為 `true`、`final_url` 對應本次 URL（允許已確認的官方重新導向），再 Read `.md` 檔，核對研究所需正文、程式碼、表格條件與來源連結。內文只剩開頭一句加「…」或出現登入／訂閱提示，代表要登入才看得到，直接改走正式 LCU（不重跑 Firecrawl 或網址抓取退路，因三者都只拿得到截斷版，2026-10-20 對照實測）。
-3. 如果腳本非 0 退出（Context.dev 與 Firecrawl 皆失敗、額度不足或被短 stub 閘門攔下；亦可在第 1 步加 `--with-fallback` 直接串接），或 `.md` 仍缺研究所需內容，就接下方網址抓取退路（見 WIRING.md「非官方內容抓取」）；把 `attempts` 記清楚，不手寫裸 `curl` 重複扣額重試。腳本也失敗時，沿下方正式 LCU 升級規則處理。取得內容後接來源查證與「交付前 inline 自查（R1–R3）」。
-
-Firecrawl 的 fallback、Reddit 與既有日報／workflow 批次來源沿用以下路線：
-
-- **要讀整篇、研究一篇文章，或要引用頁面上的數字／日期／原句** → 不用 WebFetch。用網址抓取退路（見 WIRING.md「非官方內容抓取」）把正文存到 `<scratchpad>/<名稱>.md`（輸出已是正文 markdown；不要印到畫面上，長頁會吃掉 context），再用 Read 讀。長文先 `grep -n '^#'` 看標題，按段落範圍讀。寫給使用者的數字、日期、引文都從這個檔取，附行號。
-- **只是導航**（找連結、確認頁面還在、判斷該讀哪一頁哪一段）→ 可用 `WebFetch`（快、省 token）。它的回答只用來決定下一步；要寫成事實就回上一條抓原文。
-
-**WebFetch 拿 4xx/5xx 或內容明顯不夠（403 body / "Forbidden" / 亂碼 / < 200 字模板 / "Please enable JavaScript"）→ 必須立刻 fallback，不要回覆「官網沒爬到」「403 抓不到」就跳過——fallback 是 mandatory 不是 optional（踩坑紀錄 [[feedback_webfetch_fallback_must_trigger]]）。** 兩段退路階梯：
-
+按頁面類型走唯一路線：
 🔌 接線點：非官方內容抓取 — 見 WIRING.md
-2. 如果腳本 exit 75/1 或仍缺研究所需內容，就升 LCU MCP（`mcp__lcu__js`）— 建立自己的任務分頁，導航指定 URL 並讀回實際內容；如果遇到 CAPTCHA、登入或核准，就按既有權限邊界回報。LCU 不可用時停止，不改走 OBU／Agent Chrome，也不把連線失敗當內容不存在。
-
-常見觸發：
-
-- reddit.com 整域 hardcoded refuse
-- 站需 cookie / 登入 wall
-- JS-only 內容 server-side fetch 拿不到
-- WebFetch 抓回來但 incomplete（亂碼 / 模板 / 空白）
-
-如果頁面是 SPA，就在抽取前依 LCU 的當次 API 說明等待實際內容，再讀回；不拿傳輸成功代替頁面就緒。
-
-公開 HTML 研究頁先走上方 Context.dev、再試 Firecrawl；如果失敗或缺內容，就接網址抓取退路（見 WIRING.md「非官方內容抓取」），exit 75/1 或仍缺關鍵內容時以正式 LCU 補讀。需要本人登入狀態、視覺／互動或直接交付 X 研究連結時已先分流；既有批次腳本維持原路。
+- **需登入／視覺／互動／SPA 或上述皆不足**：升 `mcp__lcu__js` 建任務分頁導航（SPA 先等實質內容就緒再讀回）；遇 CAPTCHA／登入／核准照權限邊界回報。LCU 不可用即停報，不改走 OBU／Agent Chrome，不把連線失敗當不存在。官方原生 Markdown 直讀；既有日報／workflow 批次腳本維持原路。
 
 ### 執行模式
 
-- **淺題**（單次查）：沿「來源選路」直接查選定來源；最新外部題不額外讀 wiki index。搜尋層只負責找到候選 URL，找到後接「URL 內容抓取」讀過原頁再作答；LCU 不可用時直接走網址抓取退路（見 WIRING.md「非官方內容抓取」）／`gh`／registry，不要退成只剩 WebSearch——SERP 摘要不是頁面（2026-10-15 skill-up：LCU 失敗後 7 個線上題全部停在 WebSearch、0 次抓頁，全 FAIL）。
-- **深題**（多輪研究）：派**背景 subagent**（`run_in_background: true`），**main session 繼續做其他工作、不要用 `sleep` 空轉輪詢**；背景 agent 完成會自動送 task-notification，收到才 merge（禁止 `Bash sleep 60` 類 poll、也不要 Read 未完成的 output 檔）
-- **個人歷史**：查 wiki／memory；如果要找對話原文，就走 session 檢索路由。
-- **外部搜尋受阻或沒答案**：如果已有原文 URL，就接「URL 內容抓取」；否則依既有授權換已配置的外部來源類型。仍受阻時回報具體缺口，不改查本機歷史收錄，也不把未找到當成不存在。
-- **混合題**：外部現況、本人目前資格與個人歷史分開查、分開標出處；歷史紀錄不能佐證外部現況。
+- **淺題**：搜尋只找候選 URL，找到後必接「URL 內容抓取」讀原頁；瀏覽器不可用改走替代抓取工具／`gh`／registry，禁退成只剩 WebSearch 摘要。
+- **深題**：派背景 subagent（`run_in_background: true`）等通知再 merge，禁 `sleep` 輪詢或讀未完成輸出檔。
+- **外部搜尋受阻或沒答案**：已有 URL 接抓取，否則換外部來源類型；仍受阻報缺口，不改查本機歷史收錄，不把未找到當不存在。
+- **混合題**：外部現況、本人資格與個人歷史分開查並分開標出處。
+- **「對你的意義」（研究工具／文章時）**：具體答 (1) 借鑑哪點、落在使用者現有哪個具名機制；(2) 過去是否遇過該問題（查了附出處、沒查標「未查」）。
+- **多步研究結尾（≥2 次第一手查證或比較／推薦）**：末段加「行家還會看的」1–2 條（每條一句為什麼），只提示不擴查；單一事實不加。
 
-**研究外部工具、做法或文章時，「對你的意義」具體回答兩件事**：能借鑑哪一點、借來落在使用者現有哪個機制（點名機制，不寫「有參考價值」「可以拿來對照」）；使用者過去有沒有遇過它想解決的問題——查了附出處，沒查就標「未查」，不用推測帶過。避免只給籠統的「有參考價值」而未落到具體機制。
-
-**多步研究的結尾提示**：如果本題用了 2 次以上第一手查證，或要比較方案、給推薦，就在答案最後加一段「行家還會看的」，列 1–2 條使用者沒問、但這領域的行家會查的事，每條一句為什麼。只提示、不去查，也不擴大這次的查證範圍——擴大範圍要使用者決定。單一事實查證不加這段。
-
-答案成稿後 → 接下方「交付前 inline 自查（R1–R3）」再送出。
+成稿後接「交付前 inline 自查（R1–R3）」。
 
 ## 交付前 inline 自查（R1–R3）
 
-答案寫完、送出前逐條自查（與 rba-verify 每週離線抽驗同一套 rubric——那邊每週抽 3 個 session 事後重判，這裡是交付當下的第一道防線；2026-08-12 因連兩週抽驗有真 FAIL 而加入）：
+送出前對**每個**決策級主張逐條自查：
 
-- **R1 有真的查**：本回合有至少一次真實第一手查證 tool call。外部題可用 WebFetch / 網址抓取退路（見 WIRING.md「非官方內容抓取」）→Read / X／Twitter 抓取退路→Read / chrome（LCU）/ gh / registry / Context7；**WebSearch、Google SERP 與 `x-search.sh` 預設 Grok 模式只算「找到候選 URL 與脈絡」，不算第一手原文查證**——那是搜尋摘要或模型整理、不是頁面與貼文原件本身，寫進答案的發布日、價格、規格、數字或「有沒有出」都要來自實際讀到的原頁、原帖（如補跑 X／Twitter 抓取退路）或指令輸出；只有 SERP 或模型搜尋摘要時，該句前置 ⚠️ 並註「僅搜尋摘要（來源：<URL>）」，不能寫成讀過該頁；個人或本地現況可用權威檔案的 Read、git／CLI 原始輸出。nested agent 只有把實際 tool evidence 帶回 transcript 才算，agent 自述不算。invoke 完直接憑訓練資料作答＝違規。
-- **R2 答案附出處**：先盤點答案內每個會改變決策或直接回答問題的 claim；推薦、排除、排序理由、decision table 每一列與「X 會增加成本／風險」這類方案取捨句都各算一條。每條都要有可追溯指針（URL / 文件名 / 指令輸出），表格逐列同列放；表格外的共用來源不能替未對應的列補證。指針層級須對齊宣稱：memory／文件對環境、執行或採用狀態的轉述，只支持「記憶／文件曾記載 X；目前狀態未驗證」，不能替代相應現況或行為證據（直接讀到權威規則／配置／憑證檔可支持該檔內容或當前配置現況〔必要時附「採用未驗證」〕，不自動證成已載入、已執行、號池已轉用或採用頻率／成熟度——後者須有執行、測試或日誌等行為證據；缺哪一層就標哪一層未驗證，僅引記憶或狀態轉述宣稱現況已接入／已採用者 R2 判 FAIL）。沒有指針的 claim 必須刪除或原位標「未驗證」，且不得拿來推薦或排除方案。出處放在 claim 同句或緊鄰行，文末統一的「來源：」清單只是補充、不能替代（讀者與審查員都只看同句）。anchor：❌「**發布了**。兩款都在 9 月 22 日推出。…（文末）來源：MacRumors、DataNorth」／✅「gpt-6-sol 2026-09-22 發布（⚠️ 僅第三方轉述：MacRumors https://…，未見 OpenAI 官方頁）；gpt-6-luna 同日（同上）」。「漲多少／差多少」這類比較題，新舊兩個數與算式都是 claim：只拿到一邊時先算頁內能算的（如「空閒＝高峰一半」），再明說缺哪一邊，不以反問代替計算。
-- **Decision table 固定形狀**：只要表格會推薦或排除方案，就必須含欄名逐字為 `來源` 的獨立欄；每列在 `來源` 欄用「取捨 claim → URL／文件／指令輸出」逐項對應。若該列含未驗證項，就在同列原位標「未驗證（不得影響判斷）」。表格後的證據清單只能補充，不能代替該列來源；任一決策列的 `來源` 欄空白就不得交付推薦。
-- **未知不是反證**：「沒有證據證明 X 安全／便宜／相容」仍是未驗證，不能改寫成「因此不選 X」；只能在同列原位標「未驗證（不得影響判斷）」。若一句話混合已驗證機制與未驗證影響，拆成兩格或兩句，判斷只引用已驗證部分。
-- **R3 查答一致**：主張與查到的內容一致；查證未覆蓋的區間不得當成推薦理由；跨來源合併身分（帳號 / 方案 / 額度池 / 版本）要有共同 identifier——無版號的成績不得掛到具體版號上。機制／trial verdict 另逐項對照 `observed metric → target outcome → attribution`：只有 proxy metric、未直接量到 target 時，只能寫「目前無法判定」，不得斷言已解決或未解決。nested agent 回報的「找不到／未能確認／只適用於 X」是查證結果的一部分，合成時逐條原樣進答案，不得刪掉或把限定範圍放大（2026-10-15 skill-up：子 agent 寫 could not find in the docs，final 整段消失，FAIL）。
-- **R4 信心標記是輸出的一部分**：一個數字，或「已發布／免費／支援／存在」這類是非判斷，其來源只有第三方轉述、官方頁 4xx／內容截斷、僅 SERP 摘要、對象自稱（README／官網自述且無公開方法論），或官方頁未明示提問指定的地區／幣別適用範圍（例如問美國價卻僅顯示裸 `$`、未標地區或 `USD`）→ **寫下該數字的當下**就前置 ⚠️ 並在同一行註「未經官方確認（來源：<名＋URL 或指令>）」（地區／幣別未明示時一併點明該未確認條件，不靜默改寫成 `US$` 等確定值）——來源要是可點的 URL 或可重跑的指令，只寫來源名字不算。比較語（「100% working」「higher quality than X」）與倍數同樣算數字；先平述、打算文末補標的路徑不存在。
-  - anchor（兩段只差 ⚠️＋同行來源註這一件事；審查員對著放位置、不按比例）：❌「從一次提示（宣稱 60–80%）到 spec + 人審（99%）」／✅「從一次提示（⚠️ 60–80%，未經官方確認，來源：README https://github.com/NeoLabHQ/context-engineering-kit#readme）到 spec + 人審（⚠️ 99%，同上來源）」。「宣稱」「自稱」字樣本身不算標記；第一手指令輸出（`gh api`、本機 grep）的數字不在此列、不要補 ⚠️
-- 任一條過不了 → 修答案（補查 / 補指針 / 收斂宣稱範圍）再送出；修不了就在答案裡明寫「未驗證」「低信心」，不得靜默放行。
+- **R1 有真的查**：本回合至少一次第一手查證 tool call（網頁原件抓取／瀏覽器／`gh`／registry／Context7；個人或本地現況可用權威檔案的 Read、git／CLI 原始輸出）。**WebSearch、SERP 與 `x-search.sh` 預設 Grok 只算找候選 URL，不算原件**；僅有摘要時前置 ⚠️ 並註「僅搜尋摘要（來源：<URL>）」。nested agent 須帶回真實 tool evidence；禁憑訓練資料作答。
+- **R2 答案附出處**：每個改變決策的主張（推薦、排除、排序、decision table 每一列、取捨句）須於同句或緊鄰行附可追溯指針（文末清單僅補充），無指針者刪除或標「未驗證」，且不得拿來推薦或排除方案。memory／文件對環境、執行或採用狀態的轉述僅支持「曾記載 X；現況未驗證」，讀權威檔支持配置現況但不自動證成已載入／採用，缺哪層標哪層未驗證，僅引記憶或狀態轉述宣稱現況已接入／已採用者 R2 判 FAIL。比較題先算頁內可算值再明說缺邊。anchor：❌「發布了…（文末）來源：MacRumors」／✅「gpt-6-sol 2026-09-22 發布（⚠️ 僅第三方轉述：MacRumors https://…）」。
+- **Decision table 固定形狀**：凡推薦或排除方案的表格必含欄名逐字為 `來源` 的獨立欄，每列在 `來源` 欄用「取捨 claim → URL／文件／指令輸出」逐項對應；含未驗證項原位標「未驗證（不得影響判斷）」；任一決策列 `來源` 空白不得交付推薦。
+- **未知不是反證**：無證據不能改寫成「因此不選 X」，僅原位標「未驗證（不得影響判斷）」；混合句拆開，判斷只引用已驗證部分。
+- **R3 查答一致**：主張對齊實查、未覆蓋區間不作推薦理由、跨來源合併身分須有共同 identifier。機制／trial 判定對照 `observed metric → target outcome → attribution`（僅 proxy metric 寫「目前無法判定」）。nested agent 的「找不到／只適用 X」原樣保留進最終答案。
+- **R4 信心標記**：數字、倍數、比較語或是非判斷若僅來自第三方轉述、4xx／截斷、SERP、對象自稱無方法論，或官方頁未明示提問指定的地區／幣別適用範圍（例如問美國價卻僅顯示裸 `$`、未標地區或 `USD`）→ 當場前置 ⚠️ 並同行註「未經官方確認（來源：<可點 URL 或指令>）」（未明示地區／幣別一併點明，不靜默改寫成 `US$` 等確定值；第一手 CLI 輸出免補 ⚠️）。anchor：❌「（宣稱 60–80%）」／✅「（⚠️ 60–80%，未經官方確認，來源：README https://…）」。
+- 任一條不過即補查／補指針／收斂宣稱，修不了明寫「未驗證」「低信心」。完成後接「抽樣 dispatch verify」。
 
-完成判準：R2／R3／R4 對答案內**每個**決策級主張都指得出對應證據，不是抽查幾條。自查完成後接下方「抽樣 dispatch verify」判斷要不要派工。
+### 抽樣 dispatch verify（決策級輸出才跑）
 
-### 抽樣 dispatch verify（決策級輸出才跑；2026-08-18 加）
+答案含決策級 verdict（KILL／採用／重啟／值得否／列選項拍板）且命中任一高風險形狀時觸發：
 
-上段自查是自我申報——2026-08-12 加入後，rba-verify 離線抽驗仍抓到漏列 claim 與過度外推。全量加會太貴，所以答案含決策級 verdict（KILL／採用／重啟／值得・不值得／列選項要使用者拍板），且符合下列任一高風險形狀時 dispatch：
-
-1. 本回合有 ≥3 次第一手查證；local authoritative Read 與 nested agent 帶回的真實 tool evidence 都計入
-2. decision table／兩個以上替代方案比較，答案要推薦或排除其中一項
+1. 本回合 ≥3 次第一手查證（含權威 Read 與 nested agent 真實 tool evidence）
+2. decision table／兩個以上替代方案比較，要推薦或排除其中一項
 3. 用 proxy metric 判斷機制／trial 的 target outcome
 4. 用未直接量測的成本、風險、cleanup、延遲等定性理由排除方案
 
-成立 → 呈現答案**前**派 `Agent(subagent_type: skill-verify-auditor)`（sonnet+medium、tools 僅 Read）：description 固定含 marker 字串 `skill-verify:research-before-answer`（採用率統計 grep 用，不要改字）；prompt 預設內嵌**準備直接送出的完整 draft**＋上方 R1–R4 規則原文，且當承重證據來自無落檔 CLI 時，必須一併附上可由 `Read` 獨立核對的來源路徑與行號（首選在查證當下就把該 CLI 原始輸出存成證據副檔，例如 `<指令> 2>&1 | tee <scratchpad>/rba-evidence/<名稱>.txt`，再給副檔絕對路徑與行號；當下沒存才退回當前 session transcript JSONL，且不讓 auditor 回掃整份轉錄：由 caller 只投影該筆 `tool_result` 的 `tool_use_id` 與文字、限制字數，轉存成證據副檔後給路徑與行號）及關鍵原始輸出片段，禁止只貼呼叫端自述的工具摘要卻要求 auditor 直接當成已核實紀錄（若 draft 過長改走讀檔模式，caller 須先將草稿存為唯讀快照檔 `chmod 400`，並在 prompt 附上獨立三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`、`SNAPSHOT_PATH: <唯一絕對路徑>`、`SNAPSHOT_TOTAL_LINES: <N>`，同時仍須把 R1–R4 rubric 全文內嵌於 prompt，且收件時核對 auditor 回傳的 `READ_RANGE: 1..<N>` 確認完整讀取），要求逐條 R1–R4 單行 PASS/FAIL＋一句證據引述。最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>` 其中一種；逐條結果有任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理。**本回合這個 skill 只有一次 auditor 額度**：不論結果如何都不得重派，也不得用 SendMessage 續問同一個 auditor。末尾那行的狀態只能是下列四個之一：
+成立 → 交付前派 `Agent(subagent_type: skill-verify-auditor)`（description 含 `skill-verify:research-before-answer`）：prompt 內嵌完整 draft＋R1–R4 原文，無落檔 CLI 證據必附可 `Read` 的副檔路徑與行號（查證時 `tee` 落檔，事後才由 caller 投影該筆 `tool_result` 存檔；禁只貼自述摘要）；draft 過長改走快照檔（`chmod 400`＋三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`／`SNAPSHOT_PATH`／`SNAPSHOT_TOTAL_LINES`＋內嵌 R1–R4，收件核對 `READ_RANGE: 1..<N>`）。要求逐條 R1–R4 單行 PASS/FAIL＋引述，最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>`（任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理）。**本回合只有一次 auditor 額度**，不得重派，也不得用 SendMessage 續問同一個 auditor。四態收尾：
 
 - 全 PASS → 「🔎 self-verify: COMPLIANT」
-- 任一 FAIL 且已修正 → 修 draft（若本回合另有含相同錯誤主張的報告副檔亦同步修正）後直接交付，標「🔎 self-verify: FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查」
-- 任一 FAIL 且修不掉 → 停止推薦式結論，**把不實或佐證不足的主張從 draft 刪除或收窄**，只交付已驗證事實、未解決問題與「🔎 self-verify: FAILED（R#）」
-- auditor error / timeout / 空輸出 / 格式錯誤 → 照發、標「🔎 self-verify: SKIPPED (agent error)」
+- 任一 FAIL 且已修 → 修 draft（含同步副檔）後交付，標「🔎 self-verify: FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查」
+- 任一 FAIL 且修不掉 → 停止推薦，**把不實或佐證不足的主張從 draft 刪除或收窄**，僅交已驗證事實與「🔎 self-verify: FAILED（R#）」
+- auditor 錯誤／逾時／格式錯 → 照發、標「🔎 self-verify: SKIPPED (agent error)」
 
-audit 後不得新增或改寫推薦理由，交付文字須等於修正後的 draft。沒有命中高風險形狀時，上段 inline 自查即為終點；沒派 auditor 就不寫 `🔎 self-verify` 行——那一行轉述的是 auditor 的 verdict，自己填 COMPLIANT 等於偽造稽查（2026-10-15 skill-up 4 題自填 COMPLIANT、全 FAIL）。
+audit 後不得新增或改寫推薦理由。未觸發則停在上段 inline 自查，沒派 auditor 禁寫 `🔎 self-verify` 行。
 
-## 記憶升級
+## 記憶升級與歷史參照
 
-學到 non-obvious pattern → 主動提議升級 wiki entity（使用者點頭才寫）。
-
-## 手動觸發
-
-`/research-before-answer` 在對話中直接呼叫，無需等待自動觸發。
-
-## 核心原則
-
-**寧可多搜一次，不要編。**
-
-## 踩過的坑（撞新 case 就往下補）
-
-如果要修改本 skill 的查證、抓取或自查規則，就在動手前讀 [references/pitfalls-history.md](references/pitfalls-history.md) 核對歷史失效模式與規則演進紀錄。
+- **寧可多搜一次，不要編**；學到 non-obvious pattern 主動提議升級 wiki entity（點頭才寫）；可隨時手動 `/research-before-answer`。
+- 修改本 skill 規則前讀 [references/pitfalls-history.md](references/pitfalls-history.md)。

@@ -89,6 +89,8 @@ open_browser_use
 lcu
 # mirroir：版本由 manifest 的 brew jfarcand/tap/mirroir-mcp 追蹤；此處只排除同一工具的 MCP 名稱，2026-10-10 歸忽略
 mirroir
+# browse：stdio 註冊、exec 本機 browse binary，版本由白名單 npm-g @opencode/browse 追蹤，2026-11-27 歸忽略
+browse
 
 # mcp（同一個 PyPI 套件的第二個註冊，不是獨立工具）
 # semble-docs = `uvx --from semble[mcp] semble --content docs`，與 semble server 同套件、

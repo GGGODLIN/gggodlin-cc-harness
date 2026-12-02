@@ -33,6 +33,11 @@ add_session delta 60000000-0000-0000-0000-000000000000
 add_session epsilon 70000000-0000-0000-0000-000000000000
 add_session aardvark 80000000-0000-0000-0000-000000000000
 add_session duplicate 30000000-0000-0000-0000-000000000000
+add_session -tmp-fixture-project 88000000-0000-0000-0000-000000000000
+mkdir -p "$PROJECTS/eval-intercepted"
+printf '%s\n' \
+  '{"timestamp":"2026-07-28T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-eval-1","name":"Skill","input":{"skill":"research-before-answer"}}]}}' \
+  '{"timestamp":"2026-07-28T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-eval-1","is_error":true,"content":"PreToolUse:Skill hook error: EVAL_INTERCEPTED"}]}}' > "$PROJECTS/eval-intercepted/89000000-0000-0000-0000-000000000000.jsonl"
 add_session $'tab\tproject' 99000000-0000-0000-0000-000000000000
 add_session zero 05000000-0000-0000-0000-000000000000 another-skill
 add_session omega 90000000-0000-0000-0000-000000000000 research-before-answer 2026-07-20T12:00:00.000Z

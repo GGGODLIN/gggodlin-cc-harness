@@ -1,6 +1,6 @@
 ---
 name: absorb-pack
-description: 對「已拍板要借鑑」的外部 pack 做全量逐條重評與碎片吸收。適用單位可枚舉、逐條可對標的包：skill/agent pack、rule 集、config repo、awesome list。觸發：「用 mattpocock / agent-skills 那場的方式評」「全量逐條重評」「這包逐條看要吸什麼」「跟上次那種一大包的評估一樣」。Do not use for：要不要借鑑還沒定（走 check-my-stack）、repo 初見概覽三擇（走 github-repo-research）、單一工具 / 文章 / 影片（無可枚舉單位）。
+description: 對「已拍板要借鑑」的可枚舉外部 pack（skill/agent/rule/config/awesome list）做全量逐條重評與碎片吸收。Use when 要求逐條重評一大包外部 pack 要吸什麼。Do not use for 尚未決定是否借鑑（check-my-stack）、repo 初見概覽（github-repo-research）或單一工具／文章。
 ---
 
 <!-- 本檔在契約測試底下：python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py -->

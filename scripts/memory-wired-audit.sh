@@ -100,33 +100,33 @@ def is_script(fn):
 
 
 # test 檔引用 hook 不算接線，state/ 是 hook 的執行紀錄，也不算。
-sources = [(p, read_bytes(p)) for p in settings]
-sources += [(p, read_bytes(p)) for p in walk(hooks_dir, is_script, skip_dirs=("state", "__pycache__"))]
+exec_sources = [(p, read_bytes(p)) for p in settings]
+exec_sources += [(p, read_bytes(p)) for p in walk(hooks_dir, is_script, skip_dirs=("state", "__pycache__"))]
 launchd_dir = os.environ.get("WIRED_LAUNCHD_DIR", os.path.expanduser("~/Library/LaunchAgents"))
 if os.path.isdir(launchd_dir):
-    sources += [(p, read_bytes(p)) for p in walk(launchd_dir, lambda f: f.endswith(".plist"))]
-sources += [(p, read_bytes(p)) for p in walk(commands_dir, lambda f: f.endswith(".md"))]
-sources += [(p, read_bytes(p)) for p in walk(skills_dir, lambda f: f.endswith(".md"))]
-# rules/、references/、agents/ 的 md 與 ~/.zshrc alias 也會引用 scripts／hooks／tools：
-# 2026-10-16 抽查 10 條 UNWIRED 有 6 條是這幾類假陽性（upstream-pr-bundle.sh、gpt-model-scan.py、cli-radar.sh…）。
+    exec_sources += [(p, read_bytes(p)) for p in walk(launchd_dir, lambda f: f.endswith(".plist"))]
 root_dir = os.path.dirname(os.path.normpath(memory_dir))
-for sub in ("rules", "references", "agents"):
-    d = os.path.join(root_dir, sub)
-    if os.path.isdir(d):
-        sources += [(p, read_bytes(p)) for p in walk(d, lambda f: f.endswith(".md"))]
 # workflows/ 的 .sh／.js 會呼叫 scripts/ 內腳本（2026-10-17：failure-mode-daily.py 只被 workflows/failure-mode-daily.sh 呼叫，被判 UNWIRED）。
 workflows_dir = os.path.join(root_dir, "workflows")
 if os.path.isdir(workflows_dir):
-    sources += [(p, read_bytes(p)) for p in walk(workflows_dir, is_script)]
+    exec_sources += [(p, read_bytes(p)) for p in walk(workflows_dir, is_script)]
 zshrc = os.environ.get("WIRED_ZSHRC", os.path.expanduser("~/.zshrc"))
 if os.path.isfile(zshrc):
-    sources.append((zshrc, read_bytes(zshrc)))
-# scripts/ 與 workflows/ 內的檔只在「自己已被上面的來源點名」時才算來源（一層傳遞）：
-# 腳本間互呼叫（例如 A.sh → B.sh、lib/resolve-account.sh → usage-color.sh）原本看不到
-#（2026-10-15 抽查 10 條 UNWIRED 有 3 條是這種假陽性）；但沒人接線的 wrapper 提到某工具不能反過來
-# 讓那個工具變 OK（dcg 事故：wrapper 從 settings 拆線後，記憶還寫著要過 dcg），所以不整個目錄照單全收。
-base_bytes = b"\n".join(data for _, data in sources)
-def transitive(dir_path, prefix):
+    exec_sources.append((zshrc, read_bytes(zshrc)))
+
+DOC_SKIP_FILES = frozenset(("friction-log.md", "LESSONS.md", "CHANGELOG.md"))
+DOC_SKIP_DIRS = ("evals", "tests", "node_modules", "__pycache__")
+# commands/memory-audit.md 是本稽核工具自己的規格說明書（含 dcg／dcg-wrapper.sh 範例），不計為接線來源。
+doc_sources = [(p, read_bytes(p)) for p in walk(commands_dir, lambda f: f.endswith(".md") and f != "memory-audit.md")]
+doc_sources += [(p, read_bytes(p)) for p in walk(skills_dir, lambda f: f.endswith(".md") and f not in DOC_SKIP_FILES, skip_dirs=DOC_SKIP_DIRS)]
+# rules/、references/、agents/ 的 md 與 ~/.zshrc alias 也會引用 scripts／hooks／tools：
+# 2026-10-16 抽查 10 條 UNWIRED 有 6 條是這幾類假陽性（upstream-pr-bundle.sh、gpt-model-scan.py、cli-radar.sh…）。
+for sub in ("rules", "references", "agents"):
+    d = os.path.join(root_dir, sub)
+    if os.path.isdir(d):
+        doc_sources += [(p, read_bytes(p)) for p in walk(d, lambda f: f.endswith(".md") and f not in DOC_SKIP_FILES, skip_dirs=DOC_SKIP_DIRS)]
+
+def transitive(base_list, dir_path, prefix):
     out = []
     if not os.path.isdir(dir_path):
         return out
@@ -136,15 +136,16 @@ def transitive(dir_path, prefix):
     ]
     if not candidates:
         return out
+    blob = b"\n".join(data for _, data in base_list)
     max_rel = max(len(rel) for _, rel in candidates)
     prefix_b = prefix.encode("utf-8")
     plen = len(prefix_b)
     by_two = {}
-    find = base_bytes.find
+    find = blob.find
     pos = find(prefix_b)
     while pos != -1:
         after = pos + plen
-        snip = base_bytes[after:after + max_rel]
+        snip = blob[after:after + max_rel]
         if len(snip) >= 2:
             key = snip[:2]
             bucket = by_two.get(key)
@@ -158,8 +159,16 @@ def transitive(dir_path, prefix):
         if bucket and any(s.startswith(rel) for s in bucket):
             out.append((p, read_bytes(p)))
     return out
-sources += transitive(scripts_dir, "scripts/")
-sources += transitive(os.path.join(root_dir, "workflows"), "workflows/")
+
+# scripts/ 與 workflows/ 內的檔只在「自己已被上面的來源點名」時才算來源（一層傳遞）：
+# 腳本間互呼叫（例如 A.sh → B.sh、lib/resolve-account.sh → usage-color.sh）原本看不到
+#（2026-10-15 抽查 10 條 UNWIRED 有 3 條是這種假陽性）；但沒人接線的 wrapper 提到某工具不能反過來
+# 讓那個工具變 OK（dcg 事故：wrapper 從 settings 拆線後，記憶還寫著要過 dcg），所以不整個目錄照單全收。
+exec_sources += transitive(exec_sources, scripts_dir, "scripts/")
+exec_sources += transitive(exec_sources, workflows_dir, "workflows/")
+sources = list(exec_sources) + list(doc_sources)
+sources += transitive(sources, scripts_dir, "scripts/")
+sources += transitive(sources, workflows_dir, "workflows/")
 
 tools = set()
 for fn in os.listdir(bin_dir):
@@ -216,34 +225,75 @@ _BOTH_FILE_B = bytes(i in _FILE_CHARS_BYTES for i in range(256))
 _TBL_FILE = bytes(i if i in _FILE_CHARS_SET else 32 for i in range(256))
 file_tokens = set(all_sources_bytes.translate(_TBL_FILE).split())
 unique_tokens_bytes = None
+exec_sources_bytes = b"\x00".join(data for _, data in exec_sources)
+exec_source_ends = []
+exec_source_paths = []
+_eoff = 0
+for _ep, _ed in exec_sources:
+    _eoff += len(_ed)
+    exec_source_ends.append(_eoff)
+    exec_source_paths.append(_ep)
+    _eoff += 1
 wired_cache = {}
 
 
-def _find_with_bounds(haystack, needle, prev_bad, next_bad, exclude):
+def _find_with_bounds(haystack, needle, prev_bad, next_bad, exclude, paths_ref=None, ends_ref=None):
     hlen = len(haystack)
     nlen = len(needle)
     find = haystack.find
     pos = find(needle)
+    p_ref = source_paths if paths_ref is None else paths_ref
+    e_ref = source_ends if ends_ref is None else ends_ref
     while pos != -1:
         end = pos + nlen
         if (pos == 0 or not prev_bad[haystack[pos - 1]]) and (
             end == hlen or not next_bad[haystack[end]]
         ):
-            if not exclude or source_paths[bisect_right(source_ends, pos)] not in exclude:
+            if not exclude or p_ref[bisect_right(e_ref, pos)] not in exclude:
                 return True
         pos = find(needle, pos + 1)
     return False
 
 
-def mentioned(name, exclude, tool):
+# 若某工具在 hooks/ 或 scripts/ 有對應 wrapper/gate/hook 腳本（如 dcg-wrapper.sh），且這些腳本全數未接進
+# 執行面（settings/hooks/launchd/workflows/zshrc，排除腳本自己提到自己），表示該工具屬已拆線的 hook 工具：
+# 不得僅靠 Markdown 說明文件裡的過期備註（如「遇 dcg 攔截…」）就判 OK，須在執行面有真實接線才算 OK。
+_WRAPPER_RE = re.compile(r"^(" + NAME + r")-(?:wrapper|gate|hook)\.(?:sh|py|mjs|js)$")
+wrapper_backed_tools = {}
+for _wdir in (hooks_dir, scripts_dir):
+    if not os.path.isdir(_wdir):
+        continue
+    for _wp in walk(_wdir, is_script, skip_dirs=("state", "tests", "__pycache__")):
+        _wfn = os.path.basename(_wp)
+        _wm = _WRAPPER_RE.match(_wfn)
+        if _wm:
+            wrapper_backed_tools.setdefault(_wm.group(1), []).append((_wp, _wfn.encode("utf-8")))
+
+unwired_wrapper_tools = {}
+for _tname, _wentries in wrapper_backed_tools.items():
+    if _tname not in tools:
+        continue
+    _any_wired = any(
+        _find_with_bounds(exec_sources_bytes, _wfn, _BOTH_FILE_B, _BOTH_FILE_B, (_wp,), exec_source_paths, exec_source_ends)
+        for _wp, _wfn in _wentries
+    )
+    if not _any_wired:
+        unwired_wrapper_tools[_tname] = tuple(_wp for _wp, _ in _wentries)
+
+
+def mentioned(name, exclude, tool, exec_only=False):
     global unique_tokens_bytes
-    key = (name, exclude, tool)
+    key = (name, exclude, tool, exec_only)
     if key in wired_cache:
         return wired_cache[key]
     name_b = name.encode("utf-8")
     # 工具名允許接 `-`，讓 `dcg-wrapper.sh` 這類 wrapper 被提到也算接線；檔名則要完整比對。
     if tool:
-        if all(b in _FILE_CHARS_SET for b in name_b):
+        if exec_only:
+            hit = _find_with_bounds(
+                exec_sources_bytes, name_b, _PREV_TOOL_B, _NEXT_TOOL_B, exclude, exec_source_paths, exec_source_ends
+            )
+        elif all(b in _FILE_CHARS_SET for b in name_b):
             if unique_tokens_bytes is None:
                 unique_tokens_bytes = b"\x00".join(file_tokens)
             hit = _find_with_bounds(unique_tokens_bytes, name_b, _PREV_TOOL_B, _NEXT_TOOL_B, ())
@@ -274,6 +324,8 @@ def classify_file(base_dir, name):
 def classify_tool(name):
     if name not in tools:
         return "MISSING"
+    if name in unwired_wrapper_tools:
+        return "OK" if mentioned(name, unwired_wrapper_tools[name], True, exec_only=True) else "UNWIRED"
     return "OK" if mentioned(name, (), True) else "UNWIRED"
 
 

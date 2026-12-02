@@ -2524,3 +2524,61 @@ test('batched finalize rejects concurrent loser with mismatched attempt_nonce', 
   const okCount = [resA, resB].filter((r) => r.ok).length
   assert.equal(okCount, 1)
 })
+
+test('prefilter and worker threads match single-thread on unicode escapes, nested/dup timestamps, ISO edges and BOM', () => {
+  const ans = '驗證回答主體內容需要超過兩百字門檻來測試抽樣等價性與所有邊界條件。'.repeat(8)
+  const makeMultiProjectFixture = () => {
+    const fixture = makeFixture()
+    for (let i = 0; i < 4; i += 1) {
+      const proj = path.join(fixture.root, `proj-${i}`)
+      fs.mkdirSync(proj, { recursive: true })
+      const rows = [
+        // assistant + end_turn (must match)
+        `{"type":"\\u0061ssistant","timestamp":"2026-08-10T10:0${i}:00Z","message":{"stop_reason":"\\u0065nd_turn","content":[{"type":"text","text":"[e1-${i}] ${ans}"}]}}`,
+        // Escaped backslash \\u0065nd_turn (must NOT match)
+        `{"type":"assistant","timestamp":"2026-08-10T10:1${i}:00Z","message":{"stop_reason":"\\\\u0065nd_turn","content":[{"type":"text","text":"[e2-${i}] ${ans}"}]}}`,
+        // Nested old timestamp before valid top-level timestamp (must match)
+        `{"nested":{"timestamp":"2020-01-01T00:00:00Z"},"type":"assistant","timestamp":"2026-08-10T10:2${i}:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"[e3-${i}] ${ans}"}]}}`,
+        // Duplicate timestamp: old then valid (last wins -> match); valid then old (last wins -> exclude)
+        `{"type":"assistant","timestamp":"2020-01-01T00:00:00Z","timestamp":"2026-08-10T10:3${i}:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"[e4-${i}] ${ans}"}]}}`,
+        `{"type":"assistant","timestamp":"2026-08-10T10:4${i}:00Z","timestamp":"2020-01-01T00:00:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"[e5-${i}] ${ans}"}]}}`,
+        // Invalid calendar/ISO dates (must NOT match)
+        `{"type":"assistant","timestamp":"2026-02-29T10:00:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"[bad1] ${ans}"}]}}`,
+        `{"type":"assistant","timestamp":"2026-08-10T24:00:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"[bad2] ${ans}"}]}}`,
+        `{"type":"assistant","timestamp":"2026-08-10T10:00:00.Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"[bad3] ${ans}"}]}}`,
+        // ANSI escape in non-assistant line (must NOT match)
+        `{"type":"user","timestamp":"2026-08-10T10:5${i}:00Z","message":{"content":"\\u001b[32mgreen\\u001b[0m"}}`,
+        // Whitespace around colons + CRLF + secret redaction deferred to sampled rows
+        `{"type" : "assistant" , "timestamp" : "2026-08-11T00:0${i}:00-00:00" , "message" : {"stop_reason" : "end_turn" , "content" : [{"type":"text","text":"[ws-${i}] Authorization: Bearer sk-testsecret1234567890 ${ans}"}]}}\r`,
+      ]
+      fs.writeFileSync(path.join(proj, `s-${i}.jsonl`), `﻿${rows.join('\n')}\n`, 'utf8')
+    }
+    return fixture
+  }
+
+  const runWorkers = (workers) => {
+    const fixture = makeMultiProjectFixture()
+    const res = spawnSync(process.execPath, [script, '--date', '2026-08-14', '--root', fixture.root, '--reports', fixture.reports, '--mode', 'sample'], {
+      encoding: 'utf8',
+      env: { ...process.env, EVIDENCE_LEVEL_WORKERS: String(workers) },
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const manifest = readJson(manifestPathFor(fixture))
+    return {
+      eligible: manifest.eligible,
+      rows: manifest.samples.map((s) => ({
+        session: s.session,
+        timestamp: s.timestamp,
+        row_index: s.row_index,
+        answer: s.answer,
+      })),
+    }
+  }
+
+  const single = runWorkers(1)
+  const parallel = runWorkers(4)
+  assert.equal(single.eligible, 16)
+  assert.deepEqual(parallel, single)
+  assert.equal(parallel.rows.some((r) => r.answer.includes('sk-testsecret1234567890')), false)
+  assert.equal(parallel.rows.some((r) => r.answer.includes('[REDACTED]')), true)
+})

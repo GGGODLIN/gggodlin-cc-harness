@@ -62,6 +62,8 @@ ccsi events --vendor codex --since 2026-09-13 --kind tool_call --tool spawn_agen
 ccsi events --session 97ac80ca --kind text
 ```
 
+After every successful search, `ccsi search` prints one note to stderr: its hits are text matches capped by `-k`, and an empty result does not prove zero calls. To count how often a tool, skill, or command actually ran, filter `ccsi events --kind tool_call --tool <Tool>` (for skills, `--tool Skill` and the `skill` field) instead of counting search hits. stdout is unchanged.
+
 `events` emits `vendor`, `session`, `path`, `ts`, `cwd`, `role`, `kind`, `text` (up to 8,000 characters), and `model`, with `tool` on applicable events. Claude Code adds `agent_type` and `agent_model` for `Agent` calls and `skill` for `Skill` calls. Codex adds `effort`, the subagent's `agent_role` from `session_meta`, and `agent_type` for `spawn_agent`. Codex takes the model from `turn_context` and carries it forward to later events.
 
 ### Storage & Environment Variables

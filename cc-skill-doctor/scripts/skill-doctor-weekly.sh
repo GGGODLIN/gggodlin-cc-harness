@@ -38,45 +38,76 @@ PREPASS_FINDINGS=()
 # （2026-07-19 加：skill-creator 12 條示例路徑連續誤報；2026-10-27 補 software-factory；markdown link 形式不 suppress 照查）
 INLINE_REF_SUPPRESS=("skill-creator" "software-factory")
 
-extract_ref_paths() {
-  local file="$1"
-  local skill="$2"
-  local skill_dir
-  skill_dir="$(dirname "$file")"
-  # 保留完整路徑（含空白與 #fragment/?query）交由存在性檢查先測完整路徑再 fallback；排除含 glob (*) 或佔位符 (<...>) 的模式
-  grep -oE '\]\((references|scripts|assets)/[^)]+\)' "$file" 2>/dev/null | sed -E 's/^\]\(//; s/\)$//' | grep -vE '[*<>]' || true
-  local suppressed
+check_ref() {
+  local ref_path="$1" clean_ref head_ref
+  case "$ref_path" in
+    ''|*'<'*|*'>'*|*'*'*) return 0 ;;
+  esac
+  clean_ref="${ref_path%%[#?]*}"
+  if [ -e "$skill_dir/$clean_ref" ] || [ -e "$CLAUDE_DIR/vendor/$skill_name/$skill_name/$clean_ref" ]; then
+    return 0
+  fi
+  head_ref="${clean_ref%% *}"
+  if [ "$head_ref" != "$clean_ref" ] && { [ -e "$skill_dir/$head_ref" ] || [ -e "$CLAUDE_DIR/vendor/$skill_name/$skill_name/$head_ref" ]; }; then
+    return 0
+  fi
+  PREPASS_FINDINGS+=("$skill_name/SKILL.md: dead link '$head_ref' not found")
+}
+
+is_inline_suppressed() {
+  local skill="$1" suppressed
   for suppressed in "${INLINE_REF_SUPPRESS[@]}"; do
     [ "$skill" = "$suppressed" ] && return 0
   done
-  while IFS= read -r inline_ref; do
-    [ -n "$inline_ref" ] || continue
-    # 若 skill 自身不含 scripts/ 目錄，或該 skill 是針對特定專案 repo 的操作指南（含 ~/Desktop/projects/），正文的 inline `scripts/...` 可指目標專案腳本
-    if [[ "$inline_ref" == scripts/* ]] && { [ ! -d "$skill_dir/scripts" ] || grep -q "Desktop/projects/" "$file" 2>/dev/null; }; then
-      continue
-    fi
-    printf '%s\n' "$inline_ref"
-  done < <(grep -oE '`(references|scripts|assets)/[^`]+`' "$file" 2>/dev/null | sed -E 's/^`//; s/`$//' | grep -vE '[*<>]' || true)
+  return 1
+}
+
+count_description() {
+  local LC_ALL=C
+  case "$1" in
+    *[![:print:][:space:]]*)
+      # Keep the platform's UTF-8 character count for non-ASCII or control-char descriptions.
+      desclen="$(printf '%s' "$1" | LC_ALL=en_US.UTF-8 wc -m)"
+      desclen="${desclen//[[:space:]]/}"
+      ;;
+    *) desclen=${#1} ;;
+  esac
 }
 
 if [ -d "$SKILLS_ROOT" ]; then
   for skill_md in "$SKILLS_ROOT"/*/SKILL.md; do
     [ -f "$skill_md" ] || continue
-    skill_dir="$(dirname "$skill_md")"
-    skill_name="$(basename "$skill_dir")"
+    skill_dir="${skill_md%/*}"
+    skill_name="${skill_dir##*/}"
+    if [[ "$skill_dir" == *$'\n' ]]; then
+      # Keep the original dirname/basename command substitution behavior.
+      skill_dir="$(dirname "$skill_md")"
+      skill_name="$(basename "$skill_dir")"
+    fi
 
-    while IFS= read -r ref_path; do
-      [ -n "$ref_path" ] || continue
-      clean_ref="${ref_path%%[#?]*}"
-      if [ -e "$skill_dir/$clean_ref" ] || [ -e "$CLAUDE_DIR/vendor/$skill_name/$skill_name/$clean_ref" ]; then
-        continue
-      fi
-      head_ref="${clean_ref%% *}"
-      if [ "$head_ref" != "$clean_ref" ] && { [ -e "$skill_dir/$head_ref" ] || [ -e "$CLAUDE_DIR/vendor/$skill_name/$skill_name/$head_ref" ]; }; then
-        continue
-      fi
-      PREPASS_FINDINGS+=("$skill_name/SKILL.md: dead link '$head_ref' not found")
-    done < <(extract_ref_paths "$skill_md" "$skill_name")
+    while IFS= read -r link; do
+      link="${link#']('}"
+      check_ref "${link%')'}"
+    done < <(exec grep -oE '\]\((references|scripts|assets)/[^)]+\)' "$skill_md" 2>/dev/null)
+
+    if ! is_inline_suppressed "$skill_name"; then
+      check_inline_scripts=
+      while IFS= read -r inline_ref; do
+        inline_ref="${inline_ref#'`'}"
+        inline_ref="${inline_ref%'`'}"
+        if [[ "$inline_ref" == scripts/* ]]; then
+          # 若 skill 自身不含 scripts/ 目錄，或該 skill 是針對特定專案 repo 的操作指南（含 ~/Desktop/projects/），正文的 inline `scripts/...` 可指目標專案腳本
+          if [ -z "$check_inline_scripts" ]; then
+            check_inline_scripts=no
+            if [ -d "$skill_dir/scripts" ] && ! grep -q 'Desktop/projects/' "$skill_md" 2>/dev/null; then
+              check_inline_scripts=yes
+            fi
+          fi
+          [ "$check_inline_scripts" = yes ] || continue
+        fi
+        check_ref "$inline_ref"
+      done < <(exec grep -oE '`(references|scripts|assets)/[^`]+`' "$skill_md" 2>/dev/null)
+    fi
 
     fm_meta="$(LC_ALL=C awk '
       function ltrim(s) { sub(/^[ \t\n]+/, "", s); return s }
@@ -216,7 +247,7 @@ if [ -d "$SKILLS_ROOT" ]; then
       *HASDESC=1*) hasdesc=1 ;;
     esac
     if [ "$hasdesc" = "1" ] && [ -n "$fm_desc" ]; then
-      desclen="$(printf '%s' "$fm_desc" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]')"
+      count_description "$fm_desc"
     else
       desclen=0
     fi
@@ -226,24 +257,20 @@ if [ -d "$SKILLS_ROOT" ]; then
     fi
     # 工具產生檔（gws generate-skills 等）desc 長度不歸本機管——手改會被 regenerate 蓋掉
     # （2026-07-19 加：gws-docs/gws-gmail desc<40 連續誤報）；missing description 仍照報
-    is_generated=0
-    grep -q "gws generate-skills" "$skill_md" 2>/dev/null && is_generated=1
-
     if [ "$hasdesc" = "0" ]; then
       PREPASS_FINDINGS+=("$skill_name/SKILL.md: missing frontmatter field 'description'")
-    elif [ "$is_generated" = "1" ]; then
-      :
-    else
+    elif { [ "$desclen" -lt 40 ] || [ "$desclen" -gt 1200 ]; } &&
+      ! grep -q 'gws generate-skills' "$skill_md" 2>/dev/null; then
       if [ "$desclen" -lt 40 ]; then
         PREPASS_FINDINGS+=("$skill_name/SKILL.md: description length ${desclen} chars (< 40, too short)")
-      elif [ "$desclen" -gt 1200 ]; then
+      else
         PREPASS_FINDINGS+=("$skill_name/SKILL.md: description length ${desclen} chars (> 1200, too long)")
       fi
     fi
   done
 fi
 
-if [ "${#PREPASS_FINDINGS[@]}" -gt 0 ]; then
+if [ -n "${PREPASS_FINDINGS[0]+set}" ]; then
   log "pre-pass findings: ${#PREPASS_FINDINGS[@]}"
 fi
 
@@ -273,7 +300,7 @@ if [ ! -s "$TMP_NODE_OUT" ]; then
 fi
 
 {
-  if [ "${#PREPASS_FINDINGS[@]}" -gt 0 ]; then
+  if [ -n "${PREPASS_FINDINGS[0]+set}" ]; then
     echo "## Deterministic pre-pass findings"
     echo
     for finding in "${PREPASS_FINDINGS[@]}"; do

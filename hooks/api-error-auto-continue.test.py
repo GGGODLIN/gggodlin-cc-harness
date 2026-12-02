@@ -156,6 +156,44 @@ class Classify(Base):
     self.assertEqual(self.spawned, [])
     self.assertEqual(self.actions(), ["ignore"])
 
+  def test_transient_overload_markers_schedule_continue_after_15s(self):
+    samples = (
+      "API Error: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+      'API Error: Google Gemini: 503 Service Unavailable: [{ "error": { "code": 503, "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.", "status": "UNAVAILABLE" } } ]',
+      "API Error: Our servers are currently overloaded. Please try again later.",
+    )
+    for idx, msg in enumerate(samples, 1):
+      sid = f"overload-session-{idx}"
+      p = self.payload(error="unknown", message=msg)
+      p["session_id"] = sid
+      self.assertEqual(self.hook.classify(p), "transient_overload")
+      self.hook.on_failure(p)
+      self.assertEqual(self.spawned[-1], ["--send", "w9:p1", sid, self.transcript(), "15"])
+      self.assertEqual(self.hook.read_count(sid), 1)
+    self.assertEqual(self.actions(), ["continue_scheduled", "continue_scheduled", "continue_scheduled"])
+
+  def test_transient_overload_rejects_generic_or_non_api_error_or_other_types(self):
+    high_demand = "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+    cases = (
+      ("unknown", "API Error: Please try again later."),
+      ("unknown", f"Discussing {high_demand} in normal assistant prose."),
+      ("invalid_request", f"API Error: {high_demand}"),
+      ("rate_limit", f"API Error: {high_demand}"),
+      ("rate_limit", "You've hit your weekly limit · resets Nov 26 at 3am (Asia/Taipei)"),
+    )
+    for err, msg in cases:
+      self.hook.on_failure(self.payload(error=err, message=msg))
+    self.assertEqual(self.spawned, [])
+    self.assertFalse(self.hook.counter_path(SESSION).exists())
+    self.assertEqual(self.actions(), ["ignore"] * len(cases))
+
+  def test_transient_overload_respects_consecutive_cap(self):
+    msg = "API Error: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+    for _ in range(3):
+      self.hook.on_failure(self.payload(error="unknown", message=msg))
+    self.assertEqual([a[0] for a in self.spawned], ["--send", "--send", "--notify"])
+    self.assertEqual(self.actions(), ["continue_scheduled", "continue_scheduled", "cap_reached"])
+
 
 class Guards(Base):
   def test_headless_child_never_types(self):

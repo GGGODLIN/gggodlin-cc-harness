@@ -16,6 +16,7 @@ const compile = () => new AsyncFunction(
 const DAILY_CHANNELS = [
   'memory',
   'memory-conflict',
+  'memory-ripple',
   'wiki-candidates',
   'wiki-cross-link',
   'wiki-graduation',
@@ -40,6 +41,7 @@ const WEEKLY_CHANNELS = [
   'distill',
   'habits',
   'recurring-errors',
+  'work-state-audit',
   'rba-verify',
   'skill-upstream',
   'skill-doctor',
@@ -373,6 +375,9 @@ const spoofedIdentityRun = await runWorkflow(
 const forceRun = await runWorkflow({ date: '2026-07-29', weekday: 3, force_shell: true })
 const memoryConflictFailureRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-conflict-check': { ok: false, reason: 'prepare-failed' } })
 const memoryConflictThrowRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-conflict-check': new Error('child boom') })
+const memoryRippleSilentRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-ripple-check': { ok: true, silent: true, summary: '', report_markdown: '__SILENT__', deferred_writeback: '' } })
+const memoryRippleFailureRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-ripple-check': { ok: false } })
+const memoryRippleThrowRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-ripple-check': new Error('ripple boom') })
 const habitsDate = habitsRunArgs.date
 const habitsBadPathPacket = habitsPacketFor(habitsDate)
 habitsBadPathPacket.slices[1].path = '/tmp/evil.txt'
@@ -768,6 +773,28 @@ const onlyEvidenceRun = await runWorkflow(
 
 const checks = [
   ['workflow script 語法有效', syntaxValid],
+  ['完成通知截斷時索引仍在：pending_index 在前且逐筆對應，帶正文的 pending_reports 是最後一欄', (() => {
+    const keys = Object.keys(silentRun.result)
+    const index = silentRun.result.pending_index ?? []
+    const reports = silentRun.result.pending_reports
+    return reports.length > 0 && keys.at(-1) === 'pending_reports' && keys.indexOf('pending_index') < keys.indexOf('failed')
+      && JSON.stringify(index.map((entry) => entry.key)) === JSON.stringify(reports.map((entry) => entry.key))
+      && index.every((entry, i) => entry.chars === reports[i].report_markdown.length && entry.report_path === reports[i].report_path
+        && entry.deferred_writeback === Boolean(reports[i].deferred_writeback) && !('report_markdown' in entry))
+  })()],
+  // 8,000 是保守值：2026-11-25 retro 的通知在約 1 萬字元處截斷（truncated 38707 chars）。
+  ['等長回件：每份正文放大到 4 萬字元時，完整 pending_index 仍落在通知前 8,000 字元內、所有正文都在它之後', (() => {
+    const longBody = '長'.repeat(40000)
+    const result = { ...silentRun.result,
+      pending_reports: silentRun.result.pending_reports.map((entry) => ({ ...entry, report_markdown: longBody })) }
+    result.pending_index = result.pending_reports.map((entry) => ({ ...silentRun.result.pending_index.find((i) => i.key === entry.key), chars: longBody.length }))
+    const text = JSON.stringify(result)
+    const start = text.indexOf('"pending_index":')
+    const end = start + JSON.stringify(result.pending_index).length + '"pending_index":'.length
+    const firstBody = text.indexOf(longBody.slice(0, 50))
+    return result.pending_reports.length > 0 && start >= 0 && end <= 8000 && firstBody > end
+      && text.length > 40000 * result.pending_reports.length
+  })()],
   ['only_channels 僅執行指定 channel 並將其餘列 skipped', JSON.stringify(onlyEvidenceRun.result.attempted) === JSON.stringify(['evidence-level']) && onlyEvidenceRun.result.ran.includes('evidence-level') && onlyEvidenceRun.calls.every((call) => call.options.label.startsWith('evidence-level-'))],
   ['recap 候選與證據交 main，不繼承舊 source 直接入帳', silentRun.calls.find((call) => call.options.label === 'recap')?.prompt.includes('兩份 ledger 都不得寫入，即使舊 source 仍要求 append 也不執行') && !source.includes('先完成 source 指示要求的兩個 ledger append')],
   ['recap 交接放完整報告，不把候選當已授權回寫', silentRun.calls.find((call) => call.options.label === 'recap')?.prompt.includes('deferred_writeback 回空字串') && silentRun.result.pending_reports.some((channel) => channel.key === 'recap') && !silentRun.result.ran.includes('recap')],
@@ -857,6 +884,21 @@ const checks = [
   })()],
   ['memory-conflict 子 workflow 回 ok=false 或丟例外都進 failed、不進 pending_reports', [memoryConflictFailureRun, memoryConflictThrowRun].every((r) => r.result.failed.includes('memory-conflict') && !r.result.pending_reports.some((c) => c.key === 'memory-conflict'))
     && memoryConflictThrowRun.logs.some((l) => l.includes('memory-conflict failed: child boom'))],
+  ['memory-ripple 每天以子 workflow 跑增量波及檢查，有結果進 pending_reports、0 件時靜默', (() => {
+    const call = silentRun.workflowCalls.find((c) => c.name === 'memory-ripple-check')
+    const report = silentRun.result.pending_reports.find((c) => c.key === 'memory-ripple')
+    return call?.args.report_path.endsWith('/2026-07-29-memory-ripple.md')
+      && call.args.state_path === '~/.claude/logs/memory-channel-state.json'
+      && Boolean(report) && report.source_path.endsWith('/memory-ripple-daily.sh') && report.report_path === call.args.report_path
+      && !silentRun.calls.some((c) => c.options.label === 'memory-ripple')
+      && memoryRippleSilentRun.result.ran.includes('memory-ripple')
+      && memoryRippleSilentRun.result.silent.includes('memory-ripple')
+      && !memoryRippleSilentRun.result.failed.includes('memory-ripple')
+      && !memoryRippleSilentRun.result.pending_reports.some((c) => c.key === 'memory-ripple')
+      && !memoryRippleSilentRun.result.channels.some((c) => c.key === 'memory-ripple')
+  })()],
+  ['memory-ripple 子 workflow 回 ok=false 或丟例外都進 failed、不進 pending_reports', [memoryRippleFailureRun, memoryRippleThrowRun].every((r) => r.result.failed.includes('memory-ripple') && !r.result.pending_reports.some((c) => c.key === 'memory-ripple'))
+    && memoryRippleThrowRun.logs.some((l) => l.includes('memory-ripple failed: ripple boom'))],
   ['habits 只在週二跑、非週二與週六不在 attempted', stringArgsRun.result.attempted.includes('habits') && !silentRun.result.attempted.includes('habits') && !saturdayRun.result.attempted.includes('habits') && silentRun.result.skipped.includes('habits') && !silentRun.calls.some((c) => c.options.label.startsWith('habits-'))],
   ['habits 流程固定為 extract → 3 miner → merge，merge 在三個 miner 之後', (() => {
     const labels = habitsLabels(stringArgsRun)

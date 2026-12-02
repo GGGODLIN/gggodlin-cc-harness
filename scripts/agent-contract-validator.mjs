@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 
@@ -29,7 +29,7 @@ const BUILTIN_TOOLS = new Set([
 ])
 
 const parseArgs = values => {
-  const args = { mcpConfigs: [], settings: [], routings: [] }
+  const args = { mcpConfigs: [], settings: [], routings: [], scripts: [] }
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index]
     if (value === '--help') return { help: true }
@@ -40,6 +40,7 @@ const parseArgs = values => {
     if (name === 'mcp-config') args.mcpConfigs.push(resolve(next))
     else if (name === 'settings') args.settings.push(resolve(next))
     else if (name === 'routing') args.routings.push(resolve(next))
+    else if (name === 'script') args.scripts.push(resolve(next))
     else if (name === 'global-root') args.globalRoot = resolve(next)
     else if (name === 'repo-root') args.repoRoot = resolve(next)
     else throw new Error(`unknown option: --${name}`)
@@ -167,7 +168,30 @@ const parseAgentFile = file => {
   return { file, text, fields, positions, duplicateKeys, frontmatterStart: 0, frontmatterEnd: closing + 3 }
 }
 
-const jsonFiles = paths => dedupePaths(paths.filter(file => existsSync(file) && lstatSync(file).isFile()))
+// Prefer real files over symlinks to the same realpath (keeps REG-2 diagnostic paths on real files),
+// while still reading symlinked config/routing files when no real counterpart is listed.
+const resolveConfigFiles = paths => {
+  const readable = paths.filter(file => {
+    try {
+      return existsSync(file) && statSync(file).isFile()
+    } catch {
+      return false
+    }
+  })
+  const realFiles = []
+  const symlinkFiles = []
+  for (const file of readable) {
+    try {
+      if (lstatSync(file).isSymbolicLink()) symlinkFiles.push(file)
+      else realFiles.push(file)
+    } catch {
+      continue
+    }
+  }
+  return dedupePaths([...realFiles, ...symlinkFiles])
+}
+
+const jsonFiles = paths => resolveConfigFiles(paths)
 
 const readJson = (file, surface, diagnostics) => {
   const text = stripBom(readFileSync(file, 'utf8'))
@@ -309,21 +333,32 @@ const validateTool = (entry, tool, field, mcpRegistry, pluginRegistry, diagnosti
 }
 
 const walk = directory => {
-  if (!existsSync(directory) || !lstatSync(directory).isDirectory()) return []
+  // Allow top-level surface dirs to be symlinks to real dirs,
+  // while still skipping nested symlinks inside visit() to avoid loops or untrusted traversal.
+  if (!existsSync(directory)) return []
+  try {
+    if (!statSync(directory).isDirectory()) return []
+  } catch {
+    return []
+  }
   const files = []
   const visit = current => {
     for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const file = join(current, entry.name)
       if (entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) visit(file)
-      else if (entry.isFile()) files.push(file)
+      if (entry.isDirectory()) {
+        // Third-party dependencies (e.g. skills/ui-diff/node_modules/@types/node/*.d.ts)
+        // are not authored skill/agent contracts and cause false UNKNOWN_AGENT_REFERENCE hits.
+        if (entry.name === 'node_modules') continue
+        visit(file)
+      } else if (entry.isFile()) files.push(file)
     }
   }
   visit(directory)
   return files
 }
 
-const collectAgentFiles = roots => roots.flatMap(root => walk(join(root, 'agents')).filter(file => extname(file) === '.md'))
+const collectAgentFiles = roots => dedupePaths(roots.flatMap(root => walk(join(root, 'agents')).filter(file => extname(file) === '.md')))
 
 const isSkillFrictionLog = (root, file) => {
   const skillsPrefix = join(root, 'skills') + '/'
@@ -332,11 +367,11 @@ const isSkillFrictionLog = (root, file) => {
   return parts.length === 2 && parts[1] === 'friction-log.md'
 }
 
-const collectSurfaceFiles = roots => roots.flatMap(root => [
+const collectSurfaceFiles = roots => dedupePaths(roots.flatMap(root => [
   ...walk(join(root, 'skills')).filter(file => !isSkillFrictionLog(root, file)),
   ...walk(join(root, 'commands')),
   ...walk(join(root, 'workflows'))
-]).filter(file => ['.md', '.js', '.mjs', '.cjs', '.ts', '.json', '.sh'].includes(extname(file)))
+]).filter(file => ['.md', '.js', '.mjs', '.cjs', '.ts', '.json', '.sh'].includes(extname(file))))
 
 const isMarkdownDispatchSyntax = (file, text, index, kind) => {
   if (extname(file) !== '.md') return true
@@ -411,7 +446,7 @@ const validate = args => {
   const routingPaths = args.routings.length
     ? args.routings
     : [join(globalRoot, 'references', 'subagent-routing.md'), join(repoRoot, '.claude', 'references', 'subagent-routing.md')]
-  const routingFiles = dedupePaths(routingPaths.filter(file => existsSync(file) && lstatSync(file).isFile()))
+  const routingFiles = resolveConfigFiles(routingPaths)
   const routing = parseRoutingPolicies(routingFiles)
   for (const entry of routing.entries.slice(1)) {
     const existing = routing.policies.get(entry.name)
@@ -419,9 +454,45 @@ const validate = args => {
       diagnostics.push(diagnostic('ROUTING_POLICY_CONFLICT', `routing policy ${entry.name} has conflicting model or effort values`, 'routing-ssot', entry.file, entry.text, entry.index))
     }
   }
+  const scriptMode = args.scripts.length > 0
+  const scriptRefs = []
+  const referencedAgents = new Set()
+  if (scriptMode) {
+    for (const file of dedupePaths(args.scripts)) {
+      let readable = false
+      try {
+        readable = existsSync(file) && statSync(file).isFile()
+      } catch {
+        readable = false
+      }
+      if (!readable) {
+        diagnostics.push(diagnostic('SCRIPT_NOT_FOUND', `target script ${file} does not exist or is not a file`, 'dispatch-reference', file, '', 0))
+        continue
+      }
+      const text = stripBom(readFileSync(file, 'utf8'))
+      const refs = extractDispatchReferences(file, text)
+      scriptRefs.push({ file, text, refs })
+      for (const reference of refs) {
+        if (!reference.dynamic && !reference.name.includes(':')) referencedAgents.add(reference.name)
+      }
+    }
+  }
   const agents = new Map()
   for (const file of collectAgentFiles(roots)) {
     const parsed = parseAgentFile(file)
+    const declaredName = parsed.fields?.name
+    // In --script mode, validate every agent definition actually referenced by the script
+    // (including duplicates and invalid frontmatter on matching basenames), while skipping
+    // unrelated pre-existing repo agent definitions (e.g. playwright-* in a project workspace).
+    if (scriptMode) {
+      const candidateName = declaredName ?? basename(file, '.md')
+      if (!referencedAgents.has(candidateName) && !referencedAgents.has(basename(file, '.md'))) {
+        if (declaredName && !declaredName.includes(':') && !agents.has(declaredName)) {
+          agents.set(declaredName, { file, name: declaredName, parsed })
+        }
+        continue
+      }
+    }
     if (parsed.fields === null) {
       diagnostics.push(diagnostic('MALFORMED_FRONTMATTER', 'agent definition frontmatter is not closed', 'agent-definition', file, parsed.text, parsed.frontmatterEnd))
       continue
@@ -482,44 +553,51 @@ const validate = args => {
       }
     }
   }
-  for (const settings of settingsValues) {
-    const allow = settings.value?.permissions?.allow
-    if (!Array.isArray(allow)) continue
-    const permissionsSection = settings.text.indexOf('"permissions"')
-    const allowSection = settings.text.indexOf('"allow"', permissionsSection >= 0 ? permissionsSection : 0)
-    let searchFrom = allowSection >= 0 ? allowSection : 0
-    for (const entry of allow) {
-      const value = String(entry)
-      const token = JSON.stringify(value)
-      let index = settings.text.indexOf(token, searchFrom)
-      if (index < 0) index = settings.text.indexOf(value, searchFrom)
-      if (index < 0) index = settings.text.indexOf(value)
-      if (index >= 0) searchFrom = index + token.length
-      const agentMatch = value.match(/^Agent\(\s*([^()]+?)\s*\)$/)
-      if (agentMatch) {
-        const name = agentMatch[1]
-        if (name.includes(':')) continue
-        if (disabledAgents.has(name)) {
-          diagnostics.push(diagnostic('DISABLED_AGENT_REFERENCE', `settings allow references disabled agent ${name}`, 'settings', settings.file, settings.text, index))
-        } else if (!agents.has(name)) {
-          diagnostics.push(diagnostic('UNKNOWN_AGENT_REFERENCE', `settings allow references unknown agent ${name}`, 'settings', settings.file, settings.text, index))
+  if (!scriptMode) {
+    for (const settings of settingsValues) {
+      const allow = settings.value?.permissions?.allow
+      if (!Array.isArray(allow)) continue
+      const permissionsSection = settings.text.indexOf('"permissions"')
+      const allowSection = settings.text.indexOf('"allow"', permissionsSection >= 0 ? permissionsSection : 0)
+      let searchFrom = allowSection >= 0 ? allowSection : 0
+      for (const entry of allow) {
+        const value = String(entry)
+        const token = JSON.stringify(value)
+        let index = settings.text.indexOf(token, searchFrom)
+        if (index < 0) index = settings.text.indexOf(value, searchFrom)
+        if (index < 0) index = settings.text.indexOf(value)
+        if (index >= 0) searchFrom = index + token.length
+        const agentMatch = value.match(/^Agent\(\s*([^()]+?)\s*\)$/)
+        if (agentMatch) {
+          const name = agentMatch[1]
+          if (name.includes(':')) continue
+          if (disabledAgents.has(name)) {
+            diagnostics.push(diagnostic('DISABLED_AGENT_REFERENCE', `settings allow references disabled agent ${name}`, 'settings', settings.file, settings.text, index))
+          } else if (!agents.has(name)) {
+            diagnostics.push(diagnostic('UNKNOWN_AGENT_REFERENCE', `settings allow references unknown agent ${name}`, 'settings', settings.file, settings.text, index))
+          }
+          continue
         }
-        continue
-      }
-      if (value.startsWith('mcp__')) {
-        const message = unknownMcpToolMessage(value, mcpRegistry, pluginNamespaces)
-        if (message) diagnostics.push(diagnostic('UNKNOWN_MCP_TOOL', message, 'settings', settings.file, settings.text, index))
-        continue
-      }
-      const builtin = value.match(/^([A-Za-z][A-Za-z0-9]*)(?:\(|$)/)?.[1]
-      if (builtin && !BUILTIN_TOOLS.has(builtin)) {
-        diagnostics.push(diagnostic('UNKNOWN_BUILTIN_TOOL', `settings allow references unknown built-in tool ${builtin}`, 'settings', settings.file, settings.text, index))
+        if (value.startsWith('mcp__')) {
+          const message = unknownMcpToolMessage(value, mcpRegistry, pluginNamespaces)
+          if (message) diagnostics.push(diagnostic('UNKNOWN_MCP_TOOL', message, 'settings', settings.file, settings.text, index))
+          continue
+        }
+        const builtin = value.match(/^([A-Za-z][A-Za-z0-9]*)(?:\(|$)/)?.[1]
+        if (builtin && !BUILTIN_TOOLS.has(builtin)) {
+          diagnostics.push(diagnostic('UNKNOWN_BUILTIN_TOOL', `settings allow references unknown built-in tool ${builtin}`, 'settings', settings.file, settings.text, index))
+        }
       }
     }
   }
-  for (const file of collectSurfaceFiles(roots)) {
-    const text = stripBom(readFileSync(file, 'utf8'))
-    for (const reference of extractDispatchReferences(file, text)) {
+  const dispatchTargets = scriptMode
+    ? scriptRefs
+    : collectSurfaceFiles(roots).map(file => {
+      const text = stripBom(readFileSync(file, 'utf8'))
+      return { file, text, refs: extractDispatchReferences(file, text) }
+    })
+  for (const { file, text, refs } of dispatchTargets) {
+    for (const reference of refs) {
       if (reference.dynamic) {
         diagnostics.push(diagnostic('DYNAMIC_AGENT_REFERENCE_UNVERIFIED', `dynamic agent reference ${reference.name} cannot be verified`, 'dispatch-reference', file, text, reference.index, 'unverified'))
         continue
@@ -546,7 +624,7 @@ const validate = args => {
 
 const printHelp = () => {
   process.stdout.write('Usage: node scripts/agent-contract-validator.mjs [options]\n')
-  process.stdout.write('  --global-root <path>\n  --repo-root <path>\n  --settings <path>\n  --routing <path>\n  --mcp-config <path>\n')
+  process.stdout.write('  --global-root <path>\n  --repo-root <path>\n  --settings <path>\n  --routing <path>\n  --mcp-config <path>\n  --script <path>\n')
 }
 
 try {

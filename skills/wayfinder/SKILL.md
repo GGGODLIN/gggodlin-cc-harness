@@ -1,6 +1,6 @@
 ---
 name: wayfinder
-description: Plan a huge, foggy chunk of work — more than one agent session can hold — as a local map of decision tickets, resolved one at a time until the way to the destination is clear. Use when the user types /wayfinder, or when a requirements gate (e.g. to-spec step 0) reports wayfinder-scale fog and the user explicitly agrees to chart a map. Do not use for well-scoped features (to-spec / to-tickets handle those), single-session work, or without the user's explicit go-ahead.
+description: Plan huge, multi-session foggy work as a local map of decision tickets resolved one at a time. Use when /wayfinder or to-spec step 0 reports wayfinder-scale fog and user agrees. Do not use for well-scoped single-session features (to-spec/to-tickets) or without user go-ahead.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/wayfinder/SKILL.md
 upstream-pinned: 7739eaed7f8f3915437a8def198a6d0d7206dbc7

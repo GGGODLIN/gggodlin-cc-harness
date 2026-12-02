@@ -44,6 +44,7 @@ assert_grep "next implement run loads again" 'A later .*Skill\(implement\).* inv
 assert_grep "fix threshold remains current policy" 'does not change the current severity or scope policy' "$IMPLEMENT"
 assert_grep "prefer deleting narrowing or reusing existing mechanisms" 'among fixes that satisfy the accepted criteria and current severity or scope policy, prefer deleting, narrowing, or reusing existing mechanisms' "$IMPLEMENT"
 assert_grep "review reception does not restart full review" 'Do not start a new full review solely because findings were fixed' "$IMPLEMENT"
+assert_grep "unfixed accepted Acceptance-miss unchecks its criterion" '判定成立但仍未修的 `Acceptance-miss`.*不得維持 `\[x\]`.*改回 `\[ \]`.*parked: <驗收項> — <未修原因>' "$IMPLEMENT"
 
 printf '%s\n' '----'
 printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
