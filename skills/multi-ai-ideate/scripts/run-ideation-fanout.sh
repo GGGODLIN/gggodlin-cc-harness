@@ -13,7 +13,7 @@ Options:
   --prefix <slug>       Filename prefix: <out-dir>/<prefix>-<seat>.md (default: ideas)
   --seats <csv>         Comma-separated seat keys (default: opus,fable,astra,sol,grok)
   --effort <level>      Reasoning effort level across all seats (default: max)
-  --min-bytes <n>       Minimum valid output size in bytes before triggering 1 retry (default: 800, above cc-pick 350B banner)
+  --min-bytes <n>       Minimum valid output size in bytes before triggering 1 retry (default: 800)
   --probe-timeout <sec> Max seconds for preflight 1-token model probe (default: 12)
   --no-probe            Skip the preflight 1-token probe before launching claude -p
   --dry-run             Print resolved seats, models, prompt inputs, and output paths without calling models
@@ -102,7 +102,10 @@ if [[ -n "$PROMPT_DIR" && ! -d "$PROMPT_DIR" ]]; then
   exit 2
 fi
 
-printf '%s\n' 'harness: wiring point "跨模型後端" is not provided in this public copy; see WIRING.md' >&2; exit 1
+MODEL_LAUNCHER_BIN="${MODEL_LAUNCHER_BIN:-}"
+if [[ "$DRY_RUN" -eq 0 && ( -z "$MODEL_LAUNCHER_BIN" || ! -x "$MODEL_LAUNCHER_BIN" ) ]]; then
+  printf '%s\n' 'harness: wiring point "跨模型後端" is not provided in this public copy; see WIRING.md' >&2; exit 1
+fi
 
 mkdir -p "$OUT_DIR"
 
@@ -121,13 +124,13 @@ resolve_model() {
   local seat="$1"
   local seat_effort="$2"
   case "$seat" in
-    opus)  echo "opus[1m]" ;;
-    fable) echo "group/claude-fable-5-2:${seat_effort}" ;;
+    opus)  echo "${IDEATION_MODEL_OPUS:-opus[1m]}" ;;
+    fable) echo "${IDEATION_MODEL_FABLE:-claude-fable}:${seat_effort}" ;;
     astra)
       if [[ "$GPT_ASTRA" == group/* ]]; then echo "${GPT_ASTRA}:${seat_effort}"; else echo "${GPT_ASTRA}(${seat_effort})"; fi ;;
     sol)
       if [[ "$GPT_SOL" == group/* ]]; then echo "${GPT_SOL}:${seat_effort}"; else echo "${GPT_SOL}(${seat_effort})"; fi ;;
-    grok)  echo "group/grok-4.7:${seat_effort}" ;;
+    grok)  echo "${IDEATION_MODEL_GROK:-grok}:${seat_effort}" ;;
     *)
       echo "Error: unknown seat '$seat' (expected one of: opus,fable,astra,sol,grok)" >&2
       return 1
@@ -140,7 +143,7 @@ probe_seat() {
   local out_file="$2"
   local dry_json="" dry_err="" attempt=1
   while [[ "$attempt" -le 3 ]]; do
-    if dry_json=$("$CC_PICK_BIN" --recipe "$recipe" --dry-run 2>"${out_file}.dryerr"); then
+    if dry_json=$("$MODEL_LAUNCHER_BIN" --recipe "$recipe" --dry-run 2>"${out_file}.dryerr"); then
       rm -f "${out_file}.dryerr"
       break
     fi
@@ -152,7 +155,7 @@ probe_seat() {
     attempt=$((attempt + 1))
   done
   if [[ -z "$dry_json" ]]; then
-    printf "[probe_failed] cc-pick --dry-run failed for recipe: %s stderr: %s\n" "$recipe" "$dry_err" > "$out_file"
+    printf "[probe_failed] launcher --dry-run failed for recipe: %s stderr: %s\n" "$recipe" "$dry_err" > "$out_file"
     return 1
   fi
 
@@ -241,7 +244,7 @@ run_one_seat() {
 
   while [[ "$attempt" -le 2 ]]; do
     if env -u HERDR_PANE_ID -u HC_TERMINAL_ID -u CLAUDECODE -u CLAUDE_EFFORT -u CLAUDE_CODE_MAX_OUTPUT_TOKENS -u CLAUDE_CODE_MAX_CONTEXT_TOKENS -u CLAUDE_CODE_AUTO_COMPACT_WINDOW \
-      "$CC_PICK_BIN" --recipe "$recipe" -p --effort "$seat_effort" --strict-mcp-config --tools "" --append-system-prompt "$headless_prompt" < "$seat_prompt" > "$out_file" 2>"$err_file"; then
+      "$MODEL_LAUNCHER_BIN" --recipe "$recipe" -p --effort "$seat_effort" --strict-mcp-config --tools "" --append-system-prompt "$headless_prompt" < "$seat_prompt" > "$out_file" 2>"$err_file"; then
       bytes=$(wc -c < "$out_file" | tr -d ' ')
       if [[ "$bytes" -ge "$MIN_BYTES" ]]; then
         rm -f "$err_file"

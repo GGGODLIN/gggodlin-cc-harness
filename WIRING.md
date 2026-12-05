@@ -225,7 +225,7 @@ Herdr
 
 ### 需提供的介面
 
-一個本機的 OpenAI／Anthropic 相容代理端點（預設 `:8317`）、它的金鑰（hook 從 `CLIPROXY_KEY_CC` 這類環境變數讀），以及 `model-routing.env`、`config/gpt-models.env` 裡的模型名稱；第二意見席位另需 Codex CLI 或同類 CLI。沒有這些時，依賴它的 hook 會略過或報錯，判斷照常由主 session 做。
+一個本機的 OpenAI／Anthropic 相容代理端點（預設 `:8317`）、它的金鑰（hook 從 `CLIPROXY_KEY_CC` 這類環境變數讀），以及 `model-routing.env`、`config/gpt-models.env` 裡的模型名稱；第二意見席位另需 Codex CLI 或同類 CLI。`skills/multi-ai-ideate/scripts/run-ideation-fanout.sh` 另透過環境變數 `MODEL_LAUNCHER_BIN` 接入可執行的多模型啟動器（接受 `--recipe '{"main":"<model>",...}' --dry-run` 回傳含 `env.ANTHROPIC_BASE_URL`／`env.ANTHROPIC_MODEL` 的 JSON，以及 `--recipe <json> -p --effort <level> --strict-mcp-config --tools "" --append-system-prompt <text>` 從 stdin 讀入 prompt 並把回覆輸出到 stdout）；席位模型可由 `config/gpt-models.env`（`GPT_ASTRA`、`GPT_SOL`）與環境變數 `IDEATION_MODEL_OPUS`、`IDEATION_MODEL_FABLE`、`IDEATION_MODEL_GROK` 覆寫（`--dry-run` 不需啟動器即可預覽解析結果）。沒有這些時，依賴它的 hook 會略過或報錯，判斷照常由主 session 做。
 
 ### 推薦工具
 
