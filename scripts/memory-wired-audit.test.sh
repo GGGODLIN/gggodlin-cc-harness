@@ -220,5 +220,15 @@ printf '刪檔要過 dcg allow-once\n' > "$r/memory/feedback_rm.md"
 run_audit "$r"
 check "rewired wrapper restores tool to OK" "$r" "OK dcg ← feedback_rm.md:1" 0
 
+# 已拆線 wrapper 工具若僅出現在其他已接線腳本的純註解行，不得被保活成 OK
+r=$(new_fixture dcg-comment-only-unwired)
+make_tool "$r/bin/dcg"
+printf '#!/bin/bash\nexec dcg "$@"\n' > "$r/scripts/dcg-wrapper.sh"
+printf '#!/bin/bash\n# KEY=VALUE output: dcg blocks eval\necho ok\n' > "$r/scripts/monitor.sh"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash ~/.claude/scripts/monitor.sh"}]}]}}\n' > "$r/settings.json"
+printf '刪檔要過 dcg allow-once\n' > "$r/memory/feedback_rm.md"
+run_audit "$r"
+check "comment-only mention in wired script does not keep unwired wrapper tool OK" "$r" "UNWIRED dcg ← feedback_rm.md:1" 0
+
 echo "== $pass pass / $fail fail =="
 [ "$fail" -eq 0 ]

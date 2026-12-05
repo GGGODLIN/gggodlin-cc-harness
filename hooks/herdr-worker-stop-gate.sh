@@ -97,6 +97,8 @@ import time
 
 hc_parent, hc_bin, log_path_s, loopguard_dir_s, same_limit_s, total_limit_s = sys.argv[1:7]
 LOG_LIMIT = 512 * 1024
+# 只進攔截紀錄、不進 loop_guard 指紋：耗時每次不同，混進指紋會讓同一狀態永遠不放行。
+DIAG: dict = {}
 
 FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content>", re.DOTALL)
@@ -210,6 +212,8 @@ def append_audit(event: str, session_id: str, issues: list, same: int = 0, total
     "same": same,
     "total": total,
   }
+  if DIAG:
+    row["diag"] = DIAG
   append_jsonl_safe(Path(log_path_s), row)
 
 
@@ -313,18 +317,26 @@ def loop_guard(session_id: str, state_fingerprint: list) -> tuple[str, int, int]
   return ("block" if ok else "allow"), same, total
 
 
+def elapsed_ms(t0: float) -> int:
+  return int(round((time.monotonic() - t0) * 1000))
+
+
 def load_ps_text() -> str:
+  t0 = time.monotonic()
+  DIAG["ps_ok"] = False
   ps_override = os.environ.get("HERDR_STOP_GATE_PS_FILE")
-  if ps_override:
-    try:
-      return Path(ps_override).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-      return ""
   try:
+    if ps_override:
+      text = Path(ps_override).read_text(encoding="utf-8", errors="replace")
+      DIAG["ps_ok"] = True
+      return text
     proc = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=2)
+    DIAG["ps_ok"] = proc.returncode == 0
     return proc.stdout if proc.returncode == 0 else ""
   except (OSError, subprocess.SubprocessError):
     return ""
+  finally:
+    DIAG["ps_ms"] = elapsed_ms(t0)
 
 
 def split_cmd_tokens(cmd: str) -> list[str]:
@@ -430,21 +442,29 @@ def classify_agent_state(safe_addr: str, safe_name: str, st: str, watched: bool)
 
 
 def load_ps_eww_map(pids: list[int]) -> dict[int, str]:
+  t0 = time.monotonic()
+  DIAG["eww_ok"] = False
   eww_override = os.environ.get("HERDR_STOP_GATE_PS_EWW_FILE")
   if eww_override:
     try:
       text = Path(eww_override).read_text(encoding="utf-8", errors="replace")
+      DIAG["eww_ok"] = True
     except OSError:
       return {}
+    finally:
+      DIAG["eww_ms"] = elapsed_ms(t0)
   else:
     if not pids:
       return {}
     try:
       pid_arg = ",".join(str(p) for p in sorted(set(pids)))
       proc = subprocess.run(["ps", "eww", "-o", "pid=,command=", "-p", pid_arg], capture_output=True, text=True, timeout=2)
+      DIAG["eww_ok"] = proc.returncode == 0
       text = proc.stdout if proc.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
       return {}
+    finally:
+      DIAG["eww_ms"] = elapsed_ms(t0)
   out: dict[int, str] = {}
   for line in text.splitlines():
     parts = line.strip().split(None, 1)
@@ -497,24 +517,34 @@ def read_attributable_hc_waits(process_lines: list[str], session_id: str) -> set
     target = parse_hc_wait_target(split_cmd_tokens(parts[1]))
     if target:
       candidates.append((pid, target))
+  DIAG["candidates"] = len(candidates)
   if not candidates:
     return set()
   eww_map = load_ps_eww_map([pid for pid, _ in candidates])
   attributed: set[str] = set()
+  eww_hits = target_ok = 0
+  misses: list[dict] = []
   for pid, target in candidates:
     eww_line = eww_map.get(pid, "")
     if not eww_line:
+      misses.append({"pid": pid, "target": target, "reason": "no_eww"})
       continue
+    eww_hits += 1
     # 在同一份 ps eww 快照重核 argv[0]=hc、wait 與目標一致，避免 PID 重用或混入命令引數字串。
     eww_tokens = split_cmd_tokens(eww_line)
     if parse_hc_wait_target(eww_tokens, stop_at_env=True) != target:
+      misses.append({"pid": pid, "target": target, "reason": "target_mismatch"})
       continue
+    target_ok += 1
     env_idx = next((idx for idx, tok in enumerate(eww_tokens) if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok)), len(eww_tokens))
     env_tail = " ".join(eww_tokens[env_idx:])
     m_tid = re.search(r"(?:^|\s)HC_TERMINAL_ID=([^\s]+)", env_tail)
     m_sid = re.search(r"(?:^|\s)CLAUDE_CODE_SESSION_ID=([^\s]+)", env_tail)
     if m_tid and m_sid and m_tid.group(1) == hc_parent and m_sid.group(1) == session_id:
       attributed.add(target)
+    else:
+      misses.append({"pid": pid, "target": target, "reason": "env_mismatch" if m_tid and m_sid else "env_missing"})
+  DIAG.update({"eww_hits": eww_hits, "target_ok": target_ok, "attributed": len(attributed), "misses": misses})
   return attributed
 
 

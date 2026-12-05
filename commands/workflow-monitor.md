@@ -16,6 +16,8 @@ description: Watch, pause, and resume any background Workflow so a long run surv
 
 🔌 接線點：後端標記 CC_VENDOR — 見 WIRING.md
 
+An empty `CC_VENDOR` also selects Anthropic. Its launch hook skips the nudge only if the resolver confirms that all four default slots (Opus, Sonnet, Haiku, Fable) and any nonempty subagent override are third-party. An unset or empty default slot uses native Claude. If the check is unavailable, the hook still nudges. Manual `watch` ignores slot values.
+
 | `CC_VENDOR` | Metric source | Watcher script |
 |---|---|---|
 | unset | CC 5h + 7d OAuth quota cache (`~/.claude/cache/quota-*.json`, **active account**) | `workflow-limit-watch.sh` |
@@ -90,9 +92,9 @@ fi
 
 ---
 
-## Step W — WATCH (always arm — no judgement)
+## Step W — WATCH
 
-Arm on EVERY background workflow launch (standing instruction; only exception: no-adapter vendor in Step V).
+Arm on every background Workflow launch, except when the vendor has no adapter or the Anthropic slot check in Step V finds no native Claude model. An explicit `watch` request still arms the selected adapter when available.
 
 1. Capture `Task ID`, `Run ID: wf_...`, `Script file`, `Transcript dir` from launch result (`task_id` is not derivable later). Run Step 0a.
 2. Skip if this session already has a watch:
@@ -173,7 +175,7 @@ Arm on EVERY background workflow launch (standing instruction; only exception: n
    cp "$J.GOLDEN" "$J"
    rm -rf "$SD" && cp -r "${SD}.GOLDEN" "$SD"
    ```
-7. **Re-arm**: `Workflow` triggers hook re-arm automatically for unset/Anthropic only; for other vendors (e.g. `relay`), manually invoke `/workflow-monitor watch --vendor <name>`.
+7. **Re-arm**: The `Workflow` launch hook repeats the Anthropic slot check in Step V. For other vendors with an adapter (e.g. `relay`), manually invoke `/workflow-monitor watch --vendor <name>`.
 8. **Completion & replay verification**: never infer cache replay from utilization % — count fresh `agent-*.jsonl` per launch window against journal `agentCount` delta. Clear this session's state + GOLDEN only after success:
    ```bash
    rm -f "$STATE_FILE" "$ARGS_FILE" "$J.GOLDEN" /tmp/<workflow-name>-injected.js

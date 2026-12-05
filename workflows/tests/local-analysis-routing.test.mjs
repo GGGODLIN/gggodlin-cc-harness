@@ -31,6 +31,7 @@ const DAILY_CHANNELS = [
   'agnix',
   'ledger-lifecycle',
   'memory-origin',
+  'memory-conflict-wide',
   'skill-changes',
   'failure-mode',
   'hash-reflow',

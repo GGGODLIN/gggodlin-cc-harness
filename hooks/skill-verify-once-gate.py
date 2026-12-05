@@ -635,6 +635,22 @@ def pre_agent(payload):
   return passthrough()
 
 
+def agent_report_text(response):
+  # Production hands PostToolUse a dict whose content is a list of text blocks; json.dumps turns its
+  # newlines into literal "\n", so line-anchored verdict patterns never match. Read only content:
+  # the dict's prompt field echoes the rubric, which itself shows "VERDICT: VIOLATIONS" examples.
+  if isinstance(response, str):
+    return response
+  content = response.get("content") if isinstance(response, dict) else response
+  if isinstance(content, str):
+    return content
+  if isinstance(content, list):
+    return "\n".join(
+      block["text"] for block in content if isinstance(block, dict) and isinstance(block.get("text"), str)
+    )
+  return ""
+
+
 def post_agent(payload):
   tool_input = payload.get("tool_input")
   if payload.get("tool_name") not in AGENT_TOOLS or not isinstance(tool_input, dict):
@@ -642,7 +658,8 @@ def post_agent(payload):
   if tool_input.get("subagent_type") != AUDITOR_TYPE:
     return passthrough()
 
-  response = payload.get("tool_response")
+  raw_response = payload.get("tool_response")
+  response = raw_response
   if isinstance(response, (dict, list)):
     response = json.dumps(response, ensure_ascii=False)
   if not isinstance(response, str):
@@ -658,7 +675,7 @@ def post_agent(payload):
       except (OSError, TypeError, ValueError):
         pass
 
-  if marker_skill(tool_input) == "research-before-answer" and RBA_VIOLATION_RE.search(response):
+  if marker_skill(tool_input) == "research-before-answer" and RBA_VIOLATION_RE.search(agent_report_text(raw_response)):
     append_audit({"ts": now_iso(), "mode": "post-agent", "result": "remind", "reason": "rba-sidecar-sync"})
     print(
       json.dumps(

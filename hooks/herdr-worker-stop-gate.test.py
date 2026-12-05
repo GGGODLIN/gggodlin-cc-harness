@@ -381,6 +381,77 @@ sys.exit(2)
     )
     self.assertEqual(json.loads(done_res.stdout)["decision"], "block")
 
+  def last_audit_row(self):
+    return json.loads(self.audit_log.read_text(encoding="utf-8").splitlines()[-1])
+
+  def test_v2_block_audit_records_which_attribution_stage_failed(self):
+    self.write_terminals([self.v2_seat(addr="t201", status="working")])
+    full_env = "HC_TERMINAL_ID=t10 CLAUDE_CODE_SESSION_ID={sid}"
+    cases = [
+      # (label, ps -axww 行, ps eww 行, 預期 eww_hits, 預期 target_ok, 預期 reason)
+      ("no_eww", "83001 hc wait t201 --timeout 300 --json", None, 0, 0, "no_eww"),
+      ("target_mismatch", "83002 hc wait t201 --timeout 300 --json",
+       "83002 hc wait t202 --timeout 300 --json " + full_env, 1, 0, "target_mismatch"),
+      ("env_missing", "83003 hc wait t201 --timeout 300 --json",
+       "83003 hc wait t201 --timeout 300 --json HC_TERMINAL_ID=t10", 1, 1, "env_missing"),
+      ("env_mismatch", "83004 hc wait t201 --timeout 300 --json",
+       "83004 hc wait t201 --timeout 300 --json HC_TERMINAL_ID=t99 CLAUDE_CODE_SESSION_ID={sid}", 1, 1, "env_mismatch"),
+    ]
+    for label, ps_line, eww_line, eww_hits, target_ok, reason in cases:
+      with self.subTest(case=label):
+        sid = f"sess-diag-{label}"
+        res = self.run_gate(
+          payload={"hook_event_name": "Stop", "session_id": sid, "last_assistant_message": "目前已整理完進度，稍後再繼續。"},
+          ps_lines=[ps_line],
+          ps_eww_lines=[eww_line.format(sid=sid)] if eww_line else [],
+        )
+        self.assertEqual(json.loads(res.stdout)["decision"], "block")
+        row = self.last_audit_row()
+        self.assertEqual(row["event"], "BLOCKED")
+        self.assertEqual(row["issues"], [["t201", "v2_working_unwaited"]], "診斷不得改動攔截項目")
+        diag = row["diag"]
+        self.assertIs(diag["ps_ok"], True)
+        self.assertIsInstance(diag["ps_ms"], int)
+        self.assertEqual(diag["candidates"], 1)
+        self.assertIs(diag["eww_ok"], True)
+        self.assertIsInstance(diag["eww_ms"], int)
+        self.assertEqual(diag["eww_hits"], eww_hits)
+        self.assertEqual(diag["target_ok"], target_ok)
+        self.assertEqual(diag["attributed"], 0)
+        self.assertEqual(diag["misses"], [{"pid": int(ps_line.split()[0]), "target": "t201", "reason": reason}])
+
+  def test_v2_block_audit_marks_ps_read_failures_and_keeps_loop_guard_fingerprint(self):
+    self.write_terminals([self.v2_seat(addr="t201", status="working")])
+    missing = str(self.root / "missing.txt")
+    ps_fail = self.run_gate(
+      payload={"hook_event_name": "Stop", "session_id": "sess-diag-psfail", "last_assistant_message": "稍後再繼續。"},
+      extra_env={"HERDR_STOP_GATE_PS_FILE": missing},
+    )
+    self.assertEqual(json.loads(ps_fail.stdout)["decision"], "block")
+    diag = self.last_audit_row()["diag"]
+    self.assertIs(diag["ps_ok"], False)
+    self.assertEqual(diag["candidates"], 0)
+    self.assertNotIn("eww_ok", diag, "沒有候選就不讀 ps eww")
+
+    eww_fail = self.run_gate(
+      payload={"hook_event_name": "Stop", "session_id": "sess-diag-ewwfail", "last_assistant_message": "稍後再繼續。"},
+      ps_lines=["84001 hc wait t201 --timeout 300 --json"],
+      extra_env={"HERDR_STOP_GATE_PS_EWW_FILE": missing},
+    )
+    self.assertEqual(json.loads(eww_fail.stdout)["decision"], "block")
+    diag = self.last_audit_row()["diag"]
+    self.assertIs(diag["eww_ok"], False)
+    self.assertEqual(diag["misses"], [{"pid": 84001, "target": "t201", "reason": "no_eww"}])
+
+    # 耗時每次不同，仍不得讓循環保護把同一狀態當成新狀態
+    again = self.run_gate(
+      payload={"hook_event_name": "Stop", "session_id": "sess-diag-ewwfail", "last_assistant_message": "稍後再繼續。"},
+      ps_lines=["84001 hc wait t201 --timeout 300 --json"],
+      extra_env={"HERDR_STOP_GATE_PS_EWW_FILE": missing},
+    )
+    self.assertEqual(json.loads(again.stdout)["decision"], "block")
+    self.assertEqual(self.last_audit_row()["same"], 2)
+
   def test_v2_wait_from_other_main_or_switched_session_on_same_terminal_never_releases(self):
     self.write_terminals([self.v2_seat(addr="t201", status="working")])
     cases = [

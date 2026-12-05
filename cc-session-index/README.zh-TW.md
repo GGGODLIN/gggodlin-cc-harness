@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/4cd592d2-1cb5-4b1a-a1f0-5212c901bb6f
 3. 文字抽取會保留對話文字，並摘要可搜尋的工具參數，例如檔案路徑、終端機指令、搜尋條件、Skill 名稱與參數、agent 提示詞。沒有可搜尋文字的工具呼叫、展開的 Skill 說明與多數 `<system-reminder>` 區塊會略過。斜線指令和背景任務通知的摘要與結果會保留。
 4. `ccsi search` 將每個候選 `.jsonl` 原檔讀取一次，用建索引時的同一套邏輯重算命中文字，再放入記憶體中的臨時 FTS5 表，呼叫 SQLite 的 `snippet()`。如果文字和查詢相同，產生的摘錄會與 v2 逐字一致。
 5. `ccsi events` 讀取同一批對話檔，每行輸出一個正規化 JSONL 事件，讓 `jq` 能查詢三種工具的對話紀錄。
+6. `ccsi schema` 印出索引庫的表結構與關聯說明，`ccsi query` 對 `index.sqlite` 執行唯讀 SQL（`SELECT`／`WITH`／白名單內的唯讀 `PRAGMA`），內建 SQLite authorizer 唯讀守門、記憶體暫存排序、逾時中斷與列數／位元組輸出上限。
 
 | vendor | 預設根目錄（可覆寫環境變數） | 格式 |
 |---|---|---|
@@ -60,6 +61,16 @@ ccsi search "查詢字串" --vendor pi                   # 限定單一 vendor
 
 ccsi events --vendor codex --since 2026-09-13 --kind tool_call --tool spawn_agent
 ccsi events --session 97ac80ca --kind text
+
+ccsi schema                                         # 印出索引表結構與關聯提示（加 --json 輸出結構化欄位）
+ccsi query "SELECT vendor, count(*) AS files FROM paths GROUP BY vendor"
+ccsi query - -n 20 <<'SQL'                          # 從 stdin 讀取 SQL（支援 --format jsonl|json|tsv、--timeout 5）
+SELECT substr(m.ts, 1, 10) AS day, count(DISTINCT m.path_id) AS sessions
+FROM messages
+JOIN message_refs m ON m.mid = messages.rowid
+WHERE messages MATCH '查詢字串' AND m.ts >= '2026-11-01'
+GROUP BY day ORDER BY day DESC;
+SQL
 ```
 
 每次搜尋成功後，`ccsi search` 會在 stderr 印一行提示：命中是文字比對結果、受 `-k` 上限截斷，沒有命中也不代表從沒呼叫過。要數某個工具、skill 或指令實際跑了幾次，請篩 `ccsi events --kind tool_call --tool <Tool>`（skill 用 `--tool Skill` 加 `skill` 欄位），不要數搜尋命中。stdout 不變。

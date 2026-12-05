@@ -21,7 +21,8 @@
 | Skill                       | Origin                                | Audit         | Source URL                          | 安裝日     | 更新方式       | 備註                                                                                                                                                 |
 | --------------------------- | ------------------------------------- | ------------- | ----------------------------------- | ---------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ui-diff | imuratalpay/ui-diff (copy patched) | yes (patched) | https://github.com/imuratalpay/ui-diff | 2026-11-21 | frontmatter watch | 固定 `3075b4c8bbbf1a352404829f84f64c26cba291e5`（MIT）；user patched description（2026-11-21 補繁中觸發）與 body Step 4 改版盲看（2026-12-01） |
-| multi-qa | self-written（借 pierridotite/mobile-agent-testers 多角色平行探索與靜態無障礙檢查概念，未複製原碼） | yes | https://github.com/example-owner/claude-config | 2026-11-23 | manual edit | 通用網頁／PWA 多裝置多角色平行探索 QA（Playwright 多分身＋零 LLM 靜態探針＋獨立看圖三態複驗＋非本機機械寫入保護＋可選資料合理性軸＋核心任務同走，預留 `agent-device` 真機介面） |
+| multi-qa | self-written（借 pierridotite/mobile-agent-testers 多角色平行探索與靜態無障礙檢查概念，未複製原碼） | yes | https://github.com/example-owner/claude-config | 2026-11-23 | manual edit | 通用網頁／PWA 多裝置多角色平行探索 QA（Playwright 多分身＋零 LLM 靜態探針＋獨立看圖三態複驗＋非本機機械寫入保護＋可選資料合理性軸＋核心任務同走＋慢網速冷載入跳動探針，預留 `agent-device` 真機介面） |
+| hackathon | self-written | yes | https://github.com/example-owner/claude-config | 2026-11-25 | manual edit | 黑客松與開發者競賽零參數中途／全程總控協調器：Stage 0–5 全程包夾、渲染公開頁驗收、依賽制影片時長分流 |
 | afk | jakubkrehel/skills (fork patched) | yes (patched) | https://github.com/jakubkrehel/skills | 2026-11-12 | frontmatter watch | 固定 `8b254eb75dadf3615a6abce87aed28e1b6e4d77c`（MIT）；user patched description/body (2026-11-12) |
 | multi-ai-ideate | self-written | yes | https://github.com/example-owner/claude-config | 2026-11-25 | manual edit | 第三方高階模型端點、5 席 max＋預檢防閃斷、Grounding 逐字抄好作品定義與平台體驗差異問 |
 | move-37 | DannyMac180/skills | no | https://github.com/DannyMac180/skills | 2026-11-29 | pinned copy + frontmatter watch | 固定 a7b6a36a57dc775b23dd0d7690dcb2ed16d4f7c0（MIT）；試用中、review 2026-12-06，手動入口 |
@@ -30,10 +31,10 @@
 | deep-check | self-written（借 unclebob/ub-mode 的 CRAP 門檻與結構重複概念，未複製原文；評估當時 ub-mode 與其工具無授權條款，故改用 crap-score／lizard／jscpd／Semble；2026-11-25 起工具為 0BSD、Python mutation 改用 mutmut） | yes | https://github.com/example-owner/claude-config | 2026-10-28 | manual edit | 全 repo 深度健檢單一入口：七項按 repo 挑選，含全庫設計與一致性檢查（同職責對照＋依賴取證，借鑑 Desloppify 方法、未複製原碼） |
 | hillclimb | self-written（借 cursor/plugins/pstack hillclimb 與 benchmark-checklist 概念，未複製原文） | yes | https://github.com/example-owner/claude-config | 2026-10-28 | manual edit | 科學化單變量爬山優化 skill（Step 1 釘定指標／測試集／隔離 worktree 與 `current_best_sha` → Step 2 接… |
 | software-factory | self-written（借 mattpocock/skills#1316 九槽與三道煞車詞彙，未複製原文） | yes | https://github.com/example-owner/claude-config | 2026-11-04 | frontmatter watch | 盤點、設計與落地軟體工廠，背景工作必接 Discord 異常告警並由真實排程驗收收件。 |
-| retro-workflow (command) | self-written | yes | https://github.com/example-owner/claude-config | 2026-11-28 | manual edit | 跨session回顧、累積、四層驗證、低傷害分流、步驟7治理、T5交接與 cyber_policy 單席預核改走 `group/gemini-pro:medium`（終報明記）。 |
+| retro-workflow (command) | self-written | yes | https://github.com/example-owner/claude-config | 2026-12-03 | manual edit | 跨session回顧、累積、四層驗證、低傷害分流、步驟7治理、T5交接；預核改模只有 cyber_policy 改走 `group/gemini-pro:medium` 與修引文失敗退回階段模型（皆記 model_fallbacks、終報明記）。 |
 | review-method | self-written | yes | https://github.com/example-owner/claude-config | 2026-10-16 | manual edit | 審查 agent 的共用方法原則，只經 agent 定義檔的 `skills:` 預先載入 |
 | humanizer-zh | op7418/Humanizer-zh | no | https://github.com/op7418/Humanizer-zh | 2026-10-16 | pinned copy + frontmatter watch | 固定 f4518a8eab97b8bfebc66a89d34320a89bef6930 |
-| review-spec (command) | self-written | yes | https://github.com/example-owner/claude-config | 2026-11-25 | manual edit | YAGNI 平鋪選單與輕量 `<fable-ok>` 放行、Step 3 補「核對最簡版的行為」2 行防誤砍與防軟化（trial 觀察中） |
+| review-spec (command) | self-written | yes | https://github.com/example-owner/claude-config | 2026-12-03 | manual edit | YAGNI 平鋪選單與輕量 `<fable-ok>` 放行、「核對最簡版的行為」防誤砍；c 席缺報告由 main 正式落檔、第三方報告 `tpf-` 前綴 |
 | auto-on | self-written | yes | https://github.com/example-owner/claude-config | 2026-11-20 | manual edit | 手動開啟目前終端機或 session 的自動模式。 |
 | auto-off | self-written | yes | https://github.com/example-owner/claude-config | 2026-11-20 | manual edit | 手動關閉目前終端機或 session 的自動模式。 |
 | align-intent                | self-written                          | yes           | https://github.com/example-owner/claude-config | 2026-09-20 | manual edit | 使用者核准的通用對齊例外：將既有「你能理解我的意思嗎」固化成按需理解校準；手動與機制皆可呼叫，重述不授權，未發現差異不自稱已確認；Codex 共用 symlink；首版不修改既有流程的呼叫位置。不加常駐 Self-Verify 派工或摩擦帳本：純對話入口，沒有每次都需寫出的結構化產物或新增持久狀態。 |
@@ -85,6 +86,7 @@
 | create-verify               | self-written                          | yes           | example-owner/claude-config              | 2026-11-20 | manual edit    | 替產品 repo 建立冷啟動可重跑專案驗證入口 `.claude/skills/verify-{app}/` 並實跑證據留存，已接 implement Preflight |
 | strategic-compact           | everything-claude-code (local patch)  | yes (patched) | affaan-m/everything-claude-code     | 2026-08-10 | manual sync    | 階段切換（研究→規劃→實作→測試）手動 `/compact` 判斷與脈絡保留清單；已套本地觸發與排除規則 |
 | collie-walky-talky          | AltanS/collie (managed copy)          | no            | AltanS/collie                       | 2026-10-28 | Collie sync    | 透過 Collie WalkyTalky 跨 session 傳訊與回覆；Collie 升級時會同步覆寫（重裝會留 `.collie-backup`，刪除前須先 diff） |
+| hf-model-preflight          | self-written                          | yes           | https://github.com/example-owner/claude-config | 2026-12-05 | manual edit    | 開源權重模型（HF／GGUF／MLX／無審查）容器隔離靜態預檢與 40 碼 commit 釘選 |
 
 **Global Audit-eligible 統計**：由 `~/.claude/scripts/skill-inventory-paths.sh --counts` 動態產生；本檔不手寫衍生數字。
 

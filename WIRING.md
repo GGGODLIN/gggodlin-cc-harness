@@ -220,6 +220,7 @@ Herdr
 - `skills/handoff-impl`
 - `skills/implement`
 - `skills/model-onboard`
+- `skills/multi-ai-ideate`
 - `social-info/scripts/local-analysis/recap-daily.sh`
 
 ### 需提供的介面

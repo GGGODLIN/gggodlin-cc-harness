@@ -88,7 +88,7 @@ main 與 `parallel-search` 受 `~/.claude/hooks/websearch-parallel-enforce.sh` �
 成立 → 交付前派 `Agent(subagent_type: skill-verify-auditor)`（description 含 `skill-verify:research-before-answer`）：prompt 內嵌完整 draft＋R1–R4 原文，無落檔 CLI 證據必附可 `Read` 的副檔路徑與行號（查證時 `tee` 落檔，事後才由 caller 投影該筆 `tool_result` 存檔；禁只貼自述摘要）；draft 過長改走快照檔（`chmod 400`＋三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`／`SNAPSHOT_PATH`／`SNAPSHOT_TOTAL_LINES`＋內嵌 R1–R4，收件核對 `READ_RANGE: 1..<N>`）。要求逐條 R1–R4 單行 PASS/FAIL＋引述，最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>`（任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理）。**本回合只有一次 auditor 額度**，不得重派，也不得用 SendMessage 續問同一個 auditor。四態收尾：
 
 - 全 PASS → 「🔎 self-verify: COMPLIANT」
-- 任一 FAIL 且已修 → 修 draft（含同步副檔）後交付，標「🔎 self-verify: FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查」
+- 任一 FAIL 且已修 → 修 draft 後交付，標「🔎 self-verify: FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查」
 - 任一 FAIL 且修不掉 → 停止推薦，**把不實或佐證不足的主張從 draft 刪除或收窄**，僅交已驗證事實與「🔎 self-verify: FAILED（R#）」
 - auditor 錯誤／逾時／格式錯 → 照發、標「🔎 self-verify: SKIPPED (agent error)」
 

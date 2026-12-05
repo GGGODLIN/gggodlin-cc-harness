@@ -384,7 +384,7 @@ assert_section_grep "YAGNI collects third-party reply via v2 worker-turns and cl
 assert_section_grep "read-only brief forbids files and asks for done header plus both full tables in final" \
   "$THIRD_PARTY_START" "$THIRD_PARTY_END" '不寫任何檔.*第一行只寫 `做完了`.*stories.*decisions.*完整逐條表.*分隔'
 assert_section_grep "main writes both round reports from the complete returned reply" \
-  "$THIRD_PARTY_START" "$THIRD_PARTY_END" 'main.*`reply`.*拆成.*Write.*yagni-c-stories-<session-id>-r<round>\.report\.md.*yagni-c-decisions-<session-id>-r<round>\.report\.md'
+  "$THIRD_PARTY_START" "$THIRD_PARTY_END" 'main.*`reply`.*拆成.*Write.*yagni-c-tpf-stories-<session-id>-r<round>\.report\.md.*yagni-c-tpf-decisions-<session-id>-r<round>\.report\.md'
 assert_section_grep "main records model from local session transcript" \
   "$THIRD_PARTY_START" "$THIRD_PARTY_END" 'resolved_model:.*session 紀錄檔.*message\.model'
 assert_section_grep "failed delivery invalidates c without resending or switching models" \

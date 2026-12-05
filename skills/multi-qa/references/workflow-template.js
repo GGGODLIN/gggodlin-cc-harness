@@ -47,6 +47,7 @@ const FINDING_SCHEMA = {
               'data_integrity',
               'data_plausibility',
               'offline_network',
+              'layout_shift',
               'other',
             ],
           },
@@ -107,7 +108,8 @@ Anti-false-positive rules:
 5. Before claiming a horizontal toolbar hides buttons, test \`scroll right @eN\` first. If click returns OCCLUDED_CLICK, record the occlusion and re-run screen instead of blind retrying.
 6. Static probe alerts (OCCLUDED, OFFSCREEN_RIGHT, SMALL_TARGETS_<44px, CLIPPED_TEXT) must be visually confirmed on the PNG screenshot; group repeated instances of the same component into ONE finding.
 7. Set detectedBy accurately: "static_probe" (DOM probe alone caught it), "llm_visual_exploration" (required interaction or visual/semantic judgment), or "both" (probe flagged a symptom AND exploration/vision confirmed or deepened it).
-8. Return ONLY valid JSON matching the schema.${VALUE_MAP_PATH ? `
+8. A layout shift is over before the screenshot is taken, so the PNG cannot confirm it. LAYOUT_SHIFT lists every shift on the current page that no input of yours explains (time since navigation, score, moved element, box before -> after; "new" counts ones not shown by an earlier screen). If LOAD_NOT_COMPLETE appears, wait and screen again before calling the page clean. To confirm a shift, repeat the step that triggered it (reload for a load shift, redo the action for a later one) and check it recurs; record the moved element and its boxes. Name a cause only with independent evidence (source code, or the element above or beside it visibly changing size); otherwise write the cause as unknown. Report it with category "layout_shift" even if it did not recur, and say so. Grade by impact: major when a control moved while a user would likely be tapping it, minor for small or off-target movement. LAYOUT_SHIFT_AFTER_INPUT is movement within 500ms of your own click/fill/press on the same page: report it only if the movement is not what that action asked for (a label change resizing its button, an error message pushing the submit button).
+9. Return ONLY valid JSON matching the schema.${VALUE_MAP_PATH ? `
 
 Data plausibility checks (Read ${VALUE_MAP_PATH} first; it lists the values to watch, where each appears, and how to recompute them):
 1. For every listed value you see, add one "values" entry: entity, label, location (page + component + viewport; append "data as of <time>" if the page shows one), the value exactly as displayed, capturedAt (the clock time you observed it), and the screenshot path. If you see none, return "values": [] and say in notes what you could not see.
@@ -147,7 +149,7 @@ ${JSON.stringify(completedReports, null, 2)}
 
 Tasks:
 1. Cluster duplicate or cross-locale findings sharing the same root cause.
-2. Visually verify EVERY cluster by calling Read on its screenshotPath PNG (and check source code if needed to separate intentional design tradeoffs from bugs).
+2. Visually verify EVERY cluster by calling Read on its screenshotPath PNG (and check source code if needed to separate intentional design tradeoffs from bugs). For "layout_shift" clusters the PNG cannot show the movement: verify against whether the triggering step reproduced it and the moved element's source code instead, and send a single unrepeated sighting to UNVERIFIED_NEED_RETEST.
 3. Classify every cluster into:
    - CONFIRMED_BUG
    - DESIGN_TRADEOFF_OR_MINOR

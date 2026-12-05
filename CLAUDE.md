@@ -30,7 +30,8 @@
 
 ## 工作紀律
 
-- 優先用 Edit 精確修改，不整檔 Write 覆蓋；改後用 grep 驗引用；程式化區間替換前先讀整段防誤夾其他結構；用前綴或萬用字元挑目錄／檔案批次刪除前，先比對本次自己建立的清單，清單外的只列出不刪；派 agent 重寫長檔只給段落原文與脈絡、主 session 用 Edit 拼回
+- 優先用 Edit 精確修改，不整檔 Write 覆蓋；改後用 grep 驗引用；程式化區間替換前先讀整段防誤夾其他結構；派 agent 重寫長檔只給段落原文與脈絡、主 session 用 Edit 拼回
+- 用前綴或萬用字元挑目錄／檔案批次刪除前，先比對本次自己建立的清單，清單外的只列出不刪
 - 改 `~/.claude/commands/*.md` 或 `skills/**/SKILL.md` 後，契約測試 hook 放行了仍要自己確認測試 criteria 真的覆蓋本次改動
 - skill 觸發條件命中時主動 invoke（TDD / plan / verification / research-before-answer）
 - 宣稱與證據層級對位（hard rule；結論同句或段末附短出處，例見 `~/.claude/references/claim-evidence-examples.md`）：

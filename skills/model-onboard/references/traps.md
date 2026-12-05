@@ -32,7 +32,7 @@ relay 層另有一個坑：它的本地冷卻會在 selector 層短路，毫秒�
 
 有些模型的答案只在 `reasoning_content`，`content` 恆空（NVIDIA 的 `qwen3.5-122b` 實例）。標準 SDK 直接讀 `content` 會拿到空字串，看起來像模型不回話。
 
-`client.py` 的回傳同時取 `content` 與 `reasoning`，`smoke.py` 的 T0.2 專門驗這件事。
+`client.py` 的回傳有 `content` 與 `reasoning` 兩個鍵：`content` 取 `message.content`，`reasoning` 取 `message.reasoning_content`（或 `provider_specific_fields.reasoning_content`），`smoke.py` 的 T0.2 專門驗這件事。它不讀 `message.reasoning`：某些把推理放在 `message.reasoning` 的端點，回傳的 `reasoning` 會是空字串，推理內容沒有被記錄，評測只能用 `content` 與 `usage.reasoning_tokens`。
 
 ## reasoning 模型需要大 max_tokens
 

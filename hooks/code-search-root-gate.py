@@ -11,6 +11,8 @@
 #       `.claude/projects` 執行跨檔目錄枚舉或對 `.claude` 根目錄執行遞迴掃描（`rglob`、`os.walk`、`fwalk`、
 #       `glob(..., recursive=True)`，含 `Path.home().glob('.claude/**/...')` 這種樣式自帶根目錄的寫法）繞過索引掃歷史對話——替代路徑為 `ccsi search "<關鍵詞>" -k 5`
 #       與 `ccsi events --session <id>`。
+#   (4) 從 `~/.claude` 或 `~/.claude-*` 根目錄遞迴 `grep`／`egrep`／`ugrep`（已排除 `projects`）卻沒加
+#       `-D skip`／`--devices=skip`：根目錄會殘留測試留下的具名管道，grep 讀到沒有寫入端的 FIFO 會卡到逾時。
 # - 明文不保證：
 #   1. 字串與輕量語法比對型 gate 不承諾完整 shell／Python 語意、符號連結解析或防主動規避。
 #      只還原常見的字面路徑及簡單變數賦值。動態 `eval`、獨立 `.py` 腳本與不明路徑沿用既有判定。
@@ -20,6 +22,8 @@
 #      字樣時不檢查（例如直接遞迴走訪整個家目錄），沿用舊版放行。對 `~/.claude` 的淺層
 #      `listdir`/`iterdir` 仍放行。只有字面 `ast.walk(` 視為語法樹走訪，別名仍沿用目錄遞迴判定。
 #      `~/Desktop/projects` 可免 `--exclude-dir=projects`，`-maxdepth 0..2` 與單檔 `grep` 也可放行。
+#      第 (4) 條只看 `.claude*` 根目錄的遞迴 grep：從 `/`、`~` 起算的 grep、`rg`／`ag`、內嵌 Python 讀檔，
+#      以及其他目錄裡的具名管道都不檢查；也不清理殘留管道本身。
 #   2. 字串比對型 gate 也會攔到非單引號 heredoc 內談論該命令的文字（替代路徑：改用 Write/Edit 落檔，或對非
 #      shell／非 Python 消費端使用 `<<'EOF'` 單引號 heredoc）。
 # Surface 四分表：
@@ -105,6 +109,10 @@ PY_SAFE_PATH_BUILDERS = frozenset({
   'joinpath',
 })
 PY_SAFE_MODULE_NAMES = frozenset({'os', 'path', 'glob', 'pathlib', 'Path', 'PosixPath', 'PurePath'})
+GREP_BASES = frozenset({'grep', 'egrep', 'ugrep'})
+# 只有 grep 系列的 -D 帶值（ACTION）；ag 的 -D 是不帶值的除錯開關，不能放進共用的值旗標清單。
+GREP_VALUE_FLAGS = frozenset({'-D', '--devices'})
+CLAUDE_ROOT_RE = re.compile(r'(?:^|/)\.claude[^\s/]*/?$')
 PATTERN_VALUE_FLAGS = frozenset({'-e', '--regexp', '-f', '--file'})
 NO_PATTERN_MODE_FLAGS = frozenset({'--files'})
 OTHER_VALUE_FLAGS = frozenset({
@@ -170,7 +178,7 @@ def extract_search_targets(base, rest):
       has_explicit_pattern = True
       idx += 1
       continue
-    if token in OTHER_VALUE_FLAGS:
+    if token in OTHER_VALUE_FLAGS or (base in GREP_BASES and token in GREP_VALUE_FLAGS):
       idx += 2
       continue
     if token.startswith('--'):
@@ -184,6 +192,9 @@ def extract_search_targets(base, rest):
         if matched_pos == len(short_body) - 1:
           idx += 2
           continue
+      elif base in GREP_BASES and short_body.endswith('D'):
+        idx += 2
+        continue
       idx += 1
       continue
     positionals.append(token)
@@ -191,6 +202,35 @@ def extract_search_targets(base, rest):
   if has_explicit_pattern:
     return positionals
   return positionals[1:]
+
+
+def grep_skips_devices(rest):
+  # grep 預設會開檔讀具名管道；沒有寫入端時會一直等。最後一個 -D／--devices 生效，與 grep 本身一致。
+  action = None
+  idx = 0
+  while idx < len(rest):
+    token = rest[idx]
+    if token == '--':
+      break
+    if token == '--devices':
+      action = rest[idx + 1] if idx + 1 < len(rest) else None
+      idx += 2
+      continue
+    if token.startswith('--devices='):
+      action = token.split('=', 1)[1]
+    elif token in OTHER_VALUE_FLAGS or token in PATTERN_VALUE_FLAGS:
+      idx += 2
+      continue
+    elif token.startswith('-') and not token.startswith('--') and 'D' in token[1:]:
+      body = token[1:]
+      d_pos = body.index('D')
+      if d_pos == len(body) - 1:
+        action = rest[idx + 1] if idx + 1 < len(rest) else None
+        idx += 2
+        continue
+      action = body[d_pos + 1 :]
+    idx += 1
+  return action == 'skip'
 
 
 def unwrap_command_tokens(tokens):
@@ -1264,6 +1304,22 @@ def inspect_command(command, _depth=0):
     matched_roots = [t for t in expanded_targets if GIANT_ROOT_RE.match(t) and not _is_existing_regular_file(t)]
     if is_tree_walker and matched_roots:
       if SHALLOW_DEPTH_RE.search(seg) or PROJECTS_EXCLUDE_RE.search(seg):
+        if (
+          is_recursive_grep
+          and any(CLAUDE_ROOT_RE.search(r) for r in matched_roots)
+          and not grep_skips_devices(rest)
+        ):
+          return (
+            'claude-root-grep-reads-fifo',
+            seg[:80],
+            (
+              '偵測到從 `~/.claude` 根目錄遞迴 grep 卻沒加 `-D skip`。`~/.claude` 根目錄會殘留測試留下的具名管道（FIFO），'
+              '`grep -r` 預設會開檔去讀，沒有寫入端時會一直等到逾時；請加上 `-D skip`（跳過管道、socket 與裝置檔），'
+              '或直接指定具體子目錄（如 `~/.claude/hooks`、`~/.claude/skills`），若只是寫文件或測試資料請改用 Write/Edit 落檔或 `<<\'EOF\'` 單引號 heredoc。觸發片段：`'
+              + seg[:60]
+              + '`'
+            ),
+          )
         continue
       if any(r.rstrip('/').endswith('/projects') and '/.claude' in r for r in matched_roots):
         return (
@@ -1282,7 +1338,7 @@ def inspect_command(command, _depth=0):
         seg[:80],
         (
           '偵測到對 `/`、`~` 或 `~/.claude` 根目錄執行無排除條件的遞迴搜尋。`~/.claude/projects/` 含兩萬餘份歷史對話 `.jsonl`，未排除會造成 120s–300s 逾時卡死；'
-          '請加上 `--exclude-dir={.git,node_modules,.venv,out,.shopify,projects,cache,plugins,snapshot,jobs,file-history,logs,session-env}`（`rg` 用 `-g \'!projects/**\'`，`find` 用 `-maxdepth 2` 或 `-name projects -prune`；查對話歷史改用 `ccsi search "<關鍵詞>" -k 5`），'
+          '請加上 `-D skip --exclude-dir={.git,node_modules,.venv,out,.shopify,projects,cache,plugins,snapshot,jobs,file-history,logs,session-env}`（`-D skip` 跳過殘留的具名管道；`rg` 用 `-g \'!projects/**\'`，`find` 用 `-maxdepth 2` 或 `-name projects -prune`；查對話歷史改用 `ccsi search "<關鍵詞>" -k 5`），'
           '或直接指定具體子目錄（如 `~/.claude/hooks`、`~/.claude/skills`），若只是寫文件或測試資料請改用 Write/Edit 落檔或 `<<\'EOF\'` 單引號 heredoc。觸發片段：`'
           + seg[:60]
           + '`'

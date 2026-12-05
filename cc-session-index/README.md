@@ -19,6 +19,7 @@ On the author's machine (measured 2026-11-19), `index.sqlite` went from `17.2 GB
 3. The extractor keeps conversation text and summarizes searchable tool arguments such as file paths, shell commands, search patterns, skill names and arguments, and agent prompts. It skips tool calls without searchable text, expanded skill bodies, and most `<system-reminder>` blocks. It keeps slash commands and the summary and result from task notifications.
 4. `ccsi search` re-reads each candidate `.jsonl` file once and runs the same extractor used to build the index. It puts the reconstructed hit text in a temporary in-memory FTS5 table and calls SQLite's `snippet()`, producing the same excerpt as v2 for the same text and query.
 5. `ccsi events` reads the same transcripts and emits one normalized JSONL object per event so you can query all three tools with `jq`.
+6. `ccsi schema` prints the SQLite DDL and join notes, and `ccsi query` runs read-only SQL (`SELECT` / `WITH` / allowlisted read-only `PRAGMA`s) against `index.sqlite` with an authorizer guard, in-memory temp store, query timeout, and row/byte output caps.
 
 | Vendor | Default Root (override env var) | Transcript Format |
 |---|---|---|
@@ -60,6 +61,16 @@ ccsi search "pineedle" --vendor pi                  # Restrict search to one ven
 
 ccsi events --vendor codex --since 2026-09-13 --kind tool_call --tool spawn_agent
 ccsi events --session 97ac80ca --kind text
+
+ccsi schema                                         # Print index DDL and join notes (--json for metadata)
+ccsi query "SELECT vendor, count(*) AS files FROM paths GROUP BY vendor"
+ccsi query - -n 20 <<'SQL'                          # Read SQL from stdin (--format jsonl|json|tsv, --timeout 5)
+SELECT substr(m.ts, 1, 10) AS day, count(DISTINCT m.path_id) AS sessions
+FROM messages
+JOIN message_refs m ON m.mid = messages.rowid
+WHERE messages MATCH 'keyword' AND m.ts >= '2026-11-01'
+GROUP BY day ORDER BY day DESC;
+SQL
 ```
 
 After every successful search, `ccsi search` prints one note to stderr: its hits are text matches capped by `-k`, and an empty result does not prove zero calls. To count how often a tool, skill, or command actually ran, filter `ccsi events --kind tool_call --tool <Tool>` (for skills, `--tool Skill` and the `skill` field) instead of counting search hits. stdout is unchanged.

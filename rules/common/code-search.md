@@ -8,6 +8,6 @@
 
 **完整枚舉**（改名前盤點、audit、所有 caller）→ 用 `command grep`（或 `/usr/bin/grep`、`find ... | xargs -0 command grep -l`），禁裸 `grep -r`（CC 的 ugrep shim 帶 `--ignore-files` 會漏 `.gitignore` 檔）；含 build 加 `--exclude-dir`。多 repo 根（`/`、`~`、`~/.claude`、`~/Desktop/projects`）先縮到目標 repo，縮不了照[枚舉範圍與逾時](/references/code-search-enumeration.md)排除產物（`~/.claude` 必排 `projects`）與 >5 GB 子目錄並列排除項。撞 120s 逾時轉背景即同輪 `TaskStop`，僅准縮範圍重跑一次，仍逾時停手回報未搜範圍。
 
-**歷史決策／Session 檢索** → **預設先跑 `tri-recall "<問題或關鍵詞>" -k 8`**（`--json`／`--no-expand`，聯查 QMD＋`ccsi --short-scan`＋`claude-mem` 優先更正結論）。查原文或篩 vendor 用 `ccsi search "<query>" -k 5`（`-C 2`、`--exclude-session <UUID前綴>`、`--vendor {cc,codex,pi}`；剛發生先 `ccsi index`；純 2 字中文加 `--short-scan`；禁無界掃 `~/.claude/projects`）；看 `tool_result` 或長全文用 `ccsi events --session <id>` 或讀單一 `.jsonl`。
+**歷史決策／Session 檢索** → **預設先跑 `tri-recall "<問題或關鍵詞>" -k 8`**（`--json`／`--no-expand`，聯查 QMD＋`ccsi --short-scan`＋`claude-mem` 優先更正結論）。查原文或篩 vendor 用 `ccsi search "<query>" -k 5`（`-C 2`、`--exclude-session <UUID前綴>`、`--vendor {cc,codex,pi}`；剛發生先 `ccsi index`；純 2 字中文加 `--short-scan`；禁無界掃 `~/.claude/projects`）；跨場時間篩選或統計聚合用 `ccsi schema`＋`ccsi query "<SQL>"`（勿手寫腳本連 `index.sqlite`）；看 `tool_result` 或長全文用 `ccsi events --session <id>` 或讀單一 `.jsonl`。
 
 🔌 接線點：程式碼搜尋 — 見 WIRING.md

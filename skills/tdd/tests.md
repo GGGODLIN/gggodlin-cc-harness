@@ -135,6 +135,8 @@ python3 -m unittest discover -v
 python3 -m py_compile app.py
 ```
 
+**Deleted-implementation tombstones**: Tests whose only job is asserting that a deleted internal helper, old branch, or removed private symbol no longer exists (`expect(mod.oldHelper).toBeUndefined()`, `! grep -q legacyHelper src/`). They only make sense to someone who watched the refactor and add noise for future readers. Exception: negative regression tests for an explicitly retired public contract, security boundary, or persisted wire/config format remain valid (pair them with a positive control per "Vacuous negative or invariance assertions" above).
+
 ## Conditional Property-Based Testing (PBT)
 
 When the spec's `Testing Decisions` includes conditional PBT invariants (`P1..Pn`), match the test shape to the module's category instead of forcing every property into an action-sequence loop:

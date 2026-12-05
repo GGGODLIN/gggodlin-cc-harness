@@ -84,3 +84,7 @@ MiMo flash 對「要求輸出含大括號的 JSON」穩定回 502，追到上游
 **決策模型被硬套五階段，自湊對比題還自己調門檻**。改前讓全新 agent 處理「我串了一個決策模型 X」，它認得出 skill 沒有決策模型分支，卻改用舊實驗的 54 題資料、加 Brier 與信賴區間，還要替新模型重新校門檻，也沒讓現役判官重考；這樣的分數跟歷史榜不可比。由此加了決策模型分支與 `references/decision-exam.md`：固定考卷、固定門檻、同場重考現役、報告照抄、換不換由使用者決定。
 
 **考試把線上 hook 的免費額度用光**。批次評測若與線上 hook 共用同一個免費層配額，容易把每日免費額度耗盡而觸發付費備援。因此參考檔明訂：執行共用免費層配額的模型評測前須先詢問確認，避免未授權改走付費入口或擠壓線上 hook 配額。
+
+## 2026-12-04 同一供應商第二把 key
+
+**照接線圖替同一家加 key，會另開第二個 provider**。wiring-layers.md「加 key 或模型」原本只寫 `provider add`，對已存在的 vendor 再 add 會另開 `<vendor>-2`，兩把 key 各掛一組模型名、不會互相接手；實際上 Magpie 一個 provider 可放多把 key（`provider keys <id> add -`）。改前讓 3 個全新 agent 規劃同帳號第二把 key：1 個照文件 `provider add`（誤以為結果是 1 個 provider 2 把 key），2 個翻原始碼才找到 `provider keys <id> add -`。由此加了「同一家再加一把 key」段：stdin 加 key、`wc -l` 只數把數（`provider keys <id>` 會印原文）、端點／header／模型清單不同才另開、`provider key` 是換掉第一把、跨帳號先查條款。改後原情境 3/3、新 key 排第一／另一個網址／跨帳號三種壓力情境各 2/2 照做。

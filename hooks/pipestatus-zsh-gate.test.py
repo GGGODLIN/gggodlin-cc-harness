@@ -256,6 +256,9 @@ def main():
        'a test right after `do` is not treated as a command start'),
     ]:
       check(run_hook(gap_command, known_gap_audit, '/bin/zsh') == '', f'known gap: {gap_label}')
+    # 已知漏擋（封頂不修）：`uv run` 與 pytest 之間的旗標讓啟動器比對認不出測試（去掉 --frozen 會被擋）。
+    check(run_hook('time (uv run --frozen pytest -q tests/test_demo.py::test_smoke 2>&1 | tail -10)', known_gap_audit, '/bin/zsh') == '',
+          'known gap: a flag between uv run and pytest hides the test from the launcher match')
 
     mask_audit = temp_root / 'mask-audit.jsonl'
     mask_bad_commands = [

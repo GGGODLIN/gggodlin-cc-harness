@@ -23,7 +23,7 @@
 |---|---|---|---|
 | must-report | 審程式碼正確性與品質的審查；只審文件、清註解、上游揭露審查不套 | `review-standards/must-report.md` | 必套 |
 | pr-review-baseline-reuse | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Reuse——找現成的 utility 或 helper 取代新寫的碼、重複既有功能的新函式、可換成既有 utility 的 inline 邏輯；本組帶這份基準的共通說明 | `review-standards/pr-review-baseline-reuse.md` | 必套 |
-| pr-review-baseline-quality | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Quality——重複的 state、參數膨脹、複製貼上微調、洩漏的抽象、字串型別、多餘的 JSX 巢狀、巢狀條件、多餘的註解 | `review-standards/pr-review-baseline-quality.md` | 必套 |
+| pr-review-baseline-quality | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Quality——重複的 state、參數膨脹、複製貼上微調、洩漏的抽象、字串型別、多餘的 JSX 巢狀、巢狀條件、多餘的註解、接手者自足度 | `review-standards/pr-review-baseline-quality.md` | 必套 |
 | pr-review-baseline-efficiency | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Efficiency——不必要的工作、漏掉的並行、熱路徑膨脹、重複的 no-op 更新、TOCTOU 預檢、記憶體、過寬的操作 | `review-standards/pr-review-baseline-efficiency.md` | 必套 |
 | pr-review-baseline-design-decay | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Design Decay——diff 看得到的維護性衰退：發散式修改、散彈式修改、依賴方向、過早抽象的三種形態、假 refactor、檔案規模 | `review-standards/pr-review-baseline-design-decay.md` | 必套 |
 | pr-review-baseline-dependency-bumps | 由 `/pr-review` 派出時必套（派工 prompt 寫「由 /pr-review 派出」）；主題：Dependency Bumps——diff 觸及 package.json、lockfile 或版本檔時：讀 changelog、一次一個依賴、看 lockfile diff | `review-standards/pr-review-baseline-dependency-bumps.md` | 必套 |

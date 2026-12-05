@@ -29,44 +29,28 @@ if [ ! -x "$BIN" ]; then
   exit 1
 fi
 
-# 1. Pull latest catalog
-# ⚠️ 2026-07-17 起 pin 在 d753592（最後一個 schema 0.1.0 commit）：
-#    upstream 07-08 / 07-16 把 catalog 全面 bump 到 schema_version 0.2.0，但支援 0.2.0 的
-#    binary code 只在 main（4a02b80）、尚未剪成 release。latest release v0.1.2（2026-06-18）
-#    早於該 code 改動，只支援 0.1.0；直接 track main 會整包拒讀、scan 零覆蓋。
-#    解除條件：upstream 出支援 0.2.0 的 release → 換 bin/bumblebee → 刪 CATALOG_PIN 恢復 track main。
-#    本機 binary 現況由 Step 1b 動態偵測（2026-08-01 起，不再寫死在註解裡）。
-CATALOG_PIN="d75359246a6be8a6a8fcaca089ef2dabcf5d75fe"
+# 1. Pull latest catalog (track origin/main; v0.2.0 supports schema 0.2.0)
 PREV_HEAD="$(git -C "$CATALOG_REPO" rev-parse HEAD)"
 NEW_HEAD="$PREV_HEAD"
 UPSTREAM_HEAD=""
 if git -C "$CATALOG_REPO" fetch --quiet origin main; then
-  if [ "$PREV_HEAD" != "$CATALOG_PIN" ] || [ -n "$(git -C "$CATALOG_REPO" status --porcelain)" ]; then
-    git -C "$CATALOG_REPO" checkout --detach --force --quiet "$CATALOG_PIN"
+  TARGET_HEAD="$(git -C "$CATALOG_REPO" rev-parse origin/main)"
+  if [ "$PREV_HEAD" != "$TARGET_HEAD" ] || [ -n "$(git -C "$CATALOG_REPO" status --porcelain)" ]; then
+    git -C "$CATALOG_REPO" checkout --detach --force --quiet origin/main
   fi
   NEW_HEAD="$(git -C "$CATALOG_REPO" rev-parse HEAD)"
   UPSTREAM_HEAD="$(git -C "$CATALOG_REPO" rev-parse --short origin/main)"
   if [ "$PREV_HEAD" != "$NEW_HEAD" ]; then
-    log "catalog moved to pin: $(echo $PREV_HEAD | cut -c1-7) -> $(echo $NEW_HEAD | cut -c1-7) (upstream main=$UPSTREAM_HEAD)"
+    log "catalog updated: $(echo $PREV_HEAD | cut -c1-7) -> $(echo $NEW_HEAD | cut -c1-7)"
   else
-    log "catalog pinned (HEAD=$(echo $NEW_HEAD | cut -c1-7), upstream main=$UPSTREAM_HEAD)"
+    log "catalog up to date (HEAD=$(echo $NEW_HEAD | cut -c1-7))"
   fi
 else
   log "WARN: git pull failed, using stale catalog"
 fi
 
-# 1b. Binary drift + pin 解除條件自動偵測（2026-07-26 加、2026-08-01 改比對基準）
-#     原本 script 只 log catalog HEAD、解除條件全靠人記 → pin 會靜默凍死（實際凍 9 天沒人動）。
-#     ⚠️ 2026-08-01 修：舊版比對的是「upstream latest vs PIN_KNOWN_RELEASE（設 pin 當下的版本）」，
-#        兩邊都是 v0.1.2 就永遠報 valid——完全看不到「本機裝的 binary 落後 upstream」這件事。
-#        實際後果：本機停在 v0.1.1 長達 44 天（v0.1.2 於 2026-06-18 就發布），缺 homebrew /
-#        MCP inventory / agent-skill 三個掃描器（升級後 packages 70,630 → 78,108）。
-#     現在比對基準改成「**實際安裝的 binary 版本** vs upstream latest release」，一條涵蓋兩個問題：
-#        (a) 本機落後 → 可能缺新掃描器，該升
-#        (b) 新 release 可能支援 schema 0.2.0 → 驗過就能刪 CATALOG_PIN 解凍
+# 1b. Binary drift 自動偵測（比對實際安裝版本 vs upstream latest release）
 #     gh 不可用或 API 失敗一律 graceful skip、絕不阻塞 scan 本身。
-PIN_SINCE="2026-07-17"
-PIN_DAYS=$(( ( $(date +%s) - $(date -j -f "%Y-%m-%d" "$PIN_SINCE" +%s 2>/dev/null || echo 0) ) / 86400 ))
 BIN_VERSION="$("$BIN" --version 2>/dev/null | awk '/^bumblebee v/ {print $2; exit}')"
 BIN_VERSION="${BIN_VERSION:-unknown}"
 LATEST_RELEASE=""
@@ -76,12 +60,12 @@ if command -v "$GH_BIN" >/dev/null 2>&1; then
   LATEST_RELEASE="$("$GH_BIN" api repos/perplexityai/bumblebee/releases/latest --jq '.tag_name' 2>/dev/null || echo "")"
   if [ -n "$LATEST_RELEASE" ] && [ "$BIN_VERSION" != "unknown" ] && [ "$BIN_VERSION" != "$LATEST_RELEASE" ]; then
     BIN_BEHIND=1
-    log "BINARY-BEHIND: installed $BIN_VERSION < upstream $LATEST_RELEASE (pinned ${PIN_DAYS}d) — 升級可能補掃描器，並驗 schema 0.2.0 支援以解 pin"
+    log "BINARY-BEHIND: installed $BIN_VERSION < upstream $LATEST_RELEASE — 檢查新版是否補掃描器或 schema 支援"
   else
-    log "binary up to date ($BIN_VERSION = upstream ${LATEST_RELEASE:-?}, pinned ${PIN_DAYS}d)"
+    log "binary up to date ($BIN_VERSION = upstream ${LATEST_RELEASE:-?})"
   fi
 else
-  log "WARN: gh unavailable, skip binary-drift check (installed=$BIN_VERSION, pinned ${PIN_DAYS}d)"
+  log "WARN: gh unavailable, skip binary-drift check (installed=$BIN_VERSION)"
 fi
 
 # 2. Snapshot catalog entry count
@@ -146,16 +130,13 @@ CATALOG_HEAD="$(echo $NEW_HEAD | cut -c1-7)"
   echo "| Packages 掃過 | $PKG_COUNT |"
   echo "| **Findings** | **$FINDING_COUNT** |"
   echo ""
-  echo "⚠️ Catalog pinned at \`$CATALOG_HEAD\`（binary \`$BIN_VERSION\` 不支援 upstream schema 0.2.0；upstream main=\`${UPSTREAM_HEAD:-?}\`）——新 threat entries 暫停進場，已凍結 **${PIN_DAYS} 天**。"
-  echo ""
   if [ "$BIN_BEHIND" = "1" ]; then
-    echo "🔔 **本機 binary 落後**：安裝的是 \`$BIN_VERSION\`、upstream latest 是 \`$LATEST_RELEASE\`。兩件事要驗：(1) 新版有沒有補掃描器（ecosystem / inventory 類）→ 直接升就有 (2) 新版支不支援 schema 0.2.0 → 支援就換 \`bin/bumblebee\` 並刪掉 script 裡的 \`CATALOG_PIN\` 恢復 track main。"
-  elif [ -n "$LATEST_RELEASE" ]; then
-    echo "本機 binary \`$BIN_VERSION\` = upstream latest \`$LATEST_RELEASE\`，無版本落差。pin 解除仍需等 upstream 剪出支援 schema 0.2.0 的新 release。"
-  else
+    echo "🔔 **本機 binary 落後**：安裝的是 \`$BIN_VERSION\`、upstream latest 是 \`$LATEST_RELEASE\`。檢視新版 release notes 是否補掃描器或調整 schema 支援，確認相容後替換 \`bin/bumblebee\`。"
+    echo ""
+  elif [ -z "$LATEST_RELEASE" ]; then
     echo "版本比對未執行：\`gh\` 不可用或 API 查詢失敗，本次跳過。"
+    echo ""
   fi
-  echo ""
   if [ "$PREV_HEAD" != "$NEW_HEAD" ]; then
     echo "## Catalog 變動"
     echo ""
@@ -194,7 +175,7 @@ fi
 #     兩者都值得一次主動打斷）
 if [ "$BIN_BEHIND" = "1" ]; then
   log "ALERT: binary behind — installed $BIN_VERSION < upstream $LATEST_RELEASE"
-  [ -z "${BUMBLEBEE_NO_NOTIFY:-}" ] && osascript -e "display notification \"本機 ${BIN_VERSION}、upstream ${LATEST_RELEASE}（pin 已 ${PIN_DAYS} 天）— 升級補掃描器，並驗 schema 0.2.0 可否解 pin\" with title \"🔔 Bumblebee binary 落後\" sound name \"Ping\"" 2>/dev/null || true
+  [ -z "${BUMBLEBEE_NO_NOTIFY:-}" ] && osascript -e "display notification \"本機 ${BIN_VERSION}、upstream ${LATEST_RELEASE} — 檢視新版掃描器與 schema 支援\" with title \"🔔 Bumblebee binary 落後\" sound name \"Ping\"" 2>/dev/null || true
 fi
 
 # 7. Prune archive findings.ndjson > 30 days

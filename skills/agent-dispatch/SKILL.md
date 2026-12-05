@@ -14,7 +14,7 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 1. 只有 main 能開 Herdr session；subagent、workflow agent、受委派 worker 都不開。需要另一席時回報 main；workflow 內部席位依目錄例外沿原路。
 2. 小改 main 自己做；同模型的搜尋或盤點用 subagent，不開 Herdr。有已驗證 Herdr 身分（`HC_TERMINAL_ID`，或 `HERDR_PANE_ID`＋`HERDR_WORKSPACE_ID` 齊全）且需另開 session（特別是跨模型或 Codex／pi 外殼）即主動走本入口。
 3. 第二意見或委派禁照貼 headless 指令（不跑 `claude -p`、`codex exec`、launcher 加 `-p`，不用 subagent model override 取跨模型意見，不自寫啟動器；僅 `config/second-opinion-seats.json` 明列例外者沿用）。如果使用者在當輪明確點名要用 `claude -p`、`codex exec` 這類 headless 呼叫，就照做，並提醒它會繼承本 session 的模型映射；顧問建議、上一輪的指定或「用什麼都行」不算點名。尚未遷移的呼叫端既有路徑照舊（advisor 的原生 Fable Agent 與網頁 GPT Pro）；啟動前判定例外讀 `references/session-routing.md`。
-4. 無完整 Herdr 身分回報「該席目前不可用（無 Herdr 身分）」，不退 headless、不換模型、不自動拉起 Herdr server；backend 未跑或 target 不 live 亦停止回報。
+4. 無完整 Herdr 身分回報「該席目前不可用（無 Herdr 身分）」，不退 headless、不換模型、不自動拉起 Herdr server；backend 未跑或 target 不 live 亦停止回報。只有 ccroute Router main 的一般派工，如果 Herdr 未運行、無身分或開席失敗，就依 Router 規則改派原生 `Agent` 並用一句說明原因。
 5. 外部額度席未被使用者明確選定時不開（通道選路不授選席權）。如果席位目錄沒有該席或尚未啟用，就回報該席目前不可用，不退回 headless 或換模型。
 6. 目錄新路席（如 `harness: "pi"` 審查驗收席）→「單席交接（新路）」；既有第二意見唯讀席 →「唯讀單席」（唯讀單席不另問派工同意）；唯讀掃描 worker（既有 repo 目錄、不建 worktree）與實作 worker（worktree）→ Step 0 取得當次同意。
 
@@ -26,9 +26,9 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
    - 喚醒後跑 `python3 scripts/worker-turns.py --harness <harness> --session <session_id> --turn <turn>`（Claude Code 加 `--cwd <cwd>`）讀本輪回覆全文：首行「做完了」才算交件；「卡住了：…」、空白、舊答案或讀檔失敗算未交付並回報。
    - 逾時未回時 `hc read <terminal>` 看畫面回報未交付。
    - 如果 reply 是 `API Error: 4xx` 且表示請求內容被上游拒絕（如 `intention_rejected`），就在下一次 `hc send` 或 `--resume` 前讀 `references/herdr-notes.md`「子席被上游依內容拒絕」：被拒訊息留在紀錄裡，不先移除就重送會一直被拒。
-4. **追問、收起與叫回**：追問用 `hc send --json <terminal> "[main] ..."` 並 `turn + 1` 重複第 3 步；不再追問立刻 `hc kill <terminal>` → `hc rm <terminal>`（留席須寫原因）；需原脈絡用 `python3 scripts/open-seat.py <seat-id> <follow-up-brief> <cwd> --resume <session_id> --log-dir <目錄>` 叫回（保唯讀鎖與新路標記，`turn + 1` 收件）。
+4. **追問、收起與叫回**：追問用 `hc send --json <terminal> "[main] ..."` 並 `turn + 1` 重複第 3 步；不再追問立刻 `hc kill <terminal>` → `hc rm <terminal>`（留席須寫原因）；需原脈絡用 `python3 scripts/open-seat.py <seat-id> <follow-up-brief> <cwd> --resume <session_id> --log-dir <目錄>` 叫回（保唯讀鎖與新路標記，`turn + 1` 收件）。收據有 `sandbox.dir`（`pi-sandbox-bash` 席位在一次性副本裡跑，收件時回覆路徑已自動換回原 repo）時，確定不再叫回才在 `hc rm` 後跑 `python3 scripts/seat_sandbox.py cleanup --session <session_id>` 刪副本；收據是 `sandbox.fallback`（cwd 不在 git repo 內，或副本建立失敗）表示該次已退回唯讀、沒有副本。
 - **不做**：不做通用格式驗證／自動重試重播／每席監看腳本／「接到了」握手回覆／完整收據檢查；格式需求寫進交代檔。
-- **唯讀鎖異動重測**：目錄席新建或換外殼／唯讀鎖後，正式用前必跑一次「請它寫檔」確認檔案未出現。
+- **唯讀鎖異動重測**：目錄席新建或換外殼／唯讀鎖後，正式用前必跑一次「請它寫檔」確認檔案未出現；`pi-sandbox-bash` 席位改確認檔案只出現在副本、原 repo 沒有。
 
 完成：已記 `terminal`/`session_id`/`turn`、經 `worker-turns.py --turn` 驗首行「做完了」或報未交付、無追問席已 `hc kill`/`hc rm`（到此結束，不接 Step 0–5）。
 
@@ -50,6 +50,8 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 啟動或續派實作／唯讀掃描 worker 前，先讀 `~/.claude/rules/common/dispatch-and-verify.md`〈終端派工只由 main 管理〉（狀態與併發掃描 worker 另於提問前讀 `~/.claude/references/state-machine-scan-brief-template.md`，於既有 repo 目錄啟動不開 worktree）。`HERDR_*`/`HC_TERMINAL_ID` 與 brief 不代替 main 邊界。
 
 一般實作授權不等於 agent-dispatch 派工授權。建立 worktree、寫 brief、建立收據目錄或啟動 worker 之前，先確認使用者是否已明確同意這一次派工。使用者明說「派 worker」或「用 agent-dispatch」且指向本次任務才算同意（「可以實作」「照做」「繼續」或同意 plan 皆不算）。呈現派工資訊前讀 `references/harness-recommendations.md`：模型在表上即附推薦外殼、理由、證據強度並標「未拍板」（表上無則不推薦；使用者指定外殼照辦）。
+
+只有 ccroute Router main 可將使用者這次直接要求的任務與 repo 視為這次派 Herdr pi worker 的同意：同時最多 4 個，在回覆中一行公告數量、repo 與工作（非 repo 寫目標目錄）。超出範圍仍先問，不取代高風險動作的本人確認。符合例外就不另問，依 ccroute Router 的派工規則準備 cwd，接 Step 2。
 
 未取得同意時以短訊息交代：(1) 任務與 repo；(2) main 不自做理由；(3) worker 數；外殼、配方與 backend 寫在同一則同意訊息（未指定外殼寫 Claude Code；推薦表別殼另起句標「未拍板」；配方為 Claude Code `model+effort`／`cc-pick`、Codex `model+effort`、pi `pi-pick`）；(4) 額外 token／等待成本與 worktree 隔離。外殼為 Codex 或 pi 時（含使用者已明說時）必附一句：**這個 worker 不套用 repo 的 Claude Code hook、skill 與 settings，驗收靠 main 核對 commit、測試、票與收據。**
 
@@ -89,11 +91,15 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 
 ## Step 3：等待與轉達
 
+ccroute Router 的 pi 收件與追問依 Router 規則。
+
 - 無法確認首輪時腳本嘗試關 terminal 並回報。watcher 等 `idle`（含文字發問）／`blocked`/`done` 後喚醒 parent target。
 - **看畫面**：`herdr-core` 用 `hc read <pane_id>`；舊 `herdr` 用 `herdr agent read --source visible`。**取歷史結果一律用收據 `session_id`**（不猜最新檔）：Claude Code 跑 `scripts/worker-turns.py <worktree> --session <session_id> --last-assistant`；Codex／pi 跑 `scripts/worker-turns.py --harness codex|pi --session <session_id>`。
 - **轉達答案**：`herdr-core` 用 `hc send <pane_id> "[main] 以下為使用者原話：「…」"`，舊 `herdr` 用 `herdr agent prompt <name> "[main] 以下為使用者原話：「…」"`（main 補充另句標「main 判讀」），停下後從同收據重掛 `scripts/agent-watch.sh`。使用者直進 worker 談則不用轉達。
 
 ## Step 4：收工對帳
+
+ccroute Router 的 pi 收件與關席依 Router 規則，不套用本節第 1、5 項。
 
 1. **取交付**：Claude Code 跑 `scripts/worker-turns.py <worktree> --session <session_id> --last-assistant --full`（預覽預設截 3,000 字標 `last_assistant_truncated`，正式取件必加 `--full`）；`human` 為真人裁決（逐條寫回規格與狀態檔）、`main` 為轉達、`last_assistant` 為交付。Codex／pi 跑 `scripts/worker-turns.py --harness <harness> --session <session_id>`（回完整 `last_assistant`）。
 2. **核同意**：worker 宣稱「使用者已同意 X」須在 `human` 找到才算，否則列待拍板（Codex／pi 無 `human`，所宣稱同意一律列待拍板）。
@@ -106,7 +112,8 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 `review-implement` 由 main 對 worktree 跑（routing gate 須看真人回覆）。要修 findings 用同收據續接，修完回 Step 4。
 
 接回已退出 worker 前讀 `references/herdr-notes.md`「續接」段，在原 pane／terminal 回 shell 後接回同 session 並重掛 watcher：
-- **Claude Code**：`hc send <pane_id> "claude <啟動參數> --resume <session_id>"`／`herdr agent start <name> --kind claude --pane <pane_id> -- <啟動參數> --resume <session_id>`（啟動參數為 `--model M --effort E` 或 `cc-pick --dry-run` 的 args）。
+- **Claude Code（原生訂閱）**：`hc send <pane_id> "claude <啟動參數> --resume <session_id>"`／`herdr agent start <name> --kind claude --pane <pane_id> -- <啟動參數> --resume <session_id>`（啟動參數為 `--model M --effort E`）。
+- **Claude Code（配方 worker）**：`hc send <pane_id> "cc-pick --recipe '<收據的 recipe JSON>' <其餘啟動參數> --resume <session_id>"`。不要用裸 `claude --resume`，也不要把 `cc-pick --dry-run` 的 args 拼到裸 `claude` 後面：互動 zsh 的 `claude` 是會清掉配方環境的 shell 函式，接回後會改走官方帳號。
 - **Codex**：`hc send <pane_id> "codex resume <session_id> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox"`／`herdr agent start <name> --kind codex --pane <pane_id> -- resume <session_id> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`。
 - **pi**：`hc send <pane_id> "pi <配方 dry-run 的 args> --approve --session-id <session_id>"`／`herdr agent start <name> --kind pi --pane <pane_id> -- <配方 dry-run 的 args> --approve --session-id <session_id>`。
 

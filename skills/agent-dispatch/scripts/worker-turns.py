@@ -19,7 +19,16 @@ import re
 import sys
 from pathlib import Path
 
+import seat_sandbox
 from seat_text import unwrap_transport
+
+
+def restore_sandbox_paths(text: str | None, session: str) -> str | None:
+  # 開 bash 的席位在一次性副本裡跑，回覆裡的檔案位置是副本路徑；副本收席後會刪，所以收件時換回原 repo。
+  if not text:
+    return text
+  info = seat_sandbox.load(session)
+  return seat_sandbox.restore_to_source(text, info) if info else text
 
 MAIN_PREFIX = "[main]"
 SKIP_PREFIXES = ("<", "Base directory for this skill", "[Request interrupted")
@@ -138,6 +147,7 @@ def run_foreign_harness(harness: str, session: str) -> None:
     root = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent") / "sessions"
     f = find_session_file(root, f"*/*_{session}.jsonl", "pi")
     last, error = pi_last_message(read_records(f))
+    last = restore_sandbox_paths(last, session)
     # 錯誤收場時就算沒有任何文字訊息也走這條，否則錯誤原因會被「沒有 assistant 訊息」蓋掉。
     if error:
       sys.exit(f"pi session {session} ended with {error[0]}: {error[1]}")
@@ -423,6 +433,7 @@ def run_turn_receipt(harness: str, session: str, turn: int, cwd: str | None) -> 
     return 2
   if harness == "pi":
     text, err = extract_pi_turn(records, session, turn)
+    text = restore_sandbox_paths(text, session)
   elif harness == "claude":
     text, err = extract_cc_turn(records, session, turn)
   else:

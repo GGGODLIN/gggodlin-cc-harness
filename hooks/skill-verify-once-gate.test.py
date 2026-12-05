@@ -953,6 +953,46 @@ class FileSnapshotPrecheck(GateCase):
     self.assertEqual(res_ok.returncode, 0)
     self.assertEqual(json.loads(res_ok.stdout), {})
 
+  def test_rba_post_agent_reads_structured_tool_response_content_only(self):
+    # Production delivers tool_response as a dict whose content is a list of text blocks; the
+    # string-only fixture above let the reminder ship dead from 2026-11-21 to 2026-12-03.
+    tool_input = {
+      "subagent_type": "skill-verify-auditor",
+      "description": "skill-verify:research-before-answer audit",
+      "prompt": "full draft",
+    }
+    echoed_rubric = "rubric\nVERDICT: VIOLATIONS: R#\nVERDICT: COMPLIANT"
+
+    def structured(text):
+      return {
+        "status": "completed",
+        "prompt": echoed_rubric,
+        "agentId": "synthetic-agent-001",
+        "agentType": "skill-verify-auditor",
+        "content": [{"type": "text", "text": text}],
+      }
+
+    cases = {
+      "dict_violations": (structured("R1: PASS\nR2: FAIL — mismatch\n  VERDICT: VIOLATIONS: R2, R3"), True),
+      "dict_r_fail_only": (structured("R1: PASS\nR4: FAIL — stale"), True),
+      "list_violations": ([{"type": "text", "text": "VERDICT: VIOLATIONS: R2"}], True),
+      "dict_compliant_with_echoed_rubric": (structured("R1: PASS\nVERDICT: COMPLIANT"), False),
+      "dict_mid_line_mention": (structured("R1: PASS — 草稿提到 VERDICT: VIOLATIONS 的格式\nVERDICT: COMPLIANT"), False),
+      "dict_without_content": ({"status": "completed", "prompt": echoed_rubric}, False),
+    }
+    for name, (response, should_remind) in cases.items():
+      with self.subTest(name):
+        res = self.run_gate(
+          "post-agent",
+          {"session_id": "sess-rba-post", "tool_name": "Agent", "tool_input": tool_input, "tool_response": response},
+        )
+        self.assertEqual(res.returncode, 0)
+        out = json.loads(res.stdout)
+        if should_remind:
+          self.assertIn("rba-sidecar-sync", out["hookSpecificOutput"]["additionalContext"])
+        else:
+          self.assertEqual(out, {})
+
 
 if __name__ == "__main__":
   unittest.main(verbosity=2)

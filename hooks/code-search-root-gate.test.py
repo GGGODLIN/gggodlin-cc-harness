@@ -205,7 +205,7 @@ class CodeSearchRootGateTest(unittest.TestCase):
     good_cases = [
       ('single-file-bare-grep', 'grep -n "events" retro-store.py | head'),
       ('usr-bin-grep-recursive', '/usr/bin/grep -rn "pattern" src/'),
-      ('command-grep-with-exclude', 'command grep -rn --exclude-dir={.git,projects,cache} "pattern" ~/.claude'),
+      ('command-grep-with-exclude', 'command grep -rn -D skip --exclude-dir={.git,projects,cache} "pattern" ~/.claude'),
       ('desktop-projects-not-blocked-for-projects-name', 'command grep -rn "Vibe coding" ~/Desktop/projects/CLAUDE.md'),
       ('shallow-find-maxdepth', 'find ~ -maxdepth 1 -name "*.md"'),
       ('specific-subdir', 'command grep -rn "lcu" ~/.claude/hooks ~/.claude/rules'),
@@ -445,6 +445,47 @@ PY''',
         output = self.run_hook(command, extra_env=env)
         self.assertTrue(output)
         self.assertEqual(json.loads(output)['hookSpecificOutput']['permissionDecision'], 'deny')
+
+  def test_recursive_grep_on_claude_root_must_skip_devices(self):
+    # 邊界案例：~/.claude 根目錄可能殘留測試的具名管道
+    # （seat-harness.test.py 的 watcher.pipe），grep -r 讀到沒有寫入端的 FIFO 會卡到逾時（實測 >170 秒）。
+    denied = {
+      'projects excluded, no -D': 'command grep -rn --exclude-dir={.git,projects,cache} "pattern" ~/.claude',
+      'usr-bin grep, trailing slash': '/usr/bin/grep -rl --exclude-dir=projects foo ~/.claude/',
+      'explicit -D read': 'command grep -rn --exclude-dir=projects -D read foo ~/.claude',
+      'explicit --devices=read': 'command grep -rn --exclude-dir=projects --devices=read foo ~/.claude',
+      'last -D wins': 'command grep -rn --exclude-dir=projects -D skip -D read foo ~/.claude',
+      'cd into root then dot': 'cd ~/.claude && command grep -rn --exclude-dir=projects foo .',
+      'sibling config root': 'command grep -rl --exclude-dir=projects foo ~/.claude-alt',
+      'egrep recursive': 'egrep -r --exclude-dir=projects foo ~/.claude',
+    }
+    for label, command in denied.items():
+      with self.subTest(label=label):
+        output = self.run_hook(command)
+        self.assertTrue(output, f'{label} should deny')
+        data = json.loads(output)['hookSpecificOutput']
+        self.assertEqual(data['permissionDecision'], 'deny')
+        self.assertIn('-D skip', data['permissionDecisionReason'])
+        self.assertIn('FIFO', data['permissionDecisionReason'])
+    allowed = {
+      '-D skip': 'command grep -rn -D skip --exclude-dir=projects foo ~/.claude',
+      '--devices=skip': 'command grep -rn --exclude-dir=projects --devices=skip foo ~/.claude',
+      '--devices skip': 'command grep -rn --exclude-dir=projects --devices skip foo ~/.claude',
+      'bundled -rnD skip': 'command grep -rnD skip --exclude-dir=projects foo ~/.claude',
+      'attached -Dskip': 'command grep -rn -Dskip --exclude-dir=projects foo ~/.claude',
+      'cd into root with -D skip': 'cd ~/.claude && command grep -rn -D skip --exclude-dir=projects foo .',
+      'specific subdirectory': 'command grep -rn foo ~/.claude/hooks',
+      'rg is not grep': "rg -n -g '!projects/**' foo ~/.claude",
+      'find does not read file contents': 'find ~/.claude -name projects -prune -o -name "*.md" -print',
+      'non-recursive single file': 'command grep -n foo ~/.claude/settings.json',
+      # 解析器把 -D 的值當成搜尋字串時，後面的家目錄字樣會被誤當成搜尋目標。
+      'home-path pattern after -D skip': 'command grep -rn -D skip "~" ~/.claude/hooks',
+    }
+    for label, command in allowed.items():
+      with self.subTest(label=label):
+        self.assertEqual(self.run_hook(command), '')
+    unbounded = json.loads(self.run_hook('command grep -rn "hy4" ~/.claude/'))['hookSpecificOutput']
+    self.assertIn('-D skip --exclude-dir=', unbounded['permissionDecisionReason'])
 
   def test_home_walk_boundaries(self):
     cases = [

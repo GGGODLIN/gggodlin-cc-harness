@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
 # Contract test for workflow-monitor-nudge.sh
 #
-# <!-- 本檔在契約測試底下：bash ~/.claude/hooks/workflow-monitor-nudge.test.sh -->
+# Use --standalone to test fallback with a copy of the hook and no installed resolver.
 #
 # Threat model of the hook under test: 提示型 (nudge). It injects context asking the
-# session to arm a watch; it never blocks and holds no authorization. So "judged
-# wrong" fails open (silent), and the only real failure modes are (a) naming a
-# command that does not exist, and (b) nudging a non-Anthropic vendor whose route is
-# retired or whose quota shape has no limit-watch adapter.
-# Both are what this test pins. Added 2026-09-02 with the fork merge: the old glm arm
-# used to name /glm-workflow-monitor, a command that no longer exists.
+# session to arm a watch; it never blocks and holds no authorization. Only a
+# confirmed all-third-party configuration suppresses the Anthropic reminder.
 #
 # Fixture set per gate-authoring §3:
-#   known-good  : CC_VENDOR unset and empty both emit the Anthropic nudge
-#   known-bad   : CC_VENDOR=glm / relay / mimo / deepseek stay silent
-#   boundary    : CC_VENDOR set but empty behaves as unset (Anthropic-native)
+#   known-good  : native defaults, mixed slots, and a Claude override emit the nudge
+#   known-bad   : third-party-only slots and other vendors stay silent
+#   boundary    : empty default slots use native Claude and an empty override is ignored
 #   lifecycle   : every command name the hook emits must resolve to a file on disk,
 #                 and the emitted JSON must be valid for the harness to consume
 set -uo pipefail
@@ -29,19 +25,29 @@ FAIL=0
 ok()   { echo "ok   - $1"; PASS=$((PASS + 1)); }
 bad()  { echo "FAIL - $1"; FAIL=$((FAIL + 1)); }
 
-# Runs the hook with a given CC_VENDOR state; echoes stdout.
+unset ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL \
+  ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_DEFAULT_FABLE_MODEL CLAUDE_CODE_SUBAGENT_MODEL
+
+third_party_slots=(
+  ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-6.2-sol
+  ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-6.2-sol
+  ANTHROPIC_DEFAULT_HAIKU_MODEL=gpt-6.2-sol
+  ANTHROPIC_DEFAULT_FABLE_MODEL=gpt-6.2-astra
+)
+
 run_hook() {
-  if [ "$1" = "--unset" ]; then
-    env -u CC_VENDOR bash "$HOOK" 2>/dev/null
+  local vendor="$1"; shift
+  if [ "$vendor" = "--unset" ]; then
+    env -u CC_VENDOR "$@" bash "$HOOK"
   else
-    env CC_VENDOR="$1" bash "$HOOK" 2>/dev/null
+    env CC_VENDOR="$vendor" "$@" bash "$HOOK"
   fi
 }
 
 expect_nudge() {
-  local name="$1" vendor="$2" want="$3"
+  local name="$1" vendor="$2" want="$3"; shift 3
   local out ctx
-  out=$(run_hook "$vendor")
+  out=$(run_hook "$vendor" "$@") || { bad "$name (non-zero exit)"; return; }
   if [ -z "$out" ]; then bad "$name (silent — expected a nudge)"; return; fi
   if ! printf '%s' "$out" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse"' >/dev/null 2>&1; then
     bad "$name (output is not valid PostToolUse hook JSON)"
@@ -58,17 +64,88 @@ expect_nudge() {
 }
 
 expect_silent() {
-  local name="$1" vendor="$2"
+  local name="$1" vendor="$2"; shift 2
   local out
-  out=$(run_hook "$vendor")
+  out=$(run_hook "$vendor" "$@" 2>&1) || { bad "$name (non-zero exit)"; return; }
   if [ -z "$out" ]; then ok "$name"; else
-    bad "$name (nudged when it must stay silent)"
+    bad "$name (output when it must stay silent)"
     printf '%s\n' "$out" | sed 's/^/       /'
   fi
 }
 
-echo "── known-good: only Anthropic-native gets nudged"
-expect_nudge "CC_VENDOR unset → anthropic nudge" --unset "workflow-monitor"
+expect_fallback() {
+  local name="$1" out
+  if out=$(run_hook --unset "${third_party_slots[@]}" 2>&1) && \
+    [ -n "$native_nudge" ] && [ "$out" = "$native_nudge" ]; then
+    ok "$name"
+  else
+    bad "$name (expected unchanged nudge and no diagnostics)"
+  fi
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = --standalone ]; then
+  echo "── standalone: unavailable or failed classification preserves the original nudge"
+  fixture_dir=$(mktemp -d "${TMPDIR:-/tmp}/workflow-monitor-nudge.XXXXXX") || exit 1
+  trap 'rm -rf "$fixture_dir"' EXIT
+  mkdir "$fixture_dir/hooks" "$fixture_dir/scripts" || exit 1
+  cp "$HOOK" "$fixture_dir/hooks/" || exit 1
+  HOOK="$fixture_dir/hooks/workflow-monitor-nudge.sh"
+  fixture_resolver="$fixture_dir/scripts/workflow-monitor-vendor.sh"
+  expect_nudge "standalone with unset slots → nudge" --unset "workflow-monitor"
+  native_nudge=$(run_hook --unset) || exit 1
+
+  expect_fallback "missing resolver → unchanged nudge"
+  printf '%s\n' 'echo "usage: workflow-monitor-vendor.sh <resolve|proc|status|vendors>" >&2' 'exit 3' > "$fixture_resolver" || exit 1
+  expect_fallback "resolver without classifier → unchanged nudge"
+  printf '%s\n' 'echo no-claude' 'exit 1' > "$fixture_resolver" || exit 1
+  expect_fallback "failed resolver with partial classification output → unchanged nudge"
+
+  echo "passed=$PASS failed=$FAIL"
+  [ "$FAIL" -eq 0 ]
+  exit $?
+elif [ "$#" -ne 0 ]; then
+  echo "usage: $0 [--standalone]" >&2
+  exit 2
+fi
+
+RESOLVER="${HOOK%/*}/../scripts/workflow-monitor-vendor.sh"
+if [ ! -f "$RESOLVER" ]; then
+  echo "FAIL: checkout resolver is missing: $RESOLVER (use --standalone for a hook-only install)" >&2
+  exit 1
+fi
+
+echo "── Anthropic nudge follows the default slots and optional override"
+expect_nudge "all default slots unset → nudge" --unset "workflow-monitor"
+expect_silent "cc-pick Sol/Astra slots → silent" --unset "${third_party_slots[@]}"
+expect_silent "third-party slots with third-party subagent override → silent" --unset \
+  "${third_party_slots[@]}" CLAUDE_CODE_SUBAGENT_MODEL=gpt-6.2-sol
+expect_silent "third-party slot gpt-6.2-sol(high) → silent" --unset \
+  "${third_party_slots[@]}" 'ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-6.2-sol(high)'
+expect_nudge "one Claude model ID in the default slots → nudge" --unset "workflow-monitor" \
+  "${third_party_slots[@]}" ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5
+expect_nudge "native slot sonnet(high) → nudge" --unset "workflow-monitor" \
+  "${third_party_slots[@]}" 'ANTHROPIC_DEFAULT_SONNET_MODEL=sonnet(high)'
+expect_nudge "cc-luna with native Opus/Fable → nudge" --unset "workflow-monitor" \
+  ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-6.2-luna ANTHROPIC_DEFAULT_HAIKU_MODEL=gpt-6.2-luna
+expect_nudge "third-party slots with Claude subagent override → nudge" --unset "workflow-monitor" \
+  "${third_party_slots[@]}" CLAUDE_CODE_SUBAGENT_MODEL=claude-sonnet-5-5
+for assignment in "${third_party_slots[@]}"; do
+  slot="${assignment%%=*}"
+  expect_nudge "empty $slot → nudge" --unset "workflow-monitor" \
+    "${third_party_slots[@]}" "$slot="
+  expect_nudge "$slot=opusplan → nudge" --unset "workflow-monitor" \
+    "${third_party_slots[@]}" "$slot=opusplan"
+done
+expect_silent "empty subagent override → silent" --unset \
+  "${third_party_slots[@]}" CLAUDE_CODE_SUBAGENT_MODEL=
+expect_silent "provider-prefixed Claude IDs, free, and Gemini → silent" --unset \
+  ANTHROPIC_DEFAULT_OPUS_MODEL=group/claude-opus-5-5 ANTHROPIC_DEFAULT_SONNET_MODEL=free \
+  ANTHROPIC_DEFAULT_HAIKU_MODEL=gemini-flash ANTHROPIC_DEFAULT_FABLE_MODEL=devin-plugin/claude-fable-5-2
+for model in opus sonnet haiku fable default best opusplan \
+  'opus[1m]' 'sonnet[1m]' 'haiku[1m]' 'fable[1m]' 'opusplan[1m]' 'opus[1m](high)' 'opus(high)[1m]'; do
+  expect_nudge "Claude alias $model → nudge" --unset "workflow-monitor" \
+    "${third_party_slots[@]}" "CLAUDE_CODE_SUBAGENT_MODEL=$model"
+done
 
 echo "── REGRESSION GUARD: no nudge may name a deleted sibling command"
 for v in --unset; do

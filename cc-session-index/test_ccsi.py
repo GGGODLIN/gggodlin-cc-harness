@@ -1900,5 +1900,209 @@ class HardeningChaosTest(unittest.TestCase):
       self.assertEqual(len(set(seen_files)), 10)
 
 
+class SchemaAndQueryTest(unittest.TestCase):
+  def test_schema_before_and_after_index(self):
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      # Before index exists: still prints target schema and notes cleanly
+      pre = run_ccsi(home, "schema")
+      self.assertIn("not indexed yet", pre.stdout)
+      self.assertIn("CREATE TABLE paths", pre.stdout)
+      self.assertIn("CREATE VIRTUAL TABLE messages USING fts5", pre.stdout)
+
+      pre_json = json.loads(run_ccsi(home, "schema", "--json").stdout)
+      self.assertFalse(pre_json["exists"])
+      self.assertIsNone(pre_json["schema_version"])
+      self.assertTrue(any("CREATE TABLE paths" in s for s in pre_json["ddl"]))
+
+      # Build index and re-check
+      cc_session(home, "s1", "alphabeta searchable content")
+      run_ccsi(home, "index")
+
+      post = run_ccsi(home, "schema")
+      self.assertIn("schema_version: 3", post.stdout)
+      self.assertIn("CREATE TABLE paths", post.stdout)
+      self.assertNotIn("messages_data", post.stdout)
+      self.assertNotIn("messages_idx", post.stdout)
+
+      post_json = json.loads(run_ccsi(home, "schema", "--json").stdout)
+      self.assertTrue(post_json["exists"])
+      self.assertEqual(post_json["schema_version"], 3)
+      self.assertEqual(post_json["extractor_version"], 2)
+      self.assertFalse(any("messages_data" in s for s in post_json["ddl"]))
+
+    # Legacy v2 index shows upgrade note instead of v3 JOIN notes
+    with tempfile.TemporaryDirectory() as td_v2:
+      home_v2 = Path(td_v2)
+      cc_session(home_v2, "legacy", "legacyword")
+      run_ccsi(home_v2, "index", script=LEGACY_SCRIPT)
+      v2_schema = json.loads(run_ccsi(home_v2, "schema", "--json").stdout)
+      self.assertEqual(v2_schema["schema_version"], 2)
+      self.assertTrue(any("Legacy schema v2" in n for n in v2_schema["notes"]))
+      self.assertFalse(any("message_refs.mid = messages.rowid" in n for n in v2_schema["notes"]))
+
+  def test_query_fts_join_formats_and_stdin(self):
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      cc_session(home, "sess-one", " needleword alpha ")
+      cc_session(home, "sess-two", " needleword beta ")
+      run_ccsi(home, "index")
+
+      sql = (
+        "SELECT p.vendor, m.ordinal, m.role "
+        "FROM messages "
+        "JOIN message_refs m ON m.mid = messages.rowid "
+        "JOIN paths p USING (path_id) "
+        "WHERE messages MATCH 'needleword' "
+        "ORDER BY p.path"
+      )
+      res_jsonl = run_ccsi(home, "query", sql)
+      rows = [json.loads(line) for line in res_jsonl.stdout.splitlines()]
+      self.assertEqual(rows, [
+        {"vendor": "cc", "ordinal": 0, "role": "user"},
+        {"vendor": "cc", "ordinal": 0, "role": "user"},
+      ])
+      self.assertEqual(res_jsonl.stderr, "")
+
+      # JSON array format (including empty result)
+      res_arr = json.loads(run_ccsi(home, "query", "--format", "json", sql).stdout)
+      self.assertEqual(len(res_arr), 2)
+      empty_arr = json.loads(run_ccsi(home, "query", "--format", "json", "SELECT 1 AS x WHERE 0").stdout)
+      self.assertEqual(empty_arr, [])
+
+      # TSV format with tabs/newlines/NULL escaping + duplicate column dedupe
+      tsv = run_ccsi(
+        home, "query", "--format", "tsv",
+        "SELECT 1 AS dup, 'a\tb\nc' AS txt, NULL AS nil, 2 AS dup"
+      ).stdout.splitlines()
+      self.assertEqual(tsv[0], "dup\ttxt\tnil\tdup_2")
+      self.assertEqual(tsv[1], "1\ta\\tb\\nc\t\t2")
+
+      # Stdin '-' mode + blob and non-finite float serialization
+      proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "query", "-"],
+        input="SELECT X'CAFE' AS blob_val, 1e999 AS inf_val, 1 AS dup, 2 AS dup;\n",
+        env=ccsi_env(home),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+      )
+      row = json.loads(proc.stdout.strip())
+      self.assertEqual(row, {"blob_val": "0xcafe", "inf_val": None, "dup": 1, "dup_2": 2})
+
+  def test_query_readonly_enforcement(self):
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      cc_session(home, "ro-sess", "readonly guard check")
+      run_ccsi(home, "index")
+      database = db_path_for(home)
+      before = database.read_bytes()
+      aux_file = home / "escaped.sqlite"
+
+      forbidden = [
+        "INSERT INTO metadata VALUES ('evil', 1)",
+        "DELETE FROM message_refs",
+        "DROP TABLE paths",
+        "CREATE TEMP TABLE scratch(x INT)",
+        f"ATTACH DATABASE '{aux_file}' AS aux",
+        "PRAGMA writable_schema = ON",
+        "PRAGMA user_version = 99",
+        "SELECT 1; SELECT 2",
+      ]
+      for stmt in forbidden:
+        res = run_ccsi(home, "query", stmt, check=False)
+        self.assertNotEqual(res.returncode, 0, f"expected failure for: {stmt}")
+        self.assertIn("query error:", res.stderr)
+
+      self.assertFalse(aux_file.exists())
+      self.assertEqual(database.read_bytes(), before)
+
+      # Allowed read-only pragma still works
+      info = run_ccsi(home, "query", "PRAGMA table_info(paths)")
+      cols = [json.loads(l)["name"] for l in info.stdout.splitlines()]
+      self.assertEqual(cols, ["path_id", "path", "vendor"])
+
+  def test_query_limits_byte_cap_timeout_and_missing_db(self):
+    with tempfile.TemporaryDirectory() as td:
+      home = Path(td)
+      # Missing DB errors clearly instead of returning fake empty output
+      miss = run_ccsi(home, "query", "SELECT 1", check=False)
+      self.assertNotEqual(miss.returncode, 0)
+      self.assertIn("ccsi index", miss.stderr)
+
+      cc_session(home, "lim-sess", "limit and timeout check")
+      run_ccsi(home, "index")
+
+      many_sql = "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<50) SELECT x, 'padding-text' AS s FROM c"
+
+      # Row limit via -n / -k / --limit
+      for flag in ("-n", "-k", "--limit"):
+        r = run_ccsi(home, "query", flag, "3", many_sql)
+        self.assertEqual([json.loads(l)["x"] for l in r.stdout.splitlines()], [1, 2, 3])
+        self.assertIn("truncated", r.stderr)
+
+      # Byte cap preserves valid JSON in both jsonl and json formats
+      r_bytes = run_ccsi(home, "query", "--limit", "0", "--max-bytes", "90", many_sql)
+      parsed_lines = [json.loads(l) for l in r_bytes.stdout.splitlines()]
+      self.assertGreaterEqual(len(parsed_lines), 1)
+      self.assertLessEqual(len(r_bytes.stdout.encode("utf-8")), 90)
+      self.assertIn("truncated", r_bytes.stderr)
+
+      r_arr = run_ccsi(home, "query", "--format", "json", "--limit", "0", "--max-bytes", "90", many_sql)
+      parsed_arr = json.loads(r_arr.stdout)
+      self.assertGreaterEqual(len(parsed_arr), 1)
+      self.assertLessEqual(len(r_arr.stdout.encode("utf-8")), 90)
+      self.assertIn("truncated", r_arr.stderr)
+
+      # Oversized first row is caught pre-encoding without blowing past --max-bytes, keeping valid empty output
+      r_huge = run_ccsi(home, "query", "--format", "json", "--max-bytes", "20", "SELECT zeroblob(200) AS b")
+      self.assertEqual(json.loads(r_huge.stdout), [])
+      self.assertIn("truncated", r_huge.stderr)
+
+      # SQLITE_LIMIT_LENGTH rejects extreme single-value allocations cleanly
+      r_oom_guard = run_ccsi(home, "query", "--max-bytes", "0", "SELECT zeroblob(100000000) AS b", check=False)
+      self.assertNotEqual(r_oom_guard.returncode, 0)
+      self.assertIn("query error:", r_oom_guard.stderr)
+
+      # TSV header exceeding --max-bytes truncates cleanly without emitting partial bytes
+      r_tsv_hdr = run_ccsi(home, "query", "--format", "tsv", "--max-bytes", "4", "SELECT 1 AS very_long_header_name")
+      self.assertEqual(r_tsv_hdr.stdout, "")
+      self.assertIn("before header", r_tsv_hdr.stderr)
+
+      # Mid-query failure on row 3 after buffering rows 1..2 leaves stdout completely clean
+      r_mid_fail = run_ccsi(
+        home, "query", "--format", "json", "--max-bytes", "0",
+        "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<3) SELECT CASE WHEN x=3 THEN zeroblob(100000000) ELSE x END AS v FROM c",
+        check=False,
+      )
+      self.assertNotEqual(r_mid_fail.returncode, 0)
+      self.assertEqual(r_mid_fail.stdout, "")
+      self.assertIn("query error:", r_mid_fail.stderr)
+
+      # Exclusive write lock respects --timeout instead of waiting default 5s
+      database = db_path_for(home)
+      with closing(sqlite3.connect(database)) as wdb:
+        wdb.execute("BEGIN EXCLUSIVE")
+        t_lock = time.monotonic()
+        r_lock = run_ccsi(home, "query", "--timeout", "0.1", "SELECT count(*) FROM paths", check=False)
+        lock_elapsed = time.monotonic() - t_lock
+        wdb.rollback()
+      self.assertNotEqual(r_lock.returncode, 0)
+      self.assertLess(lock_elapsed, 2.0)
+
+      # Runaway recursive query stops promptly on --timeout
+      t0 = time.monotonic()
+      r_to = run_ccsi(
+        home, "query", "--timeout", "0.05", "--limit", "0",
+        "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<100000000) SELECT sum(x) FROM c",
+        check=False,
+      )
+      elapsed = time.monotonic() - t0
+      self.assertNotEqual(r_to.returncode, 0)
+      self.assertIn("timed out", r_to.stderr)
+      self.assertLess(elapsed, 5.0)
+
+
 if __name__ == "__main__":
   unittest.main()

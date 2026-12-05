@@ -87,7 +87,7 @@ const OBSERVABILITY = Object.freeze({
 //            起因是 closeout-provenance.py 隨 session 紀錄變多越跑越慢、沒人發現。因此另開獨立 channel、不動 tool-reliability
 //            （設計理由寫在 tool-latency-extract.py 檔頭）。channel 數與 Scan maximum 各加 1。
 // 2026-11-10 加 memory-origin daily shell channel：拿當天改過的筆記對照改它的那段對話，抓寫入當下就記錯的。
-//            多模型聯集複核；
+//            雙模型池與輕量模型聯集（回測 56 題，見 social-info reports/local-analysis/memory-origin/backtest/RESULTS.md）；
 //            每輪最多 50 條以壓在 shell channel 10 分鐘內，沒做完留到隔天。全量另跑，沒有起點檔前這支只回 __SILENT__。
 //            channel 數與 Scan maximum 各加 1。
 // 2026-11-16 加 habits weekly-tue llm channel（E 線）：從使用者自己打的訊息挖「跨週重複、但規則還沒寫」的工作習慣，
@@ -179,6 +179,8 @@ const CHANNELS = [
   { key: 'beads-aging', freq: 'weekly-tue', kind: 'shell', src: `${W}/beads-aging-weekly.sh`, outfile: `${OUT_DIR}/${DATE}-beads-aging.md`, alwaysFresh: true },
   { key: 'ledger-lifecycle', freq: 'daily', kind: 'shell', src: `${W}/ledger-lifecycle-daily.sh`, outfile: `${OUT_DIR}/${DATE}-ledger-lifecycle.md` },
   { key: 'memory-origin', freq: 'daily', kind: 'shell', src: `${W}/memory-origin-daily.sh`, outfile: `${OUT_DIR}/${DATE}-memory-origin.md` },
+  // 補掃由背景排程定期長時間執行、完成時間不固定；這裡每天只撈還沒呈現過的已完成報告，沒有就靜默。
+  { key: 'memory-conflict-wide', freq: 'daily', kind: 'shell', src: `${W}/memory-conflict-wide-surface.sh`, outfile: `${OUT_DIR}/${DATE}-memory-conflict-wide.md` },
   { key: 'failure-mode', freq: 'daily', kind: 'shell', src: '~/.claude/workflows/failure-mode-daily.sh', outfile: `${OUT_DIR}/${DATE}-failure-mode.md` },
   { key: 'hash-reflow', freq: 'daily', kind: 'shell', src: `${W}/hash-reflow-daily.sh`, outfile: `${OUT_DIR}/${DATE}-hash-reflow.md` },
 ]

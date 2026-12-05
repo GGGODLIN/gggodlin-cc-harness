@@ -114,6 +114,26 @@ for pattern in 'hc read <pane_id>' 'hc send <pane_id>' 'hc kill <pane_id>' 'hc r
 done
 
 routing=$(<"$ROOT/rules/common/terminal-backend-routing.md")
+# Keep the exception at the consent decision in both sources, not in the general approval path.
+for source in "$step0_text" "$routing"; do
+  router_consent=$(command grep -F '只有 ccroute Router main 可將' <<< "$source" || true)
+  for pattern in '使用者這次直接要求' '任務與 repo' '同時最多 4 個' '一行公告' '數量、repo 與工作' '超出範圍仍先問' '不取代高風險動作的本人確認'; do
+    require_text "$router_consent" "$pattern"
+  done
+done
+
+# The fallback belongs only to the Router's general dispatch, not catalog seats or other mains.
+for source in "$text" "$routing"; do
+  router_fallback=$(command grep -F '只有 ccroute Router main 的一般派工' <<< "$source" || true)
+  for pattern in 'Herdr 未運行、無身分或開席失敗' '改派原生 `Agent`' '用一句說明原因' '不自動拉起 Herdr server'; do
+    require_text "$router_fallback" "$pattern"
+  done
+done
+require 'backend 未跑或 target 不 live 亦停止回報'
+require_text "$routing" '其他 main 遇 server 未運行就停下回報讓使用者決定'
+require 'ccroute Router 的 pi 收件與追問依 Router 規則'
+require_text "$step4_text" 'ccroute Router 的 pi 收件與關席依 Router 規則，不套用本節第 1、5 項'
+
 description=$(sed -n '3p' "$SKILL")
 for source in "$description" "$routing"; do
   for pattern in 'HC_TERMINAL_ID' 'HERDR_PANE_ID' 'HERDR_WORKSPACE_ID' '不同模型' 'Codex／pi' 'agent-dispatch' '不必點名 Herdr'; do

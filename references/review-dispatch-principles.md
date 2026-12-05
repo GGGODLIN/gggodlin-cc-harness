@@ -12,6 +12,8 @@
 
 比較範圍取自派工，不取自 reviewer 的預設；PR 的 base 不是 trunk 時尤其如此。缺任何一欄，reviewer 回「範圍不明」，不自行猜預設分支，主 session 補齊後重派。
 
+如果比較範圍是 Git 區間（`A..B`），而受派席位沒有 shell（例如 Herdr pi 審查席只有 read／grep／find／ls），就在派工前由主 session 把 `git diff A..B` 存成檔案，交代裡同時寫比較範圍與該檔絕對路徑；這類席位跑不了 git，只給區間會在第一輪卡住、要補件重問。只指定目標版本，或審文件、打包內容時，照上面兩段，不另產 diff 檔。
+
 審文件或打包內容的三個內容 reviewer，三欄對應到各自既有的輸入，不另外要求字面三欄：architecture-critic 是派工指定的文件或 `/review-spec` 的 packet；acme-comment-sweeper 是 repo 加檔案清單或 `base..head`；upstream-pr-reviewer 是打包檔的 `BUNDLE_PATH`／`BUNDLE_TOTAL_LINES`，上游基準在打包時已寫進去。這三個角色的輸入契約照各自定義檔，不改。
 
 ## 底線：每次程式碼審查都要完成

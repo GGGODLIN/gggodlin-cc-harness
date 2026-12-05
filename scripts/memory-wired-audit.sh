@@ -225,11 +225,21 @@ _BOTH_FILE_B = bytes(i in _FILE_CHARS_BYTES for i in range(256))
 _TBL_FILE = bytes(i if i in _FILE_CHARS_SET else 32 for i in range(256))
 file_tokens = set(all_sources_bytes.translate(_TBL_FILE).split())
 unique_tokens_bytes = None
-exec_sources_bytes = b"\x00".join(data for _, data in exec_sources)
+def _strip_script_comment_lines(path, data):
+    base = os.path.basename(path)
+    if path.endswith((".sh", ".py")) or base in (".zshrc", "zshrc"):
+        return b"\n".join(line for line in data.splitlines() if not line.lstrip().startswith(b"#"))
+    if path.endswith((".js", ".mjs")):
+        return b"\n".join(line for line in data.splitlines() if not line.lstrip().startswith(b"//"))
+    return data
+
+
+_exec_stripped = [(_ep, _strip_script_comment_lines(_ep, _ed)) for _ep, _ed in exec_sources]
+exec_sources_bytes = b"\x00".join(data for _, data in _exec_stripped)
 exec_source_ends = []
 exec_source_paths = []
 _eoff = 0
-for _ep, _ed in exec_sources:
+for _ep, _ed in _exec_stripped:
     _eoff += len(_ed)
     exec_source_ends.append(_eoff)
     exec_source_paths.append(_ep)

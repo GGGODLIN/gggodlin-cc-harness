@@ -286,7 +286,14 @@ run_recap() {
   if [[ -f "$GPT_MODELS_FILE" ]]; then
     local key value
     while IFS='=' read -r key value; do
-      [[ "$key" == GPT_SOL ]] && sol_model="${value%$'\r'}(high)[1m]"
+      if [[ "$key" == GPT_SOL ]]; then
+        value="${value%$'\r'}"
+        if [[ "$value" == group/* ]]; then
+          sol_model="${value}:high[1m]"
+        else
+          sol_model="${value}(high)[1m]"
+        fi
+      fi
     done < "$GPT_MODELS_FILE"
   fi
   if [[ -z "$sol_model" ]]; then

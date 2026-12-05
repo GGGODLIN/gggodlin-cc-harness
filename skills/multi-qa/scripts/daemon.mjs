@@ -17,6 +17,8 @@
  *   - `--static-dir` enforces `realpathSync` + `path.sep` containment and returns real 404 for missing assets/API paths.
  *   - One-time top-frame `sessionStorage` seed preserves in-app locale/theme changes across reloads.
  *   - Password inputs never expose `.value` in element names.
+ *   - Layout shifts are reported by element selector and rects only, never by page text.
+ *   - A persona asking for `network`/`cpuThrottle` fails closed on engines without CDP throttling.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -26,6 +28,14 @@ import { pathToFileURL } from "node:url";
 
 const SAFE_SLUG = /^[A-Za-z0-9._-]+$/;
 const ASSET_EXT = /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|json|webmanifest|txt|xml|wasm)$/i;
+
+// Same numbers as DevTools' "Slow 4G" and Lighthouse mobile, so a shift found here
+// lines up with the CLS those tools report. Throughput is bytes per second.
+const NETWORK_PRESETS = {
+  "slow-4g": { latency: 562.5, downloadThroughput: (1.6 * 1024 * 1024 * 0.9) / 8, uploadThroughput: (750 * 1024 * 0.9) / 8 },
+};
+const DEFAULT_NAV_TIMEOUT_MS = 15000;
+const THROTTLED_NAV_TIMEOUT_MS = 50000;
 
 function parseArgs(argv) {
   const out = { allowWrites: false };
@@ -57,6 +67,149 @@ function isLoopbackUrl(rawUrl) {
   } catch {
     return false;
   }
+}
+
+// Checked before any browser launches. Silently testing a fast, warm load would report
+// "no shifts" for exactly the case a throttled persona exists to catch.
+function assertThrottleSpec(spec) {
+  if (spec.network && !NETWORK_PRESETS[spec.network]) {
+    throw new Error(
+      `Unknown network preset "${spec.network}" for persona "${spec.id}" (supported: ${Object.keys(NETWORK_PRESETS).join(", ")})`,
+    );
+  }
+  if (spec.cpuThrottle !== undefined && !(typeof spec.cpuThrottle === "number" && Number.isFinite(spec.cpuThrottle) && spec.cpuThrottle >= 1)) {
+    throw new Error(`cpuThrottle for persona "${spec.id}" must be a number >= 1 (got ${JSON.stringify(spec.cpuThrottle)})`);
+  }
+  const throttled = Boolean(spec.network) || (spec.cpuThrottle ?? 1) > 1;
+  if (throttled && spec.engine === "webkit") {
+    throw new Error(`Persona "${spec.id}" sets network/cpuThrottle, which needs CDP and only works on engine "chromium".`);
+  }
+}
+
+async function applyThrottle(context, page, spec) {
+  const preset = spec.network ? NETWORK_PRESETS[spec.network] : null;
+  const cpu = typeof spec.cpuThrottle === "number" && spec.cpuThrottle > 1 ? spec.cpuThrottle : 1;
+  if (!preset && cpu === 1) return { network: "none", cpu: 1, cacheDisabled: false };
+  const cdp = await context.newCDPSession(page);
+  if (preset) {
+    await cdp.send("Network.enable");
+    await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, ...preset });
+  }
+  if (cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });
+  return { network: spec.network ?? "none", cpu, cacheDisabled: Boolean(preset) };
+}
+
+// Runs in the page before any page script. Elements are named by selector only:
+// page text can be anyone's content, and the report is read by an agent.
+function observeLayoutShifts() {
+  if (window !== window.top) return;
+  if (typeof PerformanceObserver === "undefined") return;
+  if (!(PerformanceObserver.supportedEntryTypes || []).includes("layout-shift")) return;
+  const selector = (el) => {
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += `#${el.id}`;
+    const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+    if (cls.length) s += `.${cls.join(".")}`;
+    return s;
+  };
+  const describe = (node) => {
+    if (!node) return "(removed)";
+    let el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el) return node.nodeName;
+    const parts = [];
+    for (let i = 0; el && i < 3; i += 1, el = el.parentElement) {
+      parts.unshift(selector(el));
+      if (el === document.body) break;
+    }
+    return parts.join(" > ");
+  };
+  const box = (r) => (r ? `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}` : "-");
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      const report = window.__mqaLayoutShift;
+      if (typeof report !== "function") continue;
+      report({
+        path: window.location.pathname,
+        t: Math.round(e.startTime),
+        at: Math.round(performance.timeOrigin + e.startTime),
+        doc: Math.round(performance.timeOrigin),
+        value: Number(e.value.toFixed(4)),
+        sources: (e.sources || []).slice(0, 3).map((src) => {
+          const el = src.node && (src.node.nodeType === 1 ? src.node : src.node.parentElement);
+          return {
+            node: describe(src.node),
+            interactive: Boolean(el && el.closest("a,button,input,select,textarea,[role=button],[role=tab],[role=link]")),
+            from: box(src.previousRect),
+            to: box(src.currentRect),
+          };
+        }),
+      });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
+}
+
+// Chromium's own `hadRecentInput` also fires on viewport-size changes, which mobile
+// emulation triggers mid-load; it hid the blog's known 0.25 load shift (2026-12-03).
+// So "after input" means: this persona sent a click/fill/press within 500ms before the
+// shift, in the same document. Same document, not same URL: an SPA route change after a
+// click is still the user's doing, while a full page load starts its own clock.
+// Scroll is not input, matching how CLS scores it.
+function isAfterInput(rt, s) {
+  return rt.inputs.some((i) => i.doc === s.doc && s.at >= i.at && s.at - i.at <= 500);
+}
+
+// Stamp right before the input reaches the page; record it only once it was actually sent.
+async function stampInput(rt) {
+  const doc = await rt.page.evaluate(() => Math.round(performance.timeOrigin)).catch(() => null);
+  return { at: Date.now(), doc };
+}
+
+function recordInput(rt, stamp) {
+  rt.inputs.push(stamp);
+  if (rt.inputs.length > 50) rt.inputs.shift();
+}
+
+async function noteInput(rt) {
+  recordInput(rt, await stampInput(rt));
+}
+
+// The binding is callable by any page script, so treat what arrives as untrusted:
+// keep only well-formed records with short strings.
+function sanitizeShift(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+  const t = num(raw.t);
+  const at = num(raw.at);
+  const doc = num(raw.doc);
+  const value = num(raw.value);
+  if (t === null || at === null || doc === null || value === null) return null;
+  const sources = Array.isArray(raw.sources)
+    ? raw.sources.slice(0, 3).map((x) => ({
+        node: str(x?.node, 160),
+        interactive: x?.interactive === true,
+        from: str(x?.from, 40),
+        to: str(x?.to, 40),
+      }))
+    : [];
+  return { path: str(raw.path, 160), t, at, doc, value, sources };
+}
+
+function formatShift(s) {
+  const src = s.sources
+    .map((x) => `${x.interactive ? "[interactive] " : ""}${x.node} (${x.from})->(${x.to})`)
+    .join("; ");
+  return `t=${s.t}ms score=${s.value} ${s.path}: ${src || "(no source)"}`;
+}
+
+// Throttled personas wait for `load` so the first screen after a navigation already
+// holds the load-time shifts; `networkidle` stays banned (see LESSONS.md).
+async function settleAfterNav(rt) {
+  if (rt.throttle.cacheDisabled || rt.throttle.cpu > 1) {
+    await rt.page.waitForLoadState("load", { timeout: rt.navTimeout }).catch(() => {});
+  }
+  await rt.page.waitForTimeout(SETTLE_MS);
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -152,9 +305,18 @@ function startStaticServer(distDir) {
           if (realCandidate !== realRoot && !realCandidate.startsWith(rootPrefix)) {
             return new Response("Forbidden", { status: 403 });
           }
-          if (statSync(realCandidate).isFile()) {
-            const ext = path.extname(realCandidate);
-            return new Response(Bun.file(realCandidate), {
+          let servePath = realCandidate;
+          // Static site generators (Astro, Next export) emit `/blog/post/` as `blog/post/index.html`;
+          // falling through to the root index would silently test the home page instead.
+          if (statSync(realCandidate).isDirectory() && existsSync(path.join(realCandidate, "index.html"))) {
+            servePath = realpathSync(path.join(realCandidate, "index.html"));
+            if (!servePath.startsWith(rootPrefix)) {
+              return new Response("Forbidden", { status: 403 });
+            }
+          }
+          if (statSync(servePath).isFile()) {
+            const ext = path.extname(servePath);
+            return new Response(Bun.file(servePath), {
               headers: {
                 "Content-Type": MIME[ext] ?? "application/octet-stream",
                 "Cache-Control": "no-store",
@@ -398,6 +560,8 @@ async function inspectScreen(rt, runsDir, nn) {
       clippedTextTotal: clippedText.length,
       clippedText: clippedText.slice(0, 6),
       bodyTextSample: (document.body.innerText || "").replace(/\s+/g, " ").trim().slice(0, 500),
+      doc: Math.round(performance.timeOrigin),
+      readyState: document.readyState,
     };
   }, { checkTouch: checkTouchTargets });
 
@@ -432,6 +596,26 @@ async function inspectScreen(rt, runsDir, nn) {
   if (newPageErrs.length > 0) probeAlerts.push(`PAGE_ERRORS(new=${newPageErrs.length}, total=${rt.pageErrors.length}): ${newPageErrs.slice(-3).join(" | ")}`);
   if (rt.blockedWrites.length > 0) probeAlerts.push(`BLOCKED_WRITES(${rt.blockedWrites.length}): ${rt.blockedWrites.slice(-3).join("; ")}`);
 
+  // Report every shift of the current document, not just ones since the last screen:
+  // main's Step 2 `screen 00` would otherwise consume the load shifts before the explorer looks.
+  rt.layoutShifts = rt.layoutShifts.filter((s) => s.doc === data.doc);
+  const byScore = (a, b) => b.value - a.value || a.t - b.t;
+  const newCount = (arr) => arr.filter((s) => !s.seen).length;
+  const unexpected = rt.layoutShifts.filter((s) => !isAfterInput(rt, s)).sort(byScore);
+  const afterInput = rt.layoutShifts.filter((s) => isAfterInput(rt, s)).sort(byScore);
+  if (unexpected.length > 0) {
+    const more = unexpected.length > 3 ? ` (+${unexpected.length - 3} more)` : "";
+    probeAlerts.push(`LAYOUT_SHIFT(n=${unexpected.length}, new=${newCount(unexpected)}): ${unexpected.slice(0, 3).map(formatShift).join(" | ")}${more}`);
+  }
+  if (afterInput.length > 0) {
+    const more = afterInput.length > 2 ? ` (+${afterInput.length - 2} more)` : "";
+    probeAlerts.push(`LAYOUT_SHIFT_AFTER_INPUT(n=${afterInput.length}, new=${newCount(afterInput)}): ${afterInput.slice(0, 2).map(formatShift).join(" | ")}${more}`);
+  }
+  for (const s of rt.layoutShifts) s.seen = true;
+  if (data.readyState !== "complete") {
+    probeAlerts.push(`LOAD_NOT_COMPLETE(readyState=${data.readyState}): shifts after this point are not observed yet; wait and screen again`);
+  }
+
   const truncNote = data.totalItems > data.items.length ? `, +${data.totalItems - data.items.length} more truncated` : "";
 
   return [
@@ -456,7 +640,10 @@ async function main() {
   if (!Array.isArray(personas) || personas.length === 0) {
     throw new Error("personas.json must be a non-empty JSON array");
   }
-  for (const p of personas) assertSafeSlug(p.id, "persona id");
+  for (const p of personas) {
+    assertSafeSlug(p.id, "persona id");
+    assertThrottleSpec(p);
+  }
 
   let setupPage = null;
   if (args["setup-module"]) {
@@ -530,6 +717,10 @@ async function main() {
         seenPageErrIdx: 0,
         recentApi: [],
         blockedWrites: [],
+        layoutShifts: [],
+        inputs: [],
+        throttle: { network: "none", cpu: 1, cacheDisabled: false },
+        navTimeout: DEFAULT_NAV_TIMEOUT_MS,
       };
 
       if (readOnlyGuard) {
@@ -552,6 +743,16 @@ async function main() {
 
       const page = await context.newPage();
       rt.page = page;
+      rt.throttle = await applyThrottle(context, page, spec);
+      if (rt.throttle.cacheDisabled || rt.throttle.cpu > 1) rt.navTimeout = THROTTLED_NAV_TIMEOUT_MS;
+      await page.exposeBinding("__mqaLayoutShift", (source, entry) => {
+        if (source.frame !== page.mainFrame()) return;
+        const shift = sanitizeShift(entry);
+        if (!shift) return;
+        rt.layoutShifts.push(shift);
+        if (rt.layoutShifts.length > 200) rt.layoutShifts.shift();
+      });
+      await page.addInitScript(observeLayoutShifts);
 
       const seedStorage = spec.localStorage ?? {};
       const fontScale = typeof spec.fontScale === "number" ? spec.fontScale : 1;
@@ -611,11 +812,11 @@ async function main() {
         ? startPath
         : `${appUrl}${startPath.startsWith("/") ? startPath : `/${startPath}`}`;
       let navError = null;
-      const navRes = await page.goto(firstUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch((e) => {
+      const navRes = await page.goto(firstUrl, { waitUntil: "domcontentloaded", timeout: rt.navTimeout }).catch((e) => {
         navError = String(e).slice(0, 160);
         return null;
       });
-      await page.waitForTimeout(SETTLE_MS);
+      await settleAfterNav(rt);
 
       if (spec.offline === true) {
         await context.setOffline(true);
@@ -623,6 +824,9 @@ async function main() {
       }
 
       const online = await page.evaluate(() => navigator.onLine).catch(() => false);
+      const layoutShiftObserver = await page
+        .evaluate(() => typeof PerformanceObserver !== "undefined" && (PerformanceObserver.supportedEntryTypes || []).includes("layout-shift"))
+        .catch(() => false);
       startupReport.push({
         id: spec.id,
         engine,
@@ -631,6 +835,8 @@ async function main() {
         expectedOffline: Boolean(spec.offline),
         offlineMode: spec.offline ? "warm_after_load" : "online",
         online,
+        throttle: rt.throttle,
+        layoutShiftObserver,
       });
       runtimes.set(spec.id, rt);
     }
@@ -643,7 +849,7 @@ async function main() {
   controlServer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    idleTimeout: 60,
+    idleTimeout: 120,
     async fetch(req) {
       if (req.headers.get("authorization") !== `Bearer ${authToken}`) {
         return new Response("Unauthorized", { status: 401 });
@@ -707,6 +913,7 @@ async function main() {
             if (hitCheck.occluded && !force) {
               return new Response(`OCCLUDED_CLICK aborted on ${label} at (${x},${y}) | ${hitCheck.hitDesc} (re-run screen or pass --force)\n`, { status: 409 });
             }
+            await noteInput(rt);
             await rt.page.mouse.click(x, y);
             await rt.page.waitForTimeout(SETTLE_MS);
             return new Response(`clicked ${label} at (${x},${y}) | ${hitCheck.hitDesc} | url=${rt.page.url()}\n`);
@@ -718,6 +925,7 @@ async function main() {
             if (!info) return Response.json({ ok: false, error: `unknown ref ${target}; run screen first` }, { status: 400 });
 
             if (info.tag === "select") {
+              const stamp = await stampInput(rt);
               const selected = await rt.page.evaluate(({ px, py, val }) => {
                 const el = document.elementFromPoint(px, py)?.closest("select");
                 if (!el) return { ok: false, reason: "select_not_at_point" };
@@ -729,10 +937,12 @@ async function main() {
                 return { ok: true, value: el.value, text: match.text.trim() };
               }, { px: info.cx, py: info.cy, val: text });
               if (!selected.ok) return Response.json({ ok: false, error: selected.reason }, { status: 409 });
+              recordInput(rt, stamp);
               await rt.page.waitForTimeout(SETTLE_MS);
               return new Response(`selected ${target} -> "${selected.text}" (value=${selected.value})\n`);
             }
 
+            await noteInput(rt);
             await rt.page.mouse.click(info.cx, info.cy);
             await rt.page.waitForTimeout(150);
             const focusCheck = await rt.page.evaluate(() => {
@@ -749,6 +959,7 @@ async function main() {
                 { status: 409 },
               );
             }
+            await noteInput(rt);
             await rt.page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
             await rt.page.keyboard.press("Backspace");
             if (text.length > 0) await rt.page.keyboard.insertText(text);
@@ -764,6 +975,7 @@ async function main() {
           }
           if (body.op === "press") {
             const key = cmdArgs[0] ?? "Enter";
+            await noteInput(rt);
             await rt.page.keyboard.press(key);
             await rt.page.waitForTimeout(300);
             return new Response(`pressed ${key} | url=${rt.page.url()}\n`);
@@ -838,18 +1050,18 @@ async function main() {
             if (readOnlyGuard && new URL(targetUrl).origin !== new URL(appUrl).origin) {
               return Response.json({ ok: false, error: `cross-origin goto blocked in read-only mode: ${targetUrl}` }, { status: 403 });
             }
-            const res = await rt.page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
-            await rt.page.waitForTimeout(SETTLE_MS);
+            const res = await rt.page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: rt.navTimeout });
+            await settleAfterNav(rt);
             return new Response(`navigated to ${rt.page.url()} (status=${res ? res.status() : "none"})\n`);
           }
           if (body.op === "back") {
-            const res = await rt.page.goBack({ waitUntil: "domcontentloaded", timeout: 15000 });
-            await rt.page.waitForTimeout(SETTLE_MS);
+            const res = await rt.page.goBack({ waitUntil: "domcontentloaded", timeout: rt.navTimeout });
+            await settleAfterNav(rt);
             return new Response(`went back -> ${rt.page.url()} (status=${res ? res.status() : "spa_or_none"})\n`);
           }
           if (body.op === "reload") {
-            const res = await rt.page.reload({ waitUntil: "domcontentloaded", timeout: 15000 });
-            await rt.page.waitForTimeout(SETTLE_MS);
+            const res = await rt.page.reload({ waitUntil: "domcontentloaded", timeout: rt.navTimeout });
+            await settleAfterNav(rt);
             return new Response(`reloaded ${rt.page.url()} (status=${res ? res.status() : "none"})\n`);
           }
           if (body.op === "wait") {

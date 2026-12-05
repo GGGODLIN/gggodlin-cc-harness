@@ -2,6 +2,19 @@
 
 公開版 harness 的變更紀錄。每一節對應一次發布；「Unreleased」是已整備、尚未推上公開 repo 的候選。只記對讀者有意義的變動，不逐檔列 diff。
 
+## 2026-12-05
+
+### 新增
+- **兩支競賽與點子發想技能**：新增 `skills/multi-ai-ideate/`（先查第一手規則與 SDK 再平行派多模型發想點子，依開放／固定命題賽分軌，含 `references/dual-track-lenses.md` 與接線化的 `scripts/run-ideation-fanout.sh`）與 `skills/hackathon/`（黑客松與競賽 Stage 0–5 全程總控，含真環境探針票、`references/portal-checklists.md`、`scripts/pre-submit-hygiene.py` 與契約測試）。
+- **審查席本機沙盒副本模組**：`skills/agent-dispatch/` 新增 `scripts/seat_sandbox.py`（與測試 `scripts/tests/seat-sandbox.test.py`），以本機複製加 `git clone --shared` 提供具 bash 權限審查席的一次性 repo 副本與路徑回映清理。
+- **`cc-session-index` 結構化查詢介面**：`ccsi` 新增 `schema` 與唯讀 SQL `query` 子命令，搜尋結果於 stderr 標註命中為文字比對筆數，並修復 property-based testing 抓出的 18 處邊界 bug。
+
+### 變更
+- **代理派工與審查規則補強**：`skills/agent-dispatch/` 改用真實 `claude` binary 啟動 recipe worker、`references/review-dispatch-principles.md` 與 `rules/common/terminal-backend-routing.md` 同步審查席副本與權限規範，`hooks/herdr-worker-stop-gate.sh` 補入各階段等待歸因紀錄。
+- **多裝置 QA 與規格審查更新**：`skills/multi-qa/` 新增慢網速冷啟動角色與畫面跳動探測；`commands/review-spec.md` 將 YAGNI 報告落檔納入正常步驟並區分第三方報告前綴；`review-standards/pr-review-baseline-quality.md` 與 `skills/tdd/tests.md` 補入 session 依賴與刪實作測試檢查。
+- **守門員與本機檢查修補**：`hooks/code-search-root-gate.py` 要求遞迴搜尋 `~/.claude` 根目錄須帶 `-D skip` 防具名管道卡死；`hooks/workflow-monitor-nudge.sh` 在全槽位走第三方模型時跳過額度提醒；`hooks/skill-verify-once-gate.py` 修正結構化 Agent 回傳觸發；`scripts/memory-wired-audit.sh` 排除腳本純註解行誤保活；`workflows/local-analysis.js` 每日浮出記憶衝突週報。
+- **規則與設定清理**：`CLAUDE.md`、`rules/common/browser-routing.md`、`rules/common/code-search.md`、`config/gpt-models.env` 與 `settings.json` 精簡過時條款，並將跨模型槽位切換為無版本號命名。
+
 ## 2026-12-02
 
 ### 新增

@@ -69,7 +69,8 @@ const res = await fetch(`${state.controlUrl}/cmd`, {
   method: "POST",
   headers,
   body: JSON.stringify({ persona: first, op, args }),
-  signal: AbortSignal.timeout(30000),
+  // Throttled personas wait up to 50s for a cold `load`; keep the client patient beyond that.
+  signal: AbortSignal.timeout(120000),
 });
 const text = await res.text();
 if (!res.ok) {

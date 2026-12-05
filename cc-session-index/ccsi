@@ -2798,6 +2798,315 @@ def cmd_events(args):
     )
 
 
+_QUERY_ALLOWED_ACTIONS = frozenset({
+  sqlite3.SQLITE_SELECT,
+  sqlite3.SQLITE_READ,
+  sqlite3.SQLITE_FUNCTION,
+  getattr(sqlite3, "SQLITE_RECURSIVE", 33),
+})
+_QUERY_DENIED_FUNCTIONS = frozenset({
+  "load_extension",
+  "fts3_tokenizer",
+  "readfile",
+  "writefile",
+  "edit",
+})
+_QUERY_ARG_PRAGMAS = frozenset({
+  "table_info",
+  "table_xinfo",
+  "table_list",
+  "index_list",
+  "index_info",
+  "index_xinfo",
+  "foreign_key_list",
+})
+_QUERY_NOARG_PRAGMAS = frozenset({
+  "user_version",
+  "application_id",
+  "database_list",
+  "compile_options",
+  "data_version",
+  "encoding",
+  "freelist_count",
+  "page_count",
+  "page_size",
+})
+_FTS_SHADOW_TABLES = frozenset({
+  "messages_data",
+  "messages_idx",
+  "messages_docsize",
+  "messages_config",
+})
+_SCHEMA_NOTES = (
+  "files.mtime is Unix epoch seconds (REAL); message_refs.ts is ISO-8601 text (e.g. '2026-12-03T00:00:00Z').",
+  "messages is contentless FTS5 (tokenize='trigram', content=''): SELECT text FROM messages returns NULL; match >=3-char terms via messages MATCH '...' and join message_refs.mid = messages.rowid + paths USING (path_id).",
+  "Read full message/tool_result content via `ccsi events --session <uuid-prefix>` or the source .jsonl at paths.path.",
+)
+
+
+def _readonly_authorizer(action, arg1, arg2, _dbname, _source):
+  if action in _QUERY_ALLOWED_ACTIONS:
+    if action == sqlite3.SQLITE_FUNCTION:
+      fn_name = (arg2 or arg1 or "").lower()
+      if fn_name in _QUERY_DENIED_FUNCTIONS:
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+  if action == sqlite3.SQLITE_PRAGMA:
+    name = (arg1 or "").lower()
+    if name in _QUERY_ARG_PRAGMAS:
+      return sqlite3.SQLITE_OK
+    if name in _QUERY_NOARG_PRAGMAS and arg2 is None:
+      return sqlite3.SQLITE_OK
+  return sqlite3.SQLITE_DENY
+
+
+def _dedupe_columns(raw_names):
+  used = set()
+  cols = []
+  for idx, raw in enumerate(raw_names):
+    base = replace_surrogates(raw) if raw else f"col_{idx + 1}"
+    name = base
+    suffix = 2
+    while name in used:
+      name = f"{base}_{suffix}"
+      suffix += 1
+    used.add(name)
+    cols.append(name)
+  return cols
+
+
+def _normalize_sql_value(val):
+  if val is None or isinstance(val, int):
+    return val
+  if isinstance(val, float):
+    # RFC 8259 JSON forbids NaN/Infinity; map non-finite SQLite floats to null like 1/0.
+    return val if math.isfinite(val) else None
+  if isinstance(val, str):
+    return replace_surrogates(val)
+  if isinstance(val, (bytes, bytearray, memoryview)):
+    return "0x" + bytes(val).hex()
+  return replace_surrogates(str(val))
+
+
+def _escape_tsv_cell(val):
+  norm = _normalize_sql_value(val)
+  if norm is None:
+    return ""
+  if isinstance(norm, (int, float)):
+    return str(norm)
+  return norm.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+
+
+def _row_exceeds_byte_cap(raw_row, max_bytes):
+  if max_bytes <= 0:
+    return False
+  for val in raw_row:
+    if isinstance(val, str) and len(val) > max_bytes:
+      return True
+    if isinstance(val, (bytes, bytearray, memoryview)) and len(val) * 2 + 2 > max_bytes:
+      return True
+  return False
+
+
+def _default_ddl_statements():
+  return [stmt.strip() + ";" for stmt in SCHEMA.strip().split(";") if stmt.strip()]
+
+
+def _schema_notes_for(ver):
+  if ver is not None and ver < SCHEMA_VERSION:
+    return (f"Legacy schema v{ver} detected; run `ccsi index` to upgrade to v{SCHEMA_VERSION} contentless schema.",)
+  return _SCHEMA_NOTES
+
+
+def cmd_schema(args):
+  exists = DB_PATH.is_file()
+  ver = None
+  ext_ver = None
+  if exists:
+    try:
+      with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        ver = schema_version(db)
+        try:
+          ext_ver = indexed_extractor_version(db)
+        except sqlite3.DatabaseError:
+          ext_ver = None
+        ddl = [
+          f"{sql.strip()};"
+          for name, sql in db.execute(
+            "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+          )
+          if name not in _FTS_SHADOW_TABLES
+        ]
+    except sqlite3.DatabaseError as exc:
+      if isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc).lower() or "busy" in str(exc).lower()):
+        sys.exit(f"schema error: {exc}")
+      sys.exit(f"ccsi: index database is corrupted or unreadable ({exc}); run ccsi index to rebuild")
+  else:
+    ddl = _default_ddl_statements()
+
+  notes = _schema_notes_for(ver)
+  if args.json:
+    payload = {
+      "db_path": str(DB_PATH),
+      "exists": exists,
+      "schema_version": ver,
+      "extractor_version": ext_ver,
+      "ddl": ddl,
+      "notes": list(notes),
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return
+
+  if exists:
+    print(f"-- db_path: {DB_PATH}")
+    print(f"-- schema_version: {ver}, extractor_version: {ext_ver}")
+  else:
+    print(f"-- db_path: {DB_PATH} (not indexed yet; showing target v{SCHEMA_VERSION} schema)")
+  print()
+  for stmt in ddl:
+    print(stmt)
+  print()
+  for note in notes:
+    print(f"-- note: {note}")
+
+
+_QUERY_SQLITE_MAX_VALUE_BYTES = 64 * 1024 * 1024
+_QUERY_MAX_JSON_BUFFER_BYTES = 64 * 1024 * 1024
+
+
+def _check_value_hard_limit(raw_row):
+  for val in raw_row:
+    if isinstance(val, str) and len(val.encode("utf-8", "surrogatepass")) > _QUERY_SQLITE_MAX_VALUE_BYTES:
+      raise sqlite3.DataError("string or blob too big")
+    if isinstance(val, (bytes, bytearray, memoryview)) and len(val) > _QUERY_SQLITE_MAX_VALUE_BYTES:
+      raise sqlite3.DataError("string or blob too big")
+
+
+def _encode_query_row(cols, raw_row, fmt, emitted_rows):
+  if fmt == "tsv":
+    return ("\t".join(_escape_tsv_cell(val) for val in raw_row) + "\n").encode("utf-8"), 0
+  obj = {col: _normalize_sql_value(val) for col, val in zip(cols, raw_row)}
+  if fmt == "jsonl":
+    return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"), 0
+  prefix = b"[\n  " if emitted_rows == 0 else b",\n  "
+  return prefix + json.dumps(obj, ensure_ascii=False).encode("utf-8"), len(b"\n]\n")
+
+
+def _drain_query_rows(cur, cols, fmt, limit, max_bytes, emit):
+  emitted_rows = 0
+  emitted_bytes = 0
+  if fmt == "tsv":
+    header_bytes = ("\t".join(_escape_tsv_cell(c) for c in cols) + "\n").encode("utf-8")
+    if max_bytes > 0 and len(header_bytes) > max_bytes:
+      return f"ccsi: query output truncated at {max_bytes} bytes before header (pass --max-bytes N or 0 to adjust)"
+    emit(header_bytes)
+    emitted_bytes += len(header_bytes)
+
+  truncated_note = None
+  for raw_row in cur:
+    _check_value_hard_limit(raw_row)
+    if limit > 0 and emitted_rows >= limit:
+      truncated_note = f"ccsi: query output truncated at {limit} rows (pass --limit N or 0 to adjust)"
+      break
+    if _row_exceeds_byte_cap(raw_row, max_bytes):
+      truncated_note = f"ccsi: query output truncated at {max_bytes} bytes after {emitted_rows} rows (pass --max-bytes N or 0 to adjust)"
+      break
+    chunk, tail_reserve = _encode_query_row(cols, raw_row, fmt, emitted_rows)
+    if max_bytes > 0 and emitted_bytes + len(chunk) + tail_reserve > max_bytes:
+      truncated_note = f"ccsi: query output truncated at {max_bytes} bytes after {emitted_rows} rows (pass --max-bytes N or 0 to adjust)"
+      break
+    if fmt == "json" and max_bytes == 0 and emitted_bytes + len(chunk) + tail_reserve > _QUERY_MAX_JSON_BUFFER_BYTES:
+      raise sqlite3.DataError("json array output exceeded 64 MiB buffer; use --format jsonl for large unbounded streams")
+    emit(chunk)
+    emitted_bytes += len(chunk)
+    emitted_rows += 1
+
+  if fmt == "json":
+    emit(b"[]\n" if emitted_rows == 0 else b"\n]\n")
+  return truncated_note
+
+
+def _open_readonly_query_db(deadline, check_deadline):
+  remaining = max(0.001, deadline - time.monotonic())
+  db = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=remaining)
+  db.execute(f"PRAGMA busy_timeout = {max(1, int(remaining * 1000))}")
+  db.execute("PRAGMA query_only = ON")
+  db.execute("PRAGMA temp_store = MEMORY")
+  if hasattr(db, "setlimit") and hasattr(sqlite3, "SQLITE_LIMIT_LENGTH"):
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _QUERY_SQLITE_MAX_VALUE_BYTES)
+  db.execute("BEGIN")
+  db.set_authorizer(_readonly_authorizer)
+  db.set_progress_handler(check_deadline, 10000)
+  return db
+
+
+def _parse_query_sql(args):
+  if args.limit < 0:
+    sys.exit("query error: --limit must be >= 0")
+  if args.max_bytes < 0:
+    sys.exit("query error: --max-bytes must be >= 0")
+  if args.format == "json" and 0 < args.max_bytes < 3:
+    sys.exit("query error: --max-bytes must be >= 3 for json format")
+  if not math.isfinite(args.timeout) or args.timeout <= 0:
+    sys.exit("query error: --timeout must be > 0")
+  sql = sys.stdin.read() if args.sql == ["-"] else " ".join(args.sql)
+  if not sql.strip():
+    sys.exit("query error: empty SQL query")
+  if not DB_PATH.is_file():
+    sys.exit(f"ccsi: index database not found at {DB_PATH}; run ccsi index first")
+  return sql
+
+
+def _write_stdout_bytes(data):
+  out = sys.stdout
+  out_buf = getattr(out, "buffer", None)
+  if out_buf is not None:
+    if data:
+      out_buf.write(data)
+    out_buf.flush()
+  else:
+    if data:
+      out.write(data.decode("utf-8"))
+    out.flush()
+
+
+def cmd_query(args):
+  sql = _parse_query_sql(args)
+  timed_out = False
+  deadline = time.monotonic() + args.timeout
+
+  def _check_deadline():
+    nonlocal timed_out
+    if time.monotonic() > deadline:
+      timed_out = True
+      return 1
+    return 0
+
+  # Buffer bounded or JSON-array output so mid-query errors never leave partial output on stdout.
+  buffered = args.max_bytes > 0 or args.format == "json"
+  chunks = []
+  emit = chunks.append if buffered else _write_stdout_bytes
+  try:
+    with closing(_open_readonly_query_db(deadline, _check_deadline)) as db:
+      cur = db.execute(sql)
+      if cur.description is None:
+        sys.exit("query error: statement produced no result columns")
+      cols = _dedupe_columns([d[0] for d in cur.description])
+      truncated_note = _drain_query_rows(cur, cols, args.format, args.limit, args.max_bytes, emit)
+    if buffered:
+      _write_stdout_bytes(b"".join(chunks))
+  except BrokenPipeError:
+    return
+  except (sqlite3.Error, sqlite3.Warning) as exc:
+    if timed_out or (time.monotonic() >= deadline and ("locked" in str(exc).lower() or "busy" in str(exc).lower())):
+      sys.exit(f"query error: SQL execution timed out after {args.timeout:g}s (pass --timeout SECONDS to adjust or narrow the query)")
+    sys.exit(f"query error: {exc}")
+
+  if truncated_note:
+    print(truncated_note, file=sys.stderr)
+
+
 def main():
   ap = argparse.ArgumentParser(prog="ccsi", description="FTS index and normalized event stream over CC (~/.claude/projects), Codex (~/.codex/sessions, archived_sessions), and Pi (~/.pi/agent/sessions) jsonl")
   sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2823,6 +3132,16 @@ def main():
   p_events.add_argument("--exclude-subagents", action="store_true", help="skip subagents directories and transcripts")
   p_events.add_argument("--tool", help="only tool_call events for this tool name")
   p_events.set_defaults(fn=cmd_events)
+  p_schema = sub.add_parser("schema", help="print index SQLite DDL and query notes")
+  p_schema.add_argument("--json", action="store_true", help="output schema metadata as JSON")
+  p_schema.set_defaults(fn=cmd_schema)
+  p_query = sub.add_parser("query", help="run a read-only SQL query against the index database")
+  p_query.add_argument("sql", nargs="+", help="SQL SELECT/WITH/PRAGMA statement, or '-' to read from stdin")
+  p_query.add_argument("-n", "-k", "--limit", dest="limit", type=int, default=200, help="max rows to emit (0 = unlimited, default 200)")
+  p_query.add_argument("--max-bytes", type=int, default=65536, help="max UTF-8 output bytes (0 = unlimited, default 65536)")
+  p_query.add_argument("--timeout", type=float, default=5.0, help="query timeout in seconds (default 5.0)")
+  p_query.add_argument("--format", choices=("jsonl", "json", "tsv"), default="jsonl", help="output format (default jsonl)")
+  p_query.set_defaults(fn=cmd_query)
   args = ap.parse_args()
   args.fn(args)
 

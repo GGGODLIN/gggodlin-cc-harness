@@ -23,7 +23,7 @@
 
 - 主機重開後 herdr 會把 tab、agent 名與 session 接回來，watcher 不會；重開後對每個還在跑的 worker 重掛 watcher。
 - Claude Code 的 scratchpad 目錄是 session 級，`/resume` 會清空。brief、收據、watch-log 不放那裡。
-- 已進「Usage limit reached · continuing at HH:MM」的 worker 不會吃到 main 的 `/login` 切帳號；要 `/exit` 後在同一 pane `claude --resume <session id>`。
+- 已進「Usage limit reached · continuing at HH:MM」的 worker 不會吃到 main 的 `/login` 切帳號；要 `/exit` 後在同一 pane `claude --resume <session id>`。這個提示只會出現在原生訂閱 worker；配方 worker 續接見下方「續接」段。
 
 ## 新 worktree 的信任確認框（2026-09-22 實測、2026-11-23 更新、2026-11-30 改按法）
 
@@ -54,6 +54,7 @@
 
 ### 續接
 
+- Claude Code：原生訂閱 worker 在原 pane 回到 shell 後送 `claude <啟動參數> --resume <session>`。配方 worker 改送 `cc-pick --recipe '<收據的 recipe JSON>' <其餘啟動參數> --resume <session>`：互動 zsh 的 `claude` 是 `cc-pool-shell.sh` 的白名單 `env -i` 函式，會清掉 `ANTHROPIC_BASE_URL` 等配方變數；`cc-pick` 外殼自己設好配方環境，再把配方後面的參數原樣交給 `claude`。參數傳遞已用 `CCP_MODEL_MAP_PREVIEW=1` 預覽驗過，尚未實機接回。`cc-pick --dry-run` 只印環境對映，不含交給 `claude` 的參數，不能拿來拼裸 `claude`。
 - Codex：在原 pane 回到 shell 後 `herdr agent start <name> --kind codex --pane <pane> -- resume <session> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`，接回同一 session 與同一檔，模型沿用原 session。實測當下沒帶 `-c`，resume 時同樣跳更新選單；`codex resume --help` 列有 `-c`。
 - pi：同樣參數加 `--approve --session-id <同一 uuid>` 重開即接回同一檔。pi 要用 `/quit` 離開，Ctrl-C 只清輸入列。
 

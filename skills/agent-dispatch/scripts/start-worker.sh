@@ -135,7 +135,7 @@ if agent_json:
   index = argv.index("--agent")
   quoted[index:index] = ["--agents", f"\"$(cat {shlex.quote(agent_json)})\""]
 print(" ".join(quoted) + " -- " + prompt)
-' "$INLINE_BRIEF" "$BRIEF" "$(reference_prompt)" "$AGENT_JSON" "${LAUNCHER:-$KIND}" ${START_ARGS[@]+"${START_ARGS[@]}"}
+' "$INLINE_BRIEF" "$BRIEF" "$(reference_prompt)" "$AGENT_JSON" ${LAUNCH_PREFIX:+"$LAUNCH_PREFIX"} "${LAUNCHER:-$KIND}" ${START_ARGS[@]+"${START_ARGS[@]}"}
 }
 
 write_inline_agent() {
@@ -181,6 +181,9 @@ PY
 # 每個外殼決定 Herdr kind、必填配方與傳給 canonical 執行檔的參數；
 # 新外殼在這裡加一個分支，start_herdr 之後不必再動。
 KIND=""
+# 互動 zsh 的 claude 可能是白名單 env -i 的直連函式（cc-pool-shell.sh），會清掉分頁上 cc-pick 給的
+# ANTHROPIC_BASE_URL；recipe worker 以 `command` 跑到真正的程式，launcher 照舊走 shell 函式。
+LAUNCH_PREFIX=""
 START_ARGS=()
 TAB_ENV_ARGS=()
 PI_UUID=""
@@ -314,6 +317,7 @@ case "$HARNESS" in
       [ -n "$AGENT" ] || { [ -z "$MODEL" ] && [ -z "$EFFORT" ]; } || fail "--model/--effort do not apply with --recipe for --harness claude without --agent; pass --agent to override --model/--effort, or omit them to use the --recipe model slots"
       command -v "$CC_PICK" >/dev/null 2>&1 || fail "cc-pick not found ($CC_PICK); cannot validate the claude recipe"
       prepare_claude_launch
+      LAUNCH_PREFIX="command"
       if [ -n "$AGENT" ]; then
         # 定義檔的 model:／effort: 會蓋掉配方的 ANTHROPIC_MODEL，不釘回去 worker 會靠定義檔靜默換模型。
         agent_model="$MODEL"
