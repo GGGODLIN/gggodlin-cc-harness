@@ -28,11 +28,27 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 
 | 你想做的事 | 先看 |
 |---|---|
+| 已經遇到具體狀況，例如 AI 做太多、審不完、還沒點頭就定案 | 下一段「[遇到這些狀況，先看這裡](#遇到這些狀況先看這裡)」 |
 | 已經有自己的 Claude Code 設定，想讓 agent 守紀律 | [`skills/gate-authoring/SKILL.md`](/skills/gate-authoring/SKILL.md)、[`rules/common/dispatch-and-verify.md`](/rules/common/dispatch-and-verify.md)、[`friction/PROTOCOL.md`](/friction/PROTOCOL.md) 與 [`examples/trials/`](/examples/trials/) |
 | 想挑一個完整的工具來試 | [`cc-session-index/README.md`](/cc-session-index/README.md)（單一 Python 檔對話索引）或 [`compact-guard/README.md`](/compact-guard/README.md)：有完整程式與測試，可以單獨安裝 |
 | 想看大型機制與工作流怎麼咬合（附寬版 SVG 架構圖） | 下方「核心機制與大型 Skill 圖解導覽」表格，點進各機制的圖解檔即可看完整三階段流程 |
 | 想研究 agent 治理、人工授權與出錯後怎麼恢復 | 下面的「設計原則」「已知風險」，以及 [`rules/common/git-workflow.md`](/rules/common/git-workflow.md) |
 | 想幾分鐘內裝好整套 | 目前做不到：路徑寫死、接線要自己補。單一元件看 [`install/`](/install/) 與下方「怎麼讓你的 Claude Code 幫你挑選與改裝」 |
+
+## 遇到這些狀況，先看這裡
+
+挑一列最像你遇到的狀況。中間的文章講來龍去脈，右邊是這座 repo 裡的做法。
+
+| 你遇到的狀況 | 案例與做法 | 實作入口 |
+|---|---|---|
+| 只想做一個功能，最後卻多了一大套要維護的東西 | [GPT-5.6 Sol 沒做錯，卻做了 7,700 行我不需要的東西](https://blog.gggodlin.com/blog/sol-overimplementation/) | [`commands/review-spec.md`](/commands/review-spec.md)（YAGNI 審查）、[`dispatch-and-verify.md` 範圍差額](/rules/common/dispatch-and-verify.md#main-scope-差額檢查) |
+| 審查一輪接一輪，總在修根本碰不到的邊角 | [多輪 AI 審查為什麼停不下來](https://blog.gggodlin.com/blog/review-materiality-gate/) | [`references/final-gate-materiality.md`](/references/final-gate-materiality.md) |
+| 只是討論一個選項，AI 就把它寫成已定案 | [我還沒點頭，AI 就寫進文件當結論](https://blog.gggodlin.com/blog/consent-provenance/) | [`skills/review-implement/`](/skills/review-implement/SKILL.md)、[`skills/auto-choice/`](/skills/auto-choice/SKILL.md) |
+| AI 說做完了，其實沒做完，或結果是編的 | [為什麼我不再相信 Explore Agent 說他做完了](https://blog.gggodlin.com/blog/exit-0-illusion/) | [`dispatch-and-verify.md` 完成驗證](/rules/common/dispatch-and-verify.md#verify--show-expected-ask-if-matches)、[`agents/task-verifier.md`](/agents/task-verifier.md) |
+| 審過了，還是一直漏同一類問題 | [一個模型不夠：五軸交叉審的 code review 工作流](https://blog.gggodlin.com/blog/one-model-not-enough/) | [`commands/pr-review.overview.md`](/commands/pr-review.overview.md) |
+| AI 說查過文件，卻拿不出原文依據 | [AI 說它查過官方文件，但它沒有](https://blog.gggodlin.com/blog/websearch-misses-official-docs/) | [`skills/research-before-answer/`](/skills/research-before-answer/README.md) |
+| 對話一壓縮，先前的關鍵結論又忘了 | [最危險的不是 AI 忘了，是你不知道它忘了](https://blog.gggodlin.com/blog/compact-guard/) | [`compact-guard/README.md`](/compact-guard/README.md) |
+| 上次才解過的問題，換個對話又從頭重查 | [「我記得上次解過這個問題」](https://blog.gggodlin.com/blog/cc-session-index/) | [`cc-session-index/README.zh-TW.md`](/cc-session-index/README.zh-TW.md) |
 
 ## 核心機制與大型 Skill 圖解導覽
 
@@ -81,7 +97,7 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 
 因為這座 repo 的路徑與接線是照原作者環境寫的，最省力的方式是 clone 下來後，請你自己的 Claude Code 照下面順序幫你評估與移植：
 
-1. **先讓 agent 讀導覽與風險邊界**：請它先讀本檔（[`README.md`](/README.md)）的「已知風險」「元件分類地圖」與 [`WIRING.md`](/WIRING.md)。
+1. **先讓 agent 讀導覽與風險邊界**：請它先讀本檔（[`README.md`](/README.md)）的「遇到這些狀況，先看這裡」「已知風險」「元件分類地圖」與 [`WIRING.md`](/WIRING.md)。
 2. **挑定單一元件後，必讀對應的 `install/` 說明**：例如想裝某支 hook，請 agent 先讀 `install/hooks/<名稱>.md`，確認列出的「隨附檔案」（設定 JSON、helper 腳本、契約測試）有哪些，連同隨附檔案一起複製，不要只抄單一 `.sh` 或 `.py`。
 3. **請 agent 檢查並替換三類環境綁定**：
    - **寫死的目錄結構**：例如 `~/Desktop/work/`（公司 repo）與 `~/Desktop/projects/`（個人 repo）、`~/code/social-info` 等路徑，請 agent 改成你機器上的實際路徑。
