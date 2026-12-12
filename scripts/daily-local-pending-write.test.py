@@ -53,6 +53,20 @@ class PendingWriteTest(unittest.TestCase):
     self.assertEqual(code, 0)
     self.assertTrue(out["ok"])
 
+  def test_retro_2026_12_11_full_task_output_envelope(self):
+    # A retro run: an ad-hoc read of this envelope hit KeyError 'pending_reports' because
+    # the reports sit under "result"; the script itself must keep reading that real shape.
+    pending = [self.item("memory"), self.item("wiki-candidates")]
+    result = {"date": DATE, "attempted": ["memory", "wiki-candidates"],
+              "pending_index": [{"key": "memory"}, {"key": "wiki-candidates"}], "pending_reports": pending}
+    envelope = {"summary": "wf", "agentCount": 9, "logs": ["started"], "result": result,
+                "workflowProgress": [], "totalTokens": 1, "totalToolCalls": 1}
+    code, out = self.run_script(pending, raw=json.dumps(envelope, ensure_ascii=False))
+    self.assertEqual(code, 0)
+    self.assertTrue(out["ok"])
+    self.assertEqual(out["count"], 2)
+    self.assertNotIn("pending_reports", envelope)
+
   def test_other_date_path_is_refused_and_nothing_written(self):
     bad = self.item("memory", path=str(self.out / "2026-11-25-memory.md"))
     code, out = self.run_script([bad])

@@ -44,7 +44,7 @@ if printf '%s' "$prompt" | grep -qE '每日本機分析|今日本機分析'; the
 
 使用者要求每日本機分析。立即啟動兩項互不相依工作，不要等其中一項完成才開另一項：
 
-A. 用 Bash `run_in_background=true` 執行 `~/code/social-info/scripts/local-analysis/recap-daily.sh`。這支 wrapper 會自行判斷模型路由：原生 Claude 使用 native Opus，其餘啟動方式主用 group/gemini-flash:high，失敗備援 GPT_SOL(high)[1m]；失敗時不退回 free(max)。
+A. 用 Bash `run_in_background=true` 執行 `~/code/social-info/scripts/local-analysis/recap-daily.sh`。這支 wrapper 會自行判斷模型路由：原生 Claude 使用 native Opus，其餘啟動方式預設使用 GPT_SOL(high)[1m]；只有 `RECAP_PRIMARY_MODEL` 指定了不同模型時，才在主模型失敗後交給 Sol。
 B. 用 Workflow tool 跑 scriptPath `~/.claude/workflows/local-analysis.js`，args 用本訊息**最後一行**給的值，其中 `"external_recap":true` 讓 workflow 跳過內建 recap agent。
 
 recap Bash 與 workflow 都完成後才產 digest。workflow 回傳的 `external_channels` 只宣告 recap 由外部負責，不代表成功：Bash exit 0 且 recap report 存在時，Read 該 report，並把 recap 併入 ran / channels（needs_read=true）；Bash 非 0、report 缺失或內容空白時，把 recap 加進 failed，保留錯誤與 report 狀態。不要重跑完整 workflow，也不要靜默改用其他模型。

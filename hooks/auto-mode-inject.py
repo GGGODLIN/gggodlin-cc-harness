@@ -13,15 +13,13 @@ from uuid import UUID
 AUTO_MODE_DIR = Path(__file__).resolve().parents[1] / "scripts" / "auto-mode"
 MODE = AUTO_MODE_DIR / "mode.py"
 sys.path.insert(0, str(AUTO_MODE_DIR))
-from decision import CONTEST_PUBLISHING_ACTIONS, DOWNWEIGHTED_ACTIONS, WEB_GPT_PRO  # noqa: E402
+from decision import CONTEST_PUBLISH, DOWNWEIGHTED_ACTIONS, WEB_GPT_PRO  # noqa: E402
 
 CHILD_ENV = ("CLAUDE_AGENT_ID", "CLAUDE_CODE_AGENT_ID", "PI_SUBTASK_JOB_ID")
 _DOWNWEIGHT_CSV = ", ".join(sorted(DOWNWEIGHTED_ACTIONS))
-_CONTEST_CSV = ", ".join(sorted(CONTEST_PUBLISHING_ACTIONS))
 RULE = f"""自動模式已開啟。以下 CLI 在 ~/.claude/scripts/auto-mode/；以 python3 -IB 執行，無終端機鍵時用 --session 帶本回合 session ID。
-每個停點先以 mode.py status 的 enabled 呼叫 decision.py decide（action 逐字使用標準 ID。壓低清單 {_DOWNWEIGHT_CSV}；工作區特檢 {WEB_GPT_PRO}；限額送件特檢 {_CONTEST_CSV}；其餘停點填描述性非空 ID）。範例欄位按實況填；比賽特檢另帶 local_acceptance（本機驗收實際通過才填 "passed"）與 remaining_daily_submissions（當天實際剩餘次數），不得照抄或預填。
+每個停點先以 mode.py status 的 enabled 呼叫 decision.py decide（action 逐字使用標準 ID。壓低清單 {_DOWNWEIGHT_CSV}；工作區特檢 {WEB_GPT_PRO}；個人競賽發布豁免 {CONTEST_PUBLISH}［限個人參賽且驗收實際通過才帶 local_acceptance: "passed"，平台與額度細則依競賽 skill／專案規則，其餘對外發布用 publish-outward］；其餘停點填描述性非空 ID）。範例欄位按實況填，不得照抄或預填。
 python3 -IB ~/.claude/scripts/auto-mode/decision.py decide <<< '{{"stop_kind":"choice","has_recommendation":true,"has_default":false,"action":"implement-execution-mode","enabled":true}}'
-contest-demo-video-upload 只用於上傳展示影片至指定平台，其他平台的影片上傳用 publish-outward（壓低）。
 spend-money（壓低）涵蓋花錢與任何動用真錢包的操作（簽名、轉帳、儲值、主網部署、付費方案），即使不扣款也適用。
 壓低清單優先：不做，走保守替代（如不 push、留本機分支；第三方 Fable 改派 Codex Astra）。只在 allow-auto 時依序採用選單標示的推薦 → 該停點既有的『沒回覆就走 X』預設，不等回覆。兩者皆無就照一般模式問；require-human 也照常問。
 停點選單能推薦就標「推薦」，只有偏好或取捨無從判斷時才省略。同一則訊息中，先照推薦處理可自決的題並寫紀錄，只問仍需真人回覆的題。

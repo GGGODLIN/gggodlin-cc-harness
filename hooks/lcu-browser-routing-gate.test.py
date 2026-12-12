@@ -16,23 +16,25 @@ class LcuBrowserRoutingGateTest(unittest.TestCase):
   def setUp(self):
     self.temp_root = Path(tempfile.mkdtemp(prefix='lcu-gate-test.'))
     self.audit = self.temp_root / 'audit.jsonl'
+    self.state_dir = self.temp_root / 'state'
     self.untouched = self.temp_root / 'untouched.txt'
     self.untouched.write_text('keep-me', encoding='utf-8')
 
   def tearDown(self):
     shutil.rmtree(self.temp_root, ignore_errors=True)
 
-  def run_hook(self, code, tool_name='mcp__lcu__js', extra_env=None):
+  def run_hook(self, code, tool_name='mcp__lcu__js', extra_env=None, session_id='lcu-test-session'):
     env = {
       'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
       'HOME': os.environ.get('HOME', str(self.temp_root)),
       'LCU_ROUTING_GATE_AUDIT': str(self.audit),
+      'LCU_ROUTING_GATE_STATE_DIR': str(self.state_dir),
     }
     if extra_env:
       env.update(extra_env)
     payload = {
       'hook_event_name': 'PreToolUse',
-      'session_id': 'lcu-test-session',
+      'session_id': session_id,
       'tool_name': tool_name,
       'tool_input': {'code': code} if code is not None else {'completion_summary': 'Checked page'},
     }
@@ -104,6 +106,15 @@ class LcuBrowserRoutingGateTest(unittest.TestCase):
       ('cua-wait-boundary', 'await cua.wait(500);'),
       ('comment-mentions-only', '// do not call tab.evaluate(x), cua.getState(), or click(1) then click(2)\nawait tab.getAXState();'),
       ('completion-summary-only', None),
+      # A retro run counted this as a recurrence; it is the supported upload entry and
+      # the attach succeeded, so it stays allowed.
+      (
+        'retro-2026-12-11-playwright-filechooser-upload',
+        'const fc = xt.playwright.waitForEvent("filechooser", { timeout: 15000 });\n'
+        'await xt.playwright.locator(\'[role="dialog"] [aria-label="add media"]\').first().click();\n'
+        'const chooser = await fc;\nawait chooser.setFiles("/tmp/card.png");\n'
+        'const s3 = await xt.getAXState({ emit: false, disableDiffing: true });',
+      ),
     ]
     for label, code in good_cases:
       with self.subTest(label=label):
@@ -135,6 +146,57 @@ class LcuBrowserRoutingGateTest(unittest.TestCase):
     os.mkfifo(fifo_audit)
     out_fifo = self.run_hook('await tab.click(1); await tab.click(2);', extra_env={'LCU_ROUTING_GATE_AUDIT': str(fifo_audit)})
     self.assertTrue(bool(out_fifo))
+
+  def test_request_user_takeover_first_nudge_and_repeat_allow(self):
+    takeover_code = 'await tab.markHandoff();\nawait tab.requestUserTakeover("authentication");'
+    # First call in session-A soft-denies with 3-question reminder
+    out1 = self.run_hook(takeover_code, session_id='sess-a')
+    self.assertTrue(bool(out1))
+    data1 = json.loads(out1)['hookSpecificOutput']
+    self.assertEqual(data1['permissionDecision'], 'deny')
+    self.assertIn('cua.listBrowsers()', data1['permissionDecisionReason'])
+    self.assertIn('另一個 Chrome profile id', data1['permissionDecisionReason'])
+    self.assertIn('確切帳號', data1['permissionDecisionReason'])
+    # Repeat in same session-A passes immediately
+    self.assertEqual(self.run_hook(takeover_code, session_id='sess-a'), '')
+    # Different session-B still gets its own first-time nudge
+    out_b = self.run_hook(takeover_code, session_id='sess-b')
+    self.assertTrue(bool(out_b))
+    self.assertEqual(json.loads(out_b)['hookSpecificOutput']['permissionDecision'], 'deny')
+    # Comments mentioning requestUserTakeover do not trigger nudge
+    self.assertEqual(
+      self.run_hook('// await tab.requestUserTakeover("authentication");\nawait tab.getAXState();', session_id='sess-c'),
+      '',
+    )
+    # Hard deny rules still take precedence over soft takeover nudge
+    out_hard = self.run_hook(
+      'await tab.evaluate(() => 1);\nawait tab.requestUserTakeover("authentication");',
+      session_id='sess-d',
+    )
+    self.assertIn('本機政策禁止呼叫', json.loads(out_hard)['hookSpecificOutput']['permissionDecisionReason'])
+    # Empty session_id fails open (hint-only, never traps valid takeover)
+    self.assertEqual(self.run_hook(takeover_code, session_id=''), '')
+
+  def test_takeover_nudge_pathological_state_dir_and_marker(self):
+    takeover_code = 'await tab.requestUserTakeover("authentication");'
+    # Symlink state dir fails open without touching target
+    symlink_dir = self.temp_root / 'symlink-state'
+    symlink_dir.symlink_to(self.temp_root)
+    self.assertEqual(
+      self.run_hook(takeover_code, session_id='sess-sym', extra_env={'LCU_ROUTING_GATE_STATE_DIR': str(symlink_dir)}),
+      '',
+    )
+    self.assertEqual(self.untouched.read_text(encoding='utf-8'), 'keep-me')
+    # Symlink marker file fails open without writing target
+    self.state_dir.mkdir(parents=True, exist_ok=True)
+    sym_marker = self.state_dir / 'lcu-takeover-nudge-sess-m.seen'
+    sym_marker.symlink_to(self.untouched)
+    self.assertEqual(self.run_hook(takeover_code, session_id='sess-m'), '')
+    self.assertEqual(self.untouched.read_text(encoding='utf-8'), 'keep-me')
+    # FIFO marker file fails open without hanging
+    fifo_marker = self.state_dir / 'lcu-takeover-nudge-sess-fifo.seen'
+    os.mkfifo(fifo_marker)
+    self.assertEqual(self.run_hook(takeover_code, session_id='sess-fifo'), '')
 
 
 if __name__ == '__main__':

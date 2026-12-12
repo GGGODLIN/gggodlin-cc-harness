@@ -24,9 +24,9 @@ KINDS = {
   "unclear",
 }
 # 最後一層 fallback：Jev（Experiential /v1/systemone，2026-09-29 使用者拍板所有 session 都可送 Jev）。
-# 只在主判官與 Gemini fallback 都沒得到 judged 時才呼叫；直連 Experiential、不經 relay。
+# 主判官沒有得到 judged 時，透過直連 Experiential 的 Jev 避開共用 relay 的故障。
 # 題目＝jev-hook-backtest 的 B 臂：hook 現行 prompt 的判準段原文（「輸出單一 JSON」之前）＋一個 Noul 問句＋一個 Choice 問句。
-# 不承諾 Jev 判得跟主判官一樣準（Noul 機率、門檻 0.5）；只承諾「前兩層都掛時不讓事件停在 unavailable」。
+# Jev 用 Noul 機率與 0.5 門檻判定，精準度需獨立於主判官評估。
 # key 只在記憶體，不進 audit／stdout／例外訊息；error_class 只放固定字串。
 JEV_URL = "https://api.experientiallabs.ai/v1/systemone"
 JEV_MODEL = "jev-latest"
@@ -44,9 +44,6 @@ JEV_KIND_CRITERIA = {
   "unclear": "看不出是否會影響其他 memory",
 }
 MODEL_SUFFIXES = ("-extra-low", "-medium", "-low", "-high", "-xhigh", ":none", ":minimal", ":low", ":medium", ":high", ":xhigh", ":max")
-GEMINI_FLASH_MODEL_RE = re.compile(r"^gemini-[0-9]+(?:\.[0-9]+)*-(?:flash|hydrogen)(?:-(?:extra-low|medium|low|high|xhigh))?$")
-GEMINI_FLASH_MAGPIE_MODEL_RE = re.compile(r"^group/gemini-flash(?::(?:none|minimal|low|medium|high|xhigh|max))?$")
-GEMINI_HYDROGEN_MEMBER_RE = re.compile(r"^(?:(?:antigravity|google)/(?:models/)?)?gemini-4-hydrogen(?::(?:none|minimal|low|medium|high|xhigh|max))?$")
 FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.I | re.S)
 WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(\|[^\]]+)?\]\]")
 WORD_RE = re.compile(r"[a-z0-9]+")
@@ -126,32 +123,6 @@ def test_mode():
 
 def environment_path(name, default):
   return os.environ.get(name, default) if test_mode() else default
-
-
-def model_routing_path():
-  override = os.environ.get("CLAUDE_MODEL_ROUTING_FILE") if test_mode() else None
-  return Path(override).expanduser() if override else Path(__file__).resolve().parent.parent / "model-routing.env"
-
-
-def _read_routing_key(lines, key, pattern):
-  prefix = key + "="
-  values = [line[len(prefix):].strip() for line in lines if line.startswith(prefix)]
-  if len(values) != 1:
-    return ""
-  value = values[0]
-  if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-    value = value[1:-1]
-  return value if pattern.fullmatch(value) else ""
-
-
-def gemini_flash_model():
-  try:
-    lines = model_routing_path().read_text(encoding="utf-8").splitlines()
-  except OSError:
-    return ""
-  if any(line.startswith("GEMINI_FLASH_MAGPIE_MODEL=") for line in lines):
-    return _read_routing_key(lines, "GEMINI_FLASH_MAGPIE_MODEL", GEMINI_FLASH_MAGPIE_MODEL_RE)
-  return _read_routing_key(lines, "GEMINI_FLASH_MODEL", GEMINI_FLASH_MODEL_RE)
 
 
 def validate_runtime_fd(fd, error_class, max_links=1):
@@ -290,7 +261,7 @@ def model_config(mode):
         key = line.split("=", 1)[1].strip()
         break
   default_model = "groq-qwen-3.8-27b"
-  fallback_model = environment_path("MEMORY_RIPPLE_FALLBACK_MODEL", gemini_flash_model())
+  fallback_model = environment_path("MEMORY_RIPPLE_FALLBACK_MODEL", "")
   return {
     "fallback_model": fallback_model,
     "url": environment_path("MEMORY_RIPPLE_GEMINI_URL", "http://127.0.0.1:8317/v1/chat/completions"),
@@ -319,8 +290,6 @@ def compatible_model(requested, returned):
   if requested == "gemini-3.5-flash-low" and returned == "gemini-default":
     return True
   if requested == "groq-qwen-3.8-27b" and returned == "qwen/qwen3.8-27b":
-    return True
-  if GEMINI_FLASH_MAGPIE_MODEL_RE.fullmatch(requested) and GEMINI_HYDROGEN_MEMBER_RE.fullmatch(returned):
     return True
   for suffix in MODEL_SUFFIXES:
     if requested.endswith(suffix) and returned == requested[:-len(suffix)]:
@@ -830,7 +799,7 @@ def gemini(data):
     if fallback_result.get("status") == "judged":
       fallback_result["fallback_used"] = True
       result = fallback_result
-  # 最後一層：主判官與 Gemini fallback 都沒得到 judged 才試 Jev；Jev 也失敗時 result 維持原本的 unavailable
+  # 若 Jev 也無法判定，保留主判官的結果，讓呼叫端取得原始失敗原因。
   if result.get("status") != "judged":
     jev_result = judge_jev(data)
     if jev_result is not None:

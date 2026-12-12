@@ -95,6 +95,13 @@
 4. 記憶波及長尾清查（僅含記憶庫 `~/.claude/memory/` 之環境或指定記憶檔適用）：日常 `memory-ripple` 與每日 `memory-audit` M-1 僅檢視詞界 BM25 日常配額內的前段檔案（最多 6 張葉檔＋2 張索引，於 `--with-scores` 標為 `daily`）；完整版改跑 `bash ~/.claude/hooks/memory-ripple.sh --siblings --with-scores <記憶檔絕對路徑>`（輸出四欄 `<分數>\t<leaf|index>\t<daily|tail>\t<絕對路徑>`；若未指定單檔，則取 `~/.claude/logs/memory-ripple-audit.jsonl` 近 30 天 `.fired == true` 的 `.file` 去重後，先以 `find ~/.claude/memory -name "<file>" -not -path '*/archive/*' -not -path '*/.health-reports/*' | head -1` 解析出完整絕對路徑再逐檔執行），不設配額截斷上限，專注檢查第 3 欄為 `tail`（超出日常 6 葉＋2 索引配額）的正分長尾候選是否仍把已推翻的舊前提當成現行有效而漏未更新；明標日期的歷史敘述不列，只產出候選清單（附 `檔名:行號`、BM25 分數、重現指令與建議修法）、不自動改寫任何記憶檔。
 5. 測試套組逐檔／逐測試耗時量測（按需，排查慢測試或評估測試重構提速時使用；Vitest v3+ 適用）：先以 `/usr/bin/time -p` 量一次預設並行全套基線（記 wall 與 `user + sys`），再於 repo 外的暫存目錄放一個最小 Vitest custom reporter（在 `onTestModuleEnd(testModule)` 讀取 `testModule.diagnostic()` 的 `setupDuration`／`collectDuration`／`duration` 與每條非 skipped 測試的 `diagnostic()?.duration`，各印一行 `file_ms <setup+collect+max(0, duration-inTests)> <relativeModuleId>` 與 `test_ms <ms> <relativeModuleId> > <fullName>`），用 `--no-file-parallelism` 不並行跑一輪避免多 worker 互搶 CPU 汙染毫秒數；大型套組優先走 `cloud-sandbox` 外派執行，不在本機卡算力。彙整時把 `file_ms`（檔案環境與 setup 準備）與 `test_ms`（測試本體）拆開排序，先區分「純邏輯測試誤掛重環境（如 jsdom／整套 setup）」、「真實計時器空等」與「語料庫大計算量」三類瓶頸，對候選超標檔補跑 3 輪取中位數確認，只產出排行榜與處置建議、不直接改碼。
 
+6. **測試冗餘盤點**（JS/TS＋Stryker，排除端對端測試）：
+   1. **圈定範圍**：記錄受檢 commit、runner 與版本、單元／整合測試清單和變異來源。使用臨時 worktree 或副本，沿用 `mutation-testing` 的基線與 Stryker 執行路徑。如果用零安裝路徑，就在跑之前核對 Stryker 與 runner 版本相容。原本測試要全綠；沒納入擬刪測試所保護的來源和行為，就只能報該範圍的觀察。盤點僅取證，編輯限於隔離副本的暫時複驗。
+   2. **建案例級矩陣**：用 JSON reporter、`coverageAnalysis: "perTest"`、`disableBail: true`，關閉增量重用，以同一設定和變異範圍跑兩輪。Vitest 若透過間接入口觸及受檢程式，核對 `vitest.related` 是否漏選案例。從 `files[來源路徑].mutants[]` 取 `killedBy`，對照 `testFiles[測試路徑].tests[]` 取所有殺手；`coveredBy` 只表示執行到變異。矩陣每筆保留來源路徑、位置、變異器、替換內容、狀態和殺手清單，含無殺手的變異；用這些來源欄位（除狀態與殺手）及測試檔＋完整案例名跨輪比對，遇到同名先能唯一辨認才採用。列出兩輪不一致、無可用 ID、存活和執行錯誤等缺口。接手證據只採兩輪一致且可確認是預期斷言失敗的 kill。遇逾時、崩潰、載入或 setup／teardown 失敗，從接手證據排除；JSON 無法確認原因時，用隔離重播的 runner 診斷確認。
+   3. **選保留組**：先保留唯一殺手與有獨立契約的守門案例。零 kill 的測試一律標「無法判定」並保留，包括只有 `coveredBy` 的情況。其餘用 runner 基準的逐測試耗時做加權集合覆蓋，每步挑每單位時間能補最多未接手變異的測試；沒有可靠耗時就用等權並註明。對每個擬刪案例列原有 kill，逐筆找到保留組的具名保留測試；有一筆缺接手或有未涵蓋的斷言，就先保留。這讓只差一個斷言、保護舊功能不復活、依賴順序等案例能留下證據再判。
+   4. **複驗擬刪批次**：在副本中將實際提報的候選整批同時移除，沿原 runner 設定與變異範圍重跑 Stryker，確認 baseline 的每個 kill 都有具名保留測試，且每個列出的接手關係都出現在重跑報告。保留案例再做亂序與逐支獨立執行，查共享 fixture 和先後相依。如果範圍、接手或順序驗證失敗，就縮小候選批次後整批重驗，或報缺口而保留。暫時變更與產物移回原位或清出副本，以 `git status --short` 核對乾淨的基準仍乾淨。
+   5. **只交待拍板**：判定表附矩陣位置、受檢範圍、兩輪統計及「無法判定」清單。待拍板逐筆寫 `擬刪測試（檔名:行號、案例名、斷言）｜原有變異（位置、變異器、替換）｜具名保留測試（檔名:行號、案例名、接手斷言）｜整批及獨立複驗收據`，供 `implement` 的「刪／併／下移既有測試護欄」逐條對照。候選為空就寫明。受檢 repo 不改碼、不 commit。
+
 ## 全庫設計與一致性檢查
 
 只在 `/deep-check` 選中本項時執行；它是按需健檢，不接評分、修復 loop 或自動改碼。檢查範圍由本次選定的原始碼與專案契約決定，包含未變更碼；一般 PR 審查的範圍不變。

@@ -13,7 +13,7 @@ export const meta = {
 
 const RUN_DIR = '__RUN_DIR__'
 const CLI_PATH = '__SKILL_DIR__/scripts/cli.mjs' // e.g. $HOME/.claude/skills/multi-qa/scripts/cli.mjs (expanded by caller)
-const CLI = `bun ${CLI_PATH} --state ${RUN_DIR}/server.json`
+const CLI = `node ${CLI_PATH} --state ${RUN_DIR}/server.json`
 const APP_NAME = '__APP_NAME__'
 const STUB_IGNORE_NOTE = '__STUB_IGNORE_NOTE__' // e.g. "Ignore expected HTTP 501 stub endpoints unless UI crashes"
 const PERSONAS = [] // Fill with { id, summary, mission } per personas.json entry: summary <- profile, mission <- goal (goal names the entities to watch)

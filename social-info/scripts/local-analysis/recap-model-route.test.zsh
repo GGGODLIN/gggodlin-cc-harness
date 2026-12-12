@@ -20,7 +20,7 @@ keys="$fixture/keys.env"
 relay_url='http://127.0.0.1:8317'
 relay_token='fixture-relay-token'
 models="$fixture/gpt-models.env"
-primary='group/gemini-flash:high'
+primary='fixture-primary'
 sol='fixture-sol(high)[1m]'
 checks=0
 failures=0
@@ -169,14 +169,14 @@ run_case() {
   local label="$1" vendor="$2" base="$3"
   local capture="$fixture/$label.capture" out="$fixture/$label.out" log="$fixture/$label.log"
   env -i HOME="$HOME" PATH="$PATH" RECAP_PROJECTS_ROOT="$projects" RECAP_CLAUDE_BIN="$fake" RECAP_KEYS_FILE="$keys" RECAP_GPT_MODELS_FILE="$models" RECAP_OUT_DIR="$out" RECAP_LOG_DIR="$log" RECAP_DATE=2026-09-08 RECAP_WINDOW_END='2026-10-21T10:00:00+05:30' RECAP_CAPTURE_FILE="$capture" EXPECTED_RELAY_TOKEN="$relay_token" CC_VENDOR="$vendor" ANTHROPIC_BASE_URL="$base" ANTHROPIC_AUTH_TOKEN='fixture-parent-token' ANTHROPIC_API_KEY='fixture-parent-api-key' bash "$script"
-  assert_line "$capture" "model=$primary"
+  assert_line "$capture" "model=$sol"
   assert_line "$capture" 'cc_vendor=headless-channel'
   assert_line "$capture" "base_url=$relay_url"
   assert_line "$capture" 'auth_matches_fixture=yes'
   assert_line "$capture" 'api_key_set='
-  assert_line "$capture" "anthropic_model=$primary"
-  assert_line "$capture" "opus=$primary"
-  assert_line "$capture" "subagent=$primary"
+  assert_line "$capture" "anthropic_model=$sol"
+  assert_line "$capture" "opus=$sol"
+  assert_line "$capture" "subagent=$sol"
   assert_line "$capture" 'go_available=yes'
   assert_line "$out/2026-09-08-recap.md" '# Daily Recap fixture'
   assert_window_prompt "$capture"
@@ -613,7 +613,7 @@ while (($#)); do
   esac
 done
 printf '%s\n' "$model" >> "$RECAP_MODELS_LOG"
-if [[ "$model" == "group/gemini-flash:high" ]]; then
+if [[ "$model" == "$RECAP_FAIL_MODEL" ]]; then
   printf 'primary transient failure\n' >&2
   exit 1
 fi
@@ -626,7 +626,7 @@ fb_log="$fixture/fb.log"
 fb_models="$fixture/fb.models"
 mkdir -p "$fb_out" "$fb_log"
 set +e
-env -i HOME="$HOME" PATH="$PATH" RECAP_PROJECTS_ROOT="$projects" RECAP_CLAUDE_BIN="$fallback_fake" RECAP_KEYS_FILE="$keys" RECAP_GPT_MODELS_FILE="$models" RECAP_OUT_DIR="$fb_out" RECAP_LOG_DIR="$fb_log" RECAP_DATE=2026-09-08 RECAP_MODELS_LOG="$fb_models" CC_VENDOR=gpt ANTHROPIC_BASE_URL='https://parent.invalid/gpt' bash "$script" >/dev/null 2>"$fixture/fb.err"
+env -i HOME="$HOME" PATH="$PATH" RECAP_PROJECTS_ROOT="$projects" RECAP_CLAUDE_BIN="$fallback_fake" RECAP_KEYS_FILE="$keys" RECAP_GPT_MODELS_FILE="$models" RECAP_OUT_DIR="$fb_out" RECAP_LOG_DIR="$fb_log" RECAP_DATE=2026-09-08 RECAP_MODELS_LOG="$fb_models" RECAP_PRIMARY_MODEL="$primary" RECAP_FAIL_MODEL="$primary" CC_VENDOR=gpt ANTHROPIC_BASE_URL='https://parent.invalid/gpt' bash "$script" >/dev/null 2>"$fixture/fb.err"
 fb_status=$?
 set -e
 assert_status fallback-sol "$fb_status" 0
@@ -635,6 +635,18 @@ assert_log_has "$fb_log/local-analysis-recap-2026-09-08.log" "falling back to $s
 ((++checks))
 if [[ "$(tr '\n' ',' < "$fb_models")" != "$primary,$sol," ]]; then
   print -ru2 -- "fallback model call sequence unexpected: $(cat "$fb_models")"
+  ((++failures))
+fi
+
+sol_failure_models="$fixture/sol-failure.models"
+set +e
+env -i HOME="$HOME" PATH="$PATH" RECAP_PROJECTS_ROOT="$projects" RECAP_CLAUDE_BIN="$fallback_fake" RECAP_KEYS_FILE="$keys" RECAP_GPT_MODELS_FILE="$models" RECAP_OUT_DIR="$fixture/sol-failure.out" RECAP_LOG_DIR="$fixture/sol-failure.log" RECAP_DATE=2026-09-08 RECAP_MODELS_LOG="$sol_failure_models" RECAP_FAIL_MODEL="$sol" CC_VENDOR=gpt ANTHROPIC_BASE_URL='https://parent.invalid/gpt' bash "$script" >/dev/null 2>"$fixture/sol-failure.err"
+sol_failure_status=$?
+set -e
+assert_status sol-failure-no-retry "$sol_failure_status" 1
+((++checks))
+if [[ "$(tr '\n' ',' < "$sol_failure_models")" != "$sol," ]]; then
+  print -ru2 -- 'default Sol failure must make exactly one model call'
   ((++failures))
 fi
 

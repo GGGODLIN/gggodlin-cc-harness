@@ -136,11 +136,11 @@ DigUp（原作者試用中，用一支小 wrapper 包起來、掃描範圍由私
 
 ### 需提供的介面
 
-兩件事：一支把架構 JSON 畫成前後對照圖的 CLI，以及一個能在瀏覽器裡顯示圖、讓使用者按核准或退回、並把結果寫成檔案的審批工具。`scripts/plannotator-review.mjs` 是後者的轉接器；沒有它們時，implement 的架構邊界關卡與 review-spec 的架構圖段落只能選「跳過」。
+兩個入口共用計畫頁產生器：review-spec 用計畫 JSON 產開工前計畫頁；implement 用計畫與回填 JSON 產做完後回填頁。兩者都能將頁面與收據交給 `scripts/plannotator-review.mjs` 開啟瀏覽器審閱。未接線時，review-spec 略過計畫頁；implement 的架構候選案只能選本次不產頁。
 
 ### 推薦工具
 
-Archify（產圖）＋ Plannotator（瀏覽器審批）
+SeeCode（計畫頁／回填頁）＋ Plannotator（瀏覽器審批）
 
 ## 瀏覽器自動化
 

@@ -1,20 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-SKILL=${AGENT_DISPATCH_SKILL:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/SKILL.md}
+TEST_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$TEST_DIR/contract-assertions.sh"
+SKILL=${AGENT_DISPATCH_SKILL:-$(cd "$TEST_DIR/../.." && pwd)/SKILL.md}
 text=$(<"$SKILL")
 ROOT=$(cd "$(dirname "$SKILL")/../.." && pwd)
 FAIL=0
 CHECKS=0
-
-require_text() {
-  local source=$1 pattern=$2
-  CHECKS=$((CHECKS + 1))
-  if ! command grep -Fq -- "$pattern" <<< "$source"; then
-    printf 'FAIL missing: %s\n' "$pattern" >&2
-    FAIL=$((FAIL + 1))
-  fi
-}
 
 require() {
   require_text "$text" "$1"
@@ -47,11 +40,7 @@ require '--agent` 搭配 `--recipe` 時，可再指定 `--model`／`--effort`'
 require '--launcher <name>'
 require 'launcher 不存在時不建 terminal，並指名缺哪一個'
 # 04 併入後 launcher 已可用；留著舊句會讓 main 把 Gemini 席回報成不可用。
-CHECKS=$((CHECKS + 1))
-if command grep -Fq -- 'Ticket 04 實作前不可用' <<< "$text"; then
-  printf 'FAIL stale: Ticket 04 實作前不可用\n' >&2
-  FAIL=$((FAIL + 1))
-fi
+forbid_text "$text" 'Ticket 04 實作前不可用'
 
 # 使用者當輪點名的 headless 呼叫照做並提醒映射；顧問建議與模糊授權不算點名。
 headless_named='如果使用者在當輪明確點名要用 `claude -p`、`codex exec` 這類 headless 呼叫，就照做'
@@ -148,14 +137,6 @@ done
 # runner 會引這條例外照舊跑 headless（回歸測試），GREEN runner 也指出它與 command 新路徑矛盾。
 unmigrated_now='尚未遷移的呼叫端既有路徑照舊（advisor 的原生 Fable Agent 與網頁 GPT Pro）'
 session_routing=$(<"$ROOT/skills/agent-dispatch/references/session-routing.md")
-forbid_text() {
-  local source=$1 pattern=$2
-  CHECKS=$((CHECKS + 1))
-  if command grep -Fq -- "$pattern" <<< "$source"; then
-    printf 'FAIL stale: %s\n' "$pattern" >&2
-    FAIL=$((FAIL + 1))
-  fi
-}
 for source in "$text" "$routing"; do
   require_text "$source" "$unmigrated_now"
   forbid_text "$source" '第二階段前的 pr-review'

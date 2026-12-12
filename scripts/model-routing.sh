@@ -6,7 +6,7 @@ KEY="${1:-}"
 FILE="${2:-$(dirname "$0")/../model-routing.env}"
 
 case "$KEY" in
-  GEMINI_FLASH_MODEL|GEMINI_FLASH_MAGPIE_MODEL) ;;
+  GEMINI_FLASH_MODEL) ;;
   *) exit 2 ;;
 esac
 [ -f "$FILE" ] || exit 1
@@ -23,12 +23,5 @@ elif [[ ${#VALUE} -ge 2 && "$VALUE" == \'*\' ]]; then
   VALUE="${VALUE:1:${#VALUE}-2}"
 fi
 
-case "$KEY" in
-  GEMINI_FLASH_MODEL)
-    [[ "$VALUE" =~ ^gemini-[0-9]+(\.[0-9]+)*-(flash|hydrogen)(-(extra-low|medium|low|high|xhigh))?$ ]] || exit 1
-    ;;
-  GEMINI_FLASH_MAGPIE_MODEL)
-    [[ "$VALUE" =~ ^group/gemini-flash(:(none|minimal|low|medium|high|xhigh|max))?$ ]] || exit 1
-    ;;
-esac
+[[ "$VALUE" =~ ^gemini-[0-9]+(\.[0-9]+)*-(flash|hydrogen)(-(extra-low|medium|low|high|xhigh))?$ ]] || exit 1
 printf '%s\n' "$VALUE"

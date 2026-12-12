@@ -59,6 +59,12 @@ if tool == "Bash":
   elif outcome != "completed":
     response[outcome] = "task-123" if outcome == "backgroundTaskId" else True
   payload["tool_response"] = response
+  # 官方 PostToolUseFailure 形狀：沒有 tool_response，錯誤放頂層 error／is_interrupt。
+  if outcome in ("failed-real", "failed-interrupt"):
+    payload["hook_event_name"] = "PostToolUseFailure"
+    payload.pop("tool_response")
+    payload["error"] = "Exit code 1\nboom"
+    payload["is_interrupt"] = outcome == "failed-interrupt"
 print(json.dumps(payload))
 PYEOF
   )
@@ -492,6 +498,84 @@ else
   echo "FAIL  security: traversal session 未寫入有效 JSON state"
   fail=1
 fi
+
+# 失敗後原樣重跑（PostToolUseFailure）：session-audit 實際案例的形狀。
+check_text() {
+  local name="$1" got="$2" want="$3"
+  if [[ "$got" == *"$want"* ]]; then
+    echo "PASS  $name"
+  else
+    echo "FAIL  $name (missing: $want)"
+    fail=1
+  fi
+}
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry known-bad: 失敗後原樣重跑又失敗 → 觸發" "$out" yes
+check_text "fail-retry: 事件名為 PostToolUseFailure" "$out" '"hookEventName": "PostToolUseFailure"'
+check_text "fail-retry: 使用失敗專用文案" "$out" '剛才已失敗過'
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+call Edit >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry known-good: 其間有 Edit 不觸發" "$out" no
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl')
+check "fail-retry known-good: 失敗後重跑成功不當重複驗證" "$out" no
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+call Bash 'python3 aggregate.py usage.jsonl' >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry boundary: 失敗→成功→失敗 不觸發（成功清掉失敗紀錄）" "$out" no
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry boundary: 同一變動世代只提醒一次" "$out" no
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-interrupt >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry boundary: is_interrupt 不記為失敗" "$out" no
+
+reset_state
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+out=$(call Bash 'python3 aggregate.py other.jsonl' '' failed-real)
+check "fail-retry known-good: 不同指令失敗不觸發" "$out" no
+
+reset_state
+call Bash 'git status --short --branch' '' failed-real >/dev/null
+out=$(call Bash 'git status --short --branch' '' failed-real)
+check "fail-retry boundary: 純查詢指令失敗重跑豁免" "$out" no
+
+reset_state
+call Bash 'npm test' >/dev/null
+call Bash 'npm test' '' failed-real >/dev/null
+out=$(call Bash 'npm test')
+check "fail-retry regression: 失敗紀錄不重置成功路徑的重跑提醒" "$out" yes
+check_text "fail-retry regression: 成功路徑維持原文案" "$out" '已跑過'
+
+reset_state
+mkdir -p "$STATE_DIR"
+printf '{"mut":0,"cmds":{},"fails":["bad"]}' > "$(hashed_state_path "$SID")"
+call Bash 'python3 aggregate.py usage.jsonl' '' failed-real >/dev/null
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry lifecycle: 壞掉的 fails 欄位重建後照常運作" "$out" yes
+
+reset_state
+mkdir -p "$STATE_DIR"
+printf '{"mut":0,"cmds":{},"fails":{"%s":{"mut":"x","n":null}}}' \
+  "$(python3 -c 'import hashlib;print(hashlib.sha1(b"python3 aggregate.py usage.jsonl").hexdigest()[:16])')" \
+  > "$(hashed_state_path "$SID")"
+out=$(call Bash 'python3 aggregate.py usage.jsonl' '' failed-real)
+check "fail-retry lifecycle: 壞掉的單筆失敗紀錄當首次失敗" "$out" no
 
 [[ "$fail" == 0 ]] || exit "$fail"
 printf '%s\n' REPEAT_VERIFY_CONTRACT_PASS

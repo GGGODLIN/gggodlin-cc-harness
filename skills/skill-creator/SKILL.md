@@ -70,7 +70,7 @@ Follow Steps 1–6 in order, skipping only when clearly inapplicable:
    - Write `SKILL.md` in imperative/infinitive form.
    - **Frontmatter**: `name` and `description` are the sole router-read trigger fields; put every trigger and exclusion in `description` (keep any body When-to-use mirror in sync per 本地規範 #12 or omit it). Classify any optional frontmatter field per Frontmatter field classes above.
 5. **Package** (external distribution only): 個人單機 skill **預設跳過**（走 config repo git，避免殘留 stale `.skill` 檔）；僅對外分發時跑 `scripts/package_skill.py <path/to/skill-folder> [./dist]`（先自動驗證再打包，跳過不算漏步驟）。
-6. **Iterate**: Observe real-task struggles, plan updates, and follow the RED → GREEN → REFACTOR behavior validation below (GREEN owns the first text change; mechanical edits use the three deterministic checks instead).
+6. **Iterate**: Observe real-task struggles, plan updates, and follow the RED → GREEN → REFACTOR behavior validation below (GREEN owns the first text change; mechanical edits use the three deterministic checks instead). Before finalizing a rule or prompt change, prefer backtesting against historical sessions or recent real tasks rather than relying solely on wording edits or synthetic mocks.
 
 ### RED → GREEN → REFACTOR：行為驗證
 

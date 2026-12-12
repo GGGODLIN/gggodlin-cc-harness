@@ -261,7 +261,6 @@ sys.stdout.write(chosen if chosen.endswith("\n") else chosen + "\n")
 }
 
 run_recap() {
-  local primary_model="${RECAP_PRIMARY_MODEL:-group/gemini-flash:high}"
   local sol_model=''
   if [[ -z "$PARENT_CC_VENDOR" && -z "$PARENT_ANTHROPIC_BASE_URL" ]]; then
     (
@@ -300,6 +299,7 @@ run_recap() {
     printf 'recap route: GPT_SOL missing from %s\n' "$GPT_MODELS_FILE" >&2
     return 1
   fi
+  local primary_model="${RECAP_PRIMARY_MODEL:-$sol_model}"
   local CLIPROXY_BASE_URL=''
   local CLIPROXY_KEY_CC=''
   local key value
@@ -353,6 +353,9 @@ run_recap() {
   if [[ "$rc" -eq 0 ]]; then
     cat "$attempt_out"
     return 0
+  fi
+  if [[ "$primary_model" == "$sol_model" ]]; then
+    return "$rc"
   fi
   printf 'recap route: primary model %s failed (exit %s), falling back to %s\n' "$primary_model" "$rc" "$sol_model" >&2
   : > "$attempt_out"

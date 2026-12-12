@@ -17,14 +17,13 @@ const replaceUnique = (source, marker, replacement) => {
   return updated
 }
 
-const createAdapterCopy = async (home, trialRoot, archifyTrialRoot, identity, timeoutMs) => {
+const createAdapterCopy = async (home, trialRoot, receiptTrialRoot, identity, timeoutMs) => {
   let source = await readFile(scriptPath, 'utf8')
   source = replaceUnique(source, "join(homedir(), 'Desktop/projects/.claude/trials/plannotator-visual-gate')", JSON.stringify(trialRoot))
-  source = replaceUnique(source, "join(homedir(), 'Desktop/projects/.claude/trials/archify-visual-gate')", JSON.stringify(archifyTrialRoot))
+  source = replaceUnique(source, "join(homedir(), '.claude/plannotator-review/artifacts')", JSON.stringify(join(receiptTrialRoot, 'artifacts')))
   source = replaceUnique(source, "'v0.27.8'", JSON.stringify(identity.release))
   source = replaceUnique(source, "'b381ecbe1200b07db8c050715c0f2c035a44b73a'", JSON.stringify(identity.tagCommit))
   source = replaceUnique(source, "'plannotator 0.27.8'", JSON.stringify(identity.versionOutput))
-  source = replaceUnique(source, "'a4065941f12be7967436261d9934784e381d423c'", JSON.stringify('a'.repeat(40)))
   if (timeoutMs !== undefined) source = replaceUnique(source, '30 * 60 * 1000', String(timeoutMs))
   const adapterPath = join(home, 'adapter-copy.mjs')
   await writeFile(adapterPath, source, { mode: 0o700, flag: 'wx' })
@@ -32,11 +31,10 @@ const createAdapterCopy = async (home, trialRoot, archifyTrialRoot, identity, ti
   return adapterPath
 }
 
-const createProductionBoundaryCopy = async (home, trialRoot, archifyTrialRoot) => {
+const createProductionBoundaryCopy = async (home, trialRoot, receiptTrialRoot) => {
   let source = await readFile(scriptPath, 'utf8')
   source = replaceUnique(source, "join(homedir(), 'Desktop/projects/.claude/trials/plannotator-visual-gate')", JSON.stringify(trialRoot))
-  source = replaceUnique(source, "join(homedir(), 'Desktop/projects/.claude/trials/archify-visual-gate')", JSON.stringify(archifyTrialRoot))
-  source = replaceUnique(source, "'a4065941f12be7967436261d9934784e381d423c'", JSON.stringify('a'.repeat(40)))
+  source = replaceUnique(source, "join(homedir(), '.claude/plannotator-review/artifacts')", JSON.stringify(join(receiptTrialRoot, 'artifacts')))
   const adapterPath = join(home, 'production-boundary-copy.mjs')
   await writeFile(adapterPath, source, { mode: 0o700, flag: 'wx' })
   await chmod(adapterPath, 0o700)
@@ -56,7 +54,7 @@ const writeOwned = async (path, value, mode = 0o600) => {
 const createFixture = async (kind, { timeoutMs } = {}) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'plannotator-review-home-')))
   const trialRoot = join(home, 'Desktop/projects/.claude/trials/plannotator-visual-gate')
-  const archifyTrialRoot = join(home, 'Desktop/projects/.claude/trials/archify-visual-gate')
+  const receiptTrialRoot = join(home, 'Desktop/projects/.claude/trials/receipt-gate')
   const toolRoot = join(trialRoot, 'tool')
   const binaryPath = join(toolRoot, 'plannotator-darwin-arm64')
   const reviewsRoot = join(trialRoot, 'reviews')
@@ -103,33 +101,28 @@ process.exitCode = process.env.FAKE_EXIT === undefined ? result.decision === 'ap
   await mkdir(reviewsRoot, { recursive: true, mode: 0o700 })
   await chmod(reviewsRoot, 0o700)
 
-  const outputRoot = join(archifyTrialRoot, 'artifacts', `${kind}-fixture`)
+  const outputRoot = join(receiptTrialRoot, 'artifacts', `${kind}-fixture`)
   await mkdir(outputRoot, { recursive: true, mode: 0o700 })
   await chmod(outputRoot, 0o700)
-  const artifactPath = join(outputRoot, kind === 'actual-delta' ? 'delta.html' : 'artifact.html')
+  const artifactPath = join(outputRoot, 'artifact.html')
   const artifactBytes = Buffer.from(`<!DOCTYPE html><title>${kind}</title>\n`)
   await writeOwned(artifactPath, artifactBytes)
   const receiptPath = join(outputRoot, 'receipt.json')
   const receipt = {
     schemaVersion: 1,
     ok: true,
-    mode: kind,
-    type: kind === 'actual-delta' ? 'architecture' : 'workflow',
-    pinnedSha: 'a'.repeat(40),
+    producer: 'seecode-intent',
+    mode: kind === 'actual-delta' ? 'built' : 'intent',
+    type: 'plan',
+    status: kind === 'actual-delta' ? 'built' : 'proposed',
+    proofLevel: 'authored',
     outputRoot,
     artifact: artifactPath,
-    archify: {
-      ok: true,
-      command: kind === 'actual-delta' ? 'compare' : 'deliver',
-      type: kind === 'actual-delta' ? 'architecture' : 'workflow',
-      artifact: { bytes: artifactBytes.length },
-    },
+    artifacts: { page: { path: artifactPath, bytes: artifactBytes.length } },
     receipt: receiptPath,
   }
   if (kind === 'intent') {
-    receipt.status = 'proposed'
     receipt.intent = { status: 'proposed', proofLevel: 'authored' }
-    receipt.proofLevel = 'authored'
   } else {
     const repoRoot = join(home, 'repo')
     await mkdir(repoRoot, { recursive: true, mode: 0o700 })
@@ -141,14 +134,12 @@ process.exitCode = process.env.FAKE_EXIT === undefined ? result.decision === 'ap
     spawnSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: repoRoot })
     const headSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).stdout.trim()
     receipt.repoRoot = repoRoot
-    receipt.headSha = headSha
-    receipt.repository = { headSha, cleanBefore: true, cleanAfter: true }
-    receipt.artifacts = { delta: { path: artifactPath, bytes: artifactBytes.length } }
+    receipt.head_sha = headSha
   }
   await writeOwned(receiptPath, JSON.stringify(receipt) + '\n')
-  const adapterPath = await createAdapterCopy(home, trialRoot, archifyTrialRoot, identity, timeoutMs)
+  const adapterPath = await createAdapterCopy(home, trialRoot, receiptTrialRoot, identity, timeoutMs)
   adapterCopies.set(home, adapterPath)
-  return { home, kind, receiptPath, artifactPath, invocationLog, adapterPath, headSha: receipt.headSha }
+  return { home, kind, receiptPath, artifactPath, invocationLog, adapterPath, headSha: receipt.head_sha }
 }
 
 test('intent and actual-delta use one public adapter interface to invoke the pinned fake binary', async () => {
@@ -163,6 +154,7 @@ test('intent and actual-delta use one public adapter interface to invoke the pin
       const normalized = JSON.parse(result.stdout)
       assert.equal(normalized.reviewKind, fixture.kind)
       assert.equal(normalized.decision, 'approved')
+      assert.equal(normalized.transition, fixture.kind === 'intent' ? 'intent-accepted' : 'accepted')
       assert.equal(normalized.feedback, null)
       assert.equal(normalized.feedbackBytes, 0)
       const invocation = JSON.parse((await readFile(fixture.invocationLog, 'utf8')).trim())
@@ -203,8 +195,8 @@ test('production adapter reaches the fixed runtime boundary instead of temp HOME
   const fixture = await createFixture('intent')
   try {
     const fixedMissingRoot = join(fixture.home, 'fixed-missing-runtime')
-    const archifyTrialRoot = join(fixture.home, 'Desktop/projects/.claude/trials/archify-visual-gate')
-    const adapterPath = await createProductionBoundaryCopy(fixture.home, fixedMissingRoot, archifyTrialRoot)
+    const receiptTrialRoot = join(fixture.home, 'Desktop/projects/.claude/trials/receipt-gate')
+    const adapterPath = await createProductionBoundaryCopy(fixture.home, fixedMissingRoot, receiptTrialRoot)
     adapterCopies.set(fixture.home, adapterPath)
     const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], {
       FAKE_INVOCATION_LOG: fixture.invocationLog,
@@ -318,21 +310,6 @@ test('rejects wrapper receipt symlinks and multiple links before launch', async 
   }
 })
 
-test('stale child receipt artifact sizes fail before launch', async () => {
-  const fixture = await createFixture('intent')
-  try {
-    const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-    receipt.archify.artifact.bytes += 1
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /artifact|size|child/i)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
 test('rejects artifact hard links before launch', async () => {
   const fixture = await createFixture('intent')
   try {
@@ -386,48 +363,6 @@ test('intent requires proposed authored wrapper proof', async () => {
     } finally {
       await rm(fixture.home, { recursive: true, force: true })
     }
-  }
-})
-
-test('actual-delta requires the delta artifact size binding', async () => {
-  const fixture = await createFixture('actual-delta')
-  try {
-    const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-    receipt.artifacts.delta.bytes += 1
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, fixture.headSha], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /artifact|size|binding/i)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
-test('actual-delta requires artifacts.delta to equal the reviewed artifact', async () => {
-  const fixture = await createFixture('actual-delta')
-  try {
-    const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-    receipt.artifacts.delta.path = join(fixture.home, 'wrong-delta.html')
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, fixture.headSha], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /delta|artifact/i)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
-test('actual-delta requires the expected final head SHA before launch', async () => {
-  const fixture = await createFixture('actual-delta')
-  try {
-    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, 'b'.repeat(40)], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /head/i)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
   }
 })
 
@@ -844,16 +779,23 @@ test('child signals are normalized as gate-error', async () => {
   }
 })
 
-test('forged receipts without a safe-wrapper child receipt fail before launch', async () => {
+test('a receipt from another producer fails before launch', async () => {
   const fixture = await createFixture('intent')
   try {
+    const args = ['intent', fixture.receiptPath]
+    const env = { FAKE_INVOCATION_LOG: fixture.invocationLog }
+    const approved = runAdapter(fixture.home, args, env)
+    assert.equal(approved.status, 0, approved.stderr)
+    const invocations = await readFile(fixture.invocationLog, 'utf8')
+    assert.equal(JSON.parse(invocations).args[1], fixture.artifactPath)
+
     const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-    delete receipt.archify
+    receipt.producer = 'another-producer'
     await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
+    const result = runAdapter(fixture.home, args, env)
     assert.equal(result.status, 2)
-    assert.match(result.stderr, /wrapper|Archify|child receipt/i)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
+    assert.match(result.stderr, /receipt producer must be seecode-intent/)
+    assert.equal(await readFile(fixture.invocationLog, 'utf8'), invocations)
   } finally {
     await rm(fixture.home, { recursive: true, force: true })
   }
@@ -984,26 +926,39 @@ test('adapter receipt of each mode carries exactly the bound fields', async () =
   }
 })
 
-const toSeecodeIntentReceipt = async fixture => {
-  const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-  const page = await readFile(fixture.artifactPath)
-  delete receipt.archify
-  delete receipt.pinnedSha
-  receipt.producer = 'seecode-intent'
-  receipt.type = 'plan'
-  receipt.artifacts = { page: { path: fixture.artifactPath, bytes: page.length } }
-  return receipt
-}
-
-test('seecode-intent receipts release intent without an Archify child receipt', async () => {
+test('seecode-intent receipts cannot authorize actual-delta', async () => {
   const fixture = await createFixture('intent')
   try {
-    await writeFile(fixture.receiptPath, JSON.stringify(await toSeecodeIntentReceipt(fixture)) + '\n')
-    const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
+    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, 'a'.repeat(40)], { FAKE_INVOCATION_LOG: fixture.invocationLog })
+    assert.equal(result.status, 2)
+    assert.match(result.stderr, /review kind does not match wrapper receipt/)
+    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true })
+  }
+})
+
+test('actual-delta approves the SeeCode built page and persists its receipt at the final head', async () => {
+  const fixture = await createFixture('actual-delta')
+  try {
+    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, fixture.headSha], { FAKE_INVOCATION_LOG: fixture.invocationLog })
     assert.equal(result.status, 0, result.stderr)
     const normalized = JSON.parse(result.stdout)
+    assert.equal(normalized.reviewKind, 'actual-delta')
     assert.equal(normalized.decision, 'approved')
-    assert.equal(normalized.transition, 'intent-accepted')
+    assert.equal(normalized.transition, 'accepted')
+    assert.equal(normalized.sourceReceipt.path, fixture.receiptPath)
+    assert.equal(normalized.artifact.path, fixture.artifactPath)
+    assert.equal(normalized.headSha, fixture.headSha)
+    assert.deepEqual(normalized.repository, {
+      expectedHeadSha: fixture.headSha,
+      headBefore: fixture.headSha,
+      headAfter: fixture.headSha,
+      cleanBefore: true,
+      cleanAfter: true,
+    })
+    assert.equal(normalized.receipt, join(dirname(normalized.result.path), 'receipt.json'))
+    assert.deepEqual(JSON.parse(await readFile(normalized.receipt, 'utf8')), normalized)
     const invocation = JSON.parse((await readFile(fixture.invocationLog, 'utf8')).trim())
     assert.equal(invocation.args[1], fixture.artifactPath)
   } finally {
@@ -1011,109 +966,75 @@ test('seecode-intent receipts release intent without an Archify child receipt', 
   }
 })
 
-test('seecode-intent receipts still block on annotated feedback', async () => {
-  const fixture = await createFixture('intent')
-  try {
-    await writeFile(fixture.receiptPath, JSON.stringify(await toSeecodeIntentReceipt(fixture)) + '\n')
-    const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], {
-      FAKE_INVOCATION_LOG: fixture.invocationLog,
-      FAKE_DECISION: 'annotated',
-      FAKE_FEEDBACK: '入口放錯地方',
-    })
-    assert.equal(result.status, 1, result.stderr)
-    const normalized = JSON.parse(result.stdout)
-    assert.equal(normalized.transition, 'classification-required')
-    assert.equal(normalized.feedback, '入口放錯地方')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
-test('seecode-intent receipts cannot authorize actual-delta', async () => {
-  const fixture = await createFixture('actual-delta')
-  try {
-    const receipt = await toSeecodeIntentReceipt(fixture)
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, fixture.headSha], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /only be reviewed as intent/)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
-test('seecode-intent receipts must bind the page artifact before launch', async () => {
-  const fixture = await createFixture('intent')
-  try {
-    const receipt = await toSeecodeIntentReceipt(fixture)
-    receipt.artifacts.page.bytes += 1
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const stale = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(stale.status, 2)
-    assert.match(stale.stderr, /does not bind its page artifact/)
-    delete receipt.artifacts
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const missing = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(missing.status, 2)
-    assert.match(missing.stderr, /does not bind its page artifact/)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
-test('seecode-intent receipts still require proposed authored proof', async () => {
-  const fixture = await createFixture('intent')
-  try {
-    const receipt = await toSeecodeIntentReceipt(fixture)
-    receipt.status = 'accepted'
-    await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /proposed and authored/)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-  } finally {
-    await rm(fixture.home, { recursive: true, force: true })
-  }
-})
-
-test('omitted archify artifact bytes or missing archify.artifact fail before launch', async () => {
-  // BUG-28: deleting archify.artifact.bytes previously bypassed size binding; missing archify.artifact threw TypeError
-  for (const mutate of [
-    receipt => { delete receipt.archify.artifact.bytes },
-    receipt => { delete receipt.archify.artifact },
-  ]) {
-    const fixture = await createFixture('intent')
-    try {
-      const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-      mutate(receipt)
-      await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-      const result = runAdapter(fixture.home, ['intent', fixture.receiptPath], { FAKE_INVOCATION_LOG: fixture.invocationLog })
-      assert.equal(result.status, 2)
-      assert.match(result.stderr, /Archify child receipt artifact size does not match/)
-      assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
-    } finally {
-      await rm(fixture.home, { recursive: true, force: true })
-    }
-  }
-})
-
-test('actual-delta omitting artifacts.delta.bytes fails before launch', async () => {
-  // BUG-29: deleting artifacts.delta.bytes previously bypassed delta size binding
+test('actual-delta rejects a SeeCode built receipt for a different head before review', async () => {
   const fixture = await createFixture('actual-delta')
   try {
     const receipt = JSON.parse(await readFile(fixture.receiptPath, 'utf8'))
-    delete receipt.artifacts.delta.bytes
+    const args = ['actual-delta', fixture.receiptPath, fixture.headSha]
+    const env = { FAKE_INVOCATION_LOG: fixture.invocationLog }
+    const approved = runAdapter(fixture.home, args, env)
+    assert.equal(approved.status, 0, approved.stderr)
+    const invocations = await readFile(fixture.invocationLog, 'utf8')
+    assert.equal(JSON.parse(invocations).args[1], fixture.artifactPath)
+
+    receipt.head_sha = `${fixture.headSha[0] === '0' ? '1' : '0'}${fixture.headSha.slice(1)}`
     await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
-    const result = runAdapter(fixture.home, ['actual-delta', fixture.receiptPath, fixture.headSha], { FAKE_INVOCATION_LOG: fixture.invocationLog })
+    const result = runAdapter(fixture.home, args, env)
     assert.equal(result.status, 2)
-    assert.match(result.stderr, /does not bind its delta artifact/)
-    assert.equal(await readFile(fixture.invocationLog, 'utf8').catch(() => ''), '')
+    assert.match(result.stderr, /actual-delta receipt head does not match expected head/)
+    assert.equal(await readFile(fixture.invocationLog, 'utf8'), invocations)
   } finally {
     await rm(fixture.home, { recursive: true, force: true })
   }
 })
+
+test('adapter, SeeCode producer and hook use the same receipt root', async () => {
+  const [adapter, producer, hook] = await Promise.all([
+    readFile(scriptPath, 'utf8'),
+    readFile(new URL('./seecode-intent.mjs', import.meta.url), 'utf8'),
+    readFile(new URL('../hooks/plannotator-adapter-gate.py', import.meta.url), 'utf8'),
+  ])
+  const adapterRoot = adapter.match(/const productionReceiptRoot = join\(homedir\(\), '([^']+)'\)/)?.[1]
+  const producerRoot = producer.match(/const artifactsRoot = await ensureCanonicalDirectory\(join\(homeRoot, '([^']+)'\)\)/)?.[1]
+  const hookRoot = hook.match(/^PLANNOTATOR_RECEIPT_ROOT = Path\('([^']+)'\)/m)?.[1]
+  assert.equal(adapterRoot, '.claude/plannotator-review/artifacts')
+  assert.equal(producerRoot, adapterRoot)
+  assert.equal(hookRoot, join('~', adapterRoot))
+})
+
+for (const kind of ['intent', 'actual-delta']) {
+  test(`${kind} requires the SeeCode page path and byte count before launch`, async () => {
+    const fixture = await createFixture(kind)
+    try {
+      const args = kind === 'intent'
+        ? ['intent', fixture.receiptPath]
+        : ['actual-delta', fixture.receiptPath, fixture.headSha]
+      const env = { FAKE_INVOCATION_LOG: fixture.invocationLog }
+      const receiptText = await readFile(fixture.receiptPath, 'utf8')
+      const approved = runAdapter(fixture.home, args, env)
+      assert.equal(approved.status, 0, approved.stderr)
+      const invocations = await readFile(fixture.invocationLog, 'utf8')
+      assert.equal(JSON.parse(invocations).args[1], fixture.artifactPath)
+
+      for (const mutate of [
+        receipt => { receipt.artifacts.page.path = join(fixture.home, 'wrong-page.html') },
+        receipt => { receipt.artifacts.page.bytes += 1 },
+        receipt => { delete receipt.artifacts.page.bytes },
+        receipt => { delete receipt.artifacts },
+      ]) {
+        const receipt = JSON.parse(receiptText)
+        mutate(receipt)
+        await writeFile(fixture.receiptPath, JSON.stringify(receipt) + '\n')
+        const result = runAdapter(fixture.home, args, env)
+        assert.equal(result.status, 2)
+        assert.match(result.stderr, /does not bind its page artifact/)
+        assert.equal(await readFile(fixture.invocationLog, 'utf8'), invocations)
+      }
+    } finally {
+      await rm(fixture.home, { recursive: true, force: true })
+    }
+  })
+}
 
 test('null identity.json fails with pinned identity mismatch instead of TypeError', async () => {
   // BUG-30: JSON null in identity.json previously crashed with raw TypeError
@@ -1213,12 +1134,12 @@ test('hard-linked binary, root-equal outputRoot, and non-owner-only audit file f
     await rm(binFixture.home, { recursive: true, force: true })
   }
 
-  // 2) outputRoot equal to pinned archifyTrialRoot itself must fail closed
+  // 2) An outputRoot equal to the receipt root must fail closed.
   const rootFixture = await createFixture('intent')
   try {
-    const archifyRoot = join(rootFixture.home, 'Desktop/projects/.claude/trials/archify-visual-gate')
+    const receiptRoot = dirname(dirname(rootFixture.receiptPath))
     const receipt = JSON.parse(await readFile(rootFixture.receiptPath, 'utf8'))
-    receipt.outputRoot = archifyRoot
+    receipt.outputRoot = receiptRoot
     await writeFile(rootFixture.receiptPath, JSON.stringify(receipt) + '\n')
     const res = runAdapter(rootFixture.home, ['intent', rootFixture.receiptPath], { FAKE_INVOCATION_LOG: rootFixture.invocationLog })
     assert.equal(res.status, 2)

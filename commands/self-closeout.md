@@ -66,7 +66,7 @@ argument-hint: 不帶參數；範圍由 closeout-provenance.py --self-repos 決�
    node ~/.claude/scripts/diff-lint/diff-lint-new.mjs --repo <repo> --base <依上表> --files <本 session 動過的 TS 檔>
    ```
    腳本在獨立快照分別檢查基準版和現在版再相減，舊違規、搬動或改名的行不算，git 標為產生檔（`linguist-generated`）的檔案不查。它只查改動過的檔：改 A 檔讓沒改的 B 檔冒出的違規不會出現。讀最後一行 `DIFF_LINT_RESULT:`（沒有這一行就當 `skipped reason=no-result`）：
-   - `new=N`：逐條看 `file:line`，只修「違規寫法是本 session 新寫的」條目——收窄型別或在輸入端驗證，不加 `eslint-disable`（腳本忽略行內停用，照樣會報）；只改型別註記會讓檢查過、錯值照樣進來。以下只記筆數、不動：該行來自的 commit 不是本 session 自己 commit 的 SHA（同一台機器的 session 共用 git 作者，`git blame` 的作者名分不出來）；既有寫法只被本 session 改名或重新排版；內容是從被刪掉的檔搬來的。命中處 import 的是被 gitignore 的產生型別（codegen、`.next/types` 等）時，可能是快照少了產生檔造成的誤報，先核對再決定。改完同一指令重跑一次；只修這一輪，重跑仍有就照常往下收尾，剩餘條目進回報。改過的檔若不在白名單（例如稍早已 commit 的檔），重跑第 2 步讓它進白名單，再進第 3 步，否則修正會留在工作樹沒被提交。
+   - `new=N`：逐條看 `file:line`，只修「違規寫法是本 session 新寫的」條目——收窄型別或在輸入端驗證，不加 `eslint-disable`（腳本忽略行內停用，照樣會報）；禁止以 `as` 型別斷言（或只補 `: unknown` 卻保留 `as` 斷言）敷衍 `no-unsafe-assignment`——只改型別註記會讓檢查過、錯值照樣進來，若當下無法補真實輸入驗證就保留原狀進回報。以下只記筆數、不動：該行來自的 commit 不是本 session 自己 commit 的 SHA（同一台機器的 session 共用 git 作者，`git blame` 的作者名分不出來）；既有寫法只被本 session 改名或重新排版；內容是從被刪掉的檔搬來的。命中處 import 的是被 gitignore 的產生型別（codegen、`.next/types` 等）時，可能是快照少了產生檔造成的誤報，先核對再決定。改完同一指令重跑一次；只修這一輪，重跑仍有就照常往下收尾，剩餘條目進回報。改過的檔若不在白名單（例如稍早已 commit 的檔），重跑第 2 步讓它進白名單，再進第 3 步，否則修正會留在工作樹沒被提交。
    - `clean`／`skipped reason=<原因>`／`error reason=<原因>`：都不擋收尾，後兩者把原因寫進回報。
    - 結果行帶 `skipped_files`／`unchecked_files`／`unbaselined_files`／`generated_files`／`unmatched_files` 時，把筆數寫進回報（`unmatched_files` 表示 `--files` 有路徑沒對上改動檔，多半是基準選錯）；`files=0` 代表一檔都沒檢查到，回報寫「未掃（<原因>）」而不是 0。
 

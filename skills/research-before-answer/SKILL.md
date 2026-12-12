@@ -35,6 +35,7 @@ description: Use when answering a factual question about a named repo, package, 
 | X／Twitter 熱點或帳號探索 | 🔌 接線點：非官方內容抓取 — 見 WIRING.md |
 | 深度多輪研究 | `Skill(deep-research)` 或 `Workflow({name:"deep-research-paced"})` |
 
+如果需要 TikTok 資料，或 YouTube 逐字稿／留言、Reddit 單篇留言的既有路徑失敗，就在呼叫任何 Monid 接口前讀 [Monid 贈額與免費層](references/monid-opt-in.md) 的「免費層」段（0 元、免逐次詢問）。
 
 ### 搜尋 layer：同 query 配對 LCU Google SERP + WebSearch
 
@@ -74,6 +75,7 @@ main 與 `parallel-search` 受 `~/.claude/hooks/websearch-parallel-enforce.sh` �
 - **未知不是反證**：無證據不能改寫成「因此不選 X」，僅原位標「未驗證（不得影響判斷）」；混合句拆開，判斷只引用已驗證部分。
 - **R3 查答一致**：主張對齊實查、未覆蓋區間不作推薦理由、跨來源合併身分須有共同 identifier。機制／trial 判定對照 `observed metric → target outcome → attribution`（僅 proxy metric 寫「目前無法判定」）。nested agent 的「找不到／只適用 X」原樣保留進最終答案。
 - **R4 信心標記**：數字、倍數、比較語或是非判斷若僅來自第三方轉述、4xx／截斷、SERP、對象自稱無方法論，或官方頁未明示提問指定的地區／幣別適用範圍（例如問美國價卻僅顯示裸 `$`、未標地區或 `USD`）→ 當場前置 ⚠️ 並同行註「未經官方確認（來源：<可點 URL 或指令>）」（未明示地區／幣別一併點明，不靜默改寫成 `US$` 等確定值；第一手 CLI 輸出免補 ⚠️）。anchor：❌「（宣稱 60–80%）」／✅「（⚠️ 60–80%，未經官方確認，來源：README https://…）」。
+- **高危句行內抽驗（送出前精簡自檢，2026-12-08 trial）**：送出最終回覆前，額外把稿內兩類高危句逐句抽出對照本回合實際讀過的原件（`Read`／抓取檔／工具 schema）：(1) **排除理由句**（宣稱「不選 X／無法做 Y，因為需要某權限／綁定某條件／工具只支援 Z」），確認原件真有該限制，未把「保證錄取／支援」過度外推為「僅限／綁定」；(2) **具體數字與檔案行號句**（檔案 `:N`、條目 `#N`、金額／額度／覆蓋率），確認條目編號未混寫成行號且數字與原件一致。對不上的句子當場補查、收窄或刪掉，不得留作排除理由。
 - 任一條不過即補查／補指針／收斂宣稱，修不了明寫「未驗證」「低信心」。完成後接「抽樣 dispatch verify」。
 
 ### 抽樣 dispatch verify（決策級輸出才跑）
@@ -85,7 +87,7 @@ main 與 `parallel-search` 受 `~/.claude/hooks/websearch-parallel-enforce.sh` �
 3. 用 proxy metric 判斷機制／trial 的 target outcome
 4. 用未直接量測的成本、風險、cleanup、延遲等定性理由排除方案
 
-成立 → 交付前派 `Agent(subagent_type: skill-verify-auditor)`（description 含 `skill-verify:research-before-answer`）：prompt 內嵌完整 draft＋R1–R4 原文，無落檔 CLI 證據必附可 `Read` 的副檔路徑與行號（查證時 `tee` 落檔，事後才由 caller 投影該筆 `tool_result` 存檔；禁只貼自述摘要）；draft 過長改走快照檔（`chmod 400`＋三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`／`SNAPSHOT_PATH`／`SNAPSHOT_TOTAL_LINES`＋內嵌 R1–R4，收件核對 `READ_RANGE: 1..<N>`）。要求逐條 R1–R4 單行 PASS/FAIL＋引述，最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>`（任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理）。**本回合只有一次 auditor 額度**，不得重派，也不得用 SendMessage 續問同一個 auditor。四態收尾：
+成立 → 交付前派 `Agent(subagent_type: skill-verify-auditor)`（description 含 `skill-verify:research-before-answer`）：prompt 內嵌完整 draft＋R1–R4 原文，CLI 證據必先落成副檔並附可 `Read` 的路徑，行號有就附、缺了不算違規（查證時 `tee` 落檔，事後才由 caller 投影該筆 `tool_result` 存檔；禁只貼自述摘要或只說「本場指令輸出」）；draft 過長改走快照檔（`chmod 400`＋三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`／`SNAPSHOT_PATH`／`SNAPSHOT_TOTAL_LINES`＋內嵌 R1–R4，收件核對 `READ_RANGE: 1..<N>`）。要求逐條 R1–R4 單行 PASS/FAIL＋引述，最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>`（任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理）。**本回合只有一次 auditor 額度**，不得重派，也不得用 SendMessage 續問同一個 auditor。四態收尾：
 
 - 全 PASS → 「🔎 self-verify: COMPLIANT」
 - 任一 FAIL 且已修 → 修 draft 後交付，標「🔎 self-verify: FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查」

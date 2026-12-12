@@ -632,6 +632,48 @@ class ChaosAndResilienceTest(unittest.TestCase):
     self.assertEqual(tier, "中")
     self.assertTrue(reasons)
 
+  def test_run_evaluator_collection_skips_gitignored_files(self):
+    # 2026-12-09：ui-diff 的 node_modules/.bin/esbuild 是 symlink，Tier 2 碰到就整段 CONTENT_DEDUP-CRITICAL，技能本身沒掃到。
+    skill_dir = self.config / "skills/beta"
+    (skill_dir / "node_modules/.bin").mkdir(parents=True)
+    (skill_dir / "dist").mkdir()
+    (skill_dir / ".gitignore").write_text("node_modules/\ndist/\n")
+    (skill_dir / "SKILL.md").write_text("---\nname: beta\n---\ncommitted\n")
+    (skill_dir / "node_modules/.bin/esbuild").symlink_to("../esbuild/bin/esbuild")
+    (skill_dir / "dist/out.js").write_text("built\n")
+    subprocess.run(["git", "-C", str(self.config), "add", "skills/beta"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(self.config), "-c", "user.name=F", "-c", "user.email=f@example.test", "commit", "-q", "-m", "beta"], check=True, capture_output=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: beta\n---\nedited, not committed\n")
+    (skill_dir / "draft.md").write_text("new, untracked\n")
+    outside = self.home / "outside-skill"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\nname: gamma\n---\n")
+    listing = self.home / "collection.json"
+    fake_runner = self.home / "listing-runner.py"
+    fake_runner.write_text(
+      "import json, os, sys\n"
+      "coll = sys.argv[sys.argv.index('--collection') + 1]\n"
+      "seen = {}\n"
+      "for root, dirs, files in os.walk(coll, followlinks=True):\n"
+      "  for f in files:\n"
+      "    full = os.path.join(root, f)\n"
+      "    seen[os.path.relpath(full, coll)] = open(full).read() if os.path.exists(full) else None\n"
+      f"open({str(listing)!r}, 'w').write(json.dumps(seen))\n"
+      "print(json.dumps({'skills': []}))\n"
+    )
+    mod = load_daily({"HOME": str(self.home), "SKILL_CHANGES_STATE_DIR": str(self.state_dir), "SKILL_EVAL_RUNS_DIR": str(self.runs)})
+    mod.RUNNER = fake_runner
+    targets = [{"name": "beta", "kind": "skill", "dir": skill_dir, "eval_dir": skill_dir, "origin": "uncommitted"},
+               {"name": "gamma", "kind": "skill", "dir": outside, "eval_dir": outside, "origin": "uncommitted"}]
+    mod.run_evaluator(targets, "2026-12-09")
+    seen = json.loads(listing.read_text())
+    self.assertFalse([k for k in seen if "node_modules" in k or k.startswith("beta/dist")], seen)
+    self.assertEqual(seen.get("beta/SKILL.md"), "---\nname: beta\n---\nedited, not committed\n")
+    self.assertIn("beta/draft.md", seen)
+    self.assertIn("beta/.gitignore", seen)
+    # 不在 git 裡的技能目錄照舊整包交給 runner。
+    self.assertIn("gamma/SKILL.md", seen)
+
   def test_launch_skill_up_handles_non_executable_binary_without_crashing(self):
     # BUG-04: SKILL_UP exists (is_file=True) but lacks +x -> Popen raises PermissionError
     bad_bin = self.home / "non-exec-skill-up"

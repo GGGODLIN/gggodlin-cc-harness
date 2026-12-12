@@ -92,6 +92,9 @@ allowed_diagnostics = {
     ("warning", "skills/unslop/SKILL.md", "AS-013", "File reference 'references/refs/story-dashboard-frames.webp' is deeper than one level"),
     # AS-013：brag/SKILL.md:119 提醒跳過外部 hyperframes 的 references/types/*，brag/references/ 本身無子目錄（2026-12-02 daily-local L2）
     ("warning", "skills/brag/SKILL.md", "AS-013", "File reference 'references/types/*`' is deeper than one level"),
+    # AS-013：agnix 0.37.5 的 [[overrides]] 對 AS-013 不生效；plan-page/SKILL.md:20 引用 seecode 既有 references/types/ 圖表規格（實存），用 exact allowlist 保留其他 skill 的 AS-013 檢查（2026-12-06 daily-local M5）
+    ("warning", "skills/plan-page/SKILL.md", "AS-013", "File reference 'references/types/architecture-delta.md' is deeper than one level"),
+    ("warning", "skills/plan-page/SKILL.md", "AS-013", "File reference 'references/types/swimlane.md' is deeper than one level"),
 }
 with open(sys.argv[2], "w") as suppressed:
     for level, file, rule, message in sorted(allowed_diagnostics):

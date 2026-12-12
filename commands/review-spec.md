@@ -155,14 +155,14 @@ Spec:
 
 先列可用外部席位與推薦，只派使用者明選席位，不預設雙路；AFK 或無回應維持未選、不派任何外部席位，亦不標 PASS。
 
-**派工前先問**：「派工擇一：T4 外部 lens（可複選）— a. codex b. Gemini Flash（`review-spec-gemini-flash`） c. web GPT Pro」。先跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py --list` 取 Gemini `quota_source`；無可用 Herdr App／Core 身分與後端則標 Gemini 不可用並附原因。選 Gemini 才接下方「Gemini 開席與收席」。
+**派工前先問**：「派工擇一：T4 外部 lens（可複選）— a. codex b. Gemini Flash（`review-spec-gemini-flash`） c. web GPT Pro d. Gemini Ultra Pro（`review-spec-gemini-ultra-pro`）」。先跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py --list` 取 Gemini `quota_source`（d 的型號照 `~/.claude/config/ultra-models.env` 的 `ULTRA_PRO_MODEL` 顯示）；無可用 Herdr App／Core 身分與後端則標 Gemini 不可用並附原因。選 Gemini 才接下方「Gemini 開席與收席」。
 
 🔌 接線點：ChatGPT 網頁版席位 — 見 WIRING.md
 
 - **codex-rescue**：單 job、prompt 硬禁外查（WebSearch／WebFetch／開 URL）；長 spec 照 `~/.claude/commands/pr-review.md` canonical Run 走 `subshell + nohup detach + rollout jsonl poll`（不用 companion background、Agent subagent 或 Bash `run_in_background` 直包），沿用 `~/.codex/config.toml` `GPT_SOL`＋`xhigh` 設定。
 ### Gemini 開席與收席
 
-- Gemini Flash 為推薦第二路（仍須明選）；`review-spec-gemini-pro` 為 **opt-in、預設不跑**，僅使用者點名才開。
+- Gemini Flash 為推薦第二路（仍須明選）；`review-spec-gemini-pro` 為 **opt-in、預設不跑**，僅使用者點名才開；`review-spec-gemini-ultra-pro`（d）列在清單上，勾了才開。
 
 1. 僅為已選 Gemini 席執行；先讀 `~/.claude/skills/agent-dispatch/SKILL.md`「唯讀單席」，將已選席位 id 填入 `SEAT_ID`，並把守則 0 的原樣材料（禁外查 adversarial 評審 prompt + spec 全文與輸出要求）寫到獨立 owner-only `SEAT_LOG_DIR` 內的 `BRIEF_FILE`：
 
@@ -171,9 +171,10 @@ Spec:
    python3 "$SEAT_SCRIPTS/open-seat.py" "$SEAT_ID" "$BRIEF_FILE" "$PWD"      --log-dir "$SEAT_LOG_DIR" > "$SEAT_LOG_DIR/receipt.json" 2> "$SEAT_LOG_DIR/open.err"
    ```
 
-2. 依「單席交接（新路）」掛背景等待 `hc wait <terminal> --timeout 300 --json`；喚醒後跑 `python3 "$SEAT_SCRIPTS/worker-turns.py" --harness claude --session <session_id> --cwd "$PWD" --turn 1 > "$SEAT_LOG_DIR/reply.json"` 收件。零工具席啟動時下 `--tools ""` 鎖；收件後用 `hc kill <terminal>` 與 `hc rm <terminal>` 關席。
-3. 如果回件讀取器回 `delivered=true`（首行「做完了」），取 `.reply` 當原 findings 回覆並沿用同一格式。保留標籤 `[agy-Flash]`／`[agy-Pro]` 並記通道與 session 檔之 observed model；未交付或空白不納入合成，不影響他席。
+2. 依「單席交接（新路）」掛背景等待 `hc wait <terminal> --timeout 1800 --json`（最多 30 分鐘）；喚醒後跑 `python3 "$SEAT_SCRIPTS/worker-turns.py" --harness <收據 harness> --session <session_id> --cwd "$PWD" --turn 1 > "$SEAT_LOG_DIR/reply.json"` 收件（Flash／Pro 是 `claude`，Ultra Pro 是 `pi`）。零工具席啟動時下 `--tools ""` 鎖（Ultra Pro 是 pi 的 `--no-tools`）；收件後用 `hc kill <terminal>` 與 `hc rm <terminal>` 關席。
+3. 如果回件讀取器回 `delivered=true`（首行「做完了」），取 `.reply` 當原 findings 回覆並沿用同一格式。保留標籤 `[agy-Flash]`／`[agy-Pro]`／`[Ultra-Pro]` 並記通道與 session 檔之 observed model；未交付或空白不納入合成，不影響他席。
 4. 如果席位開不起來、執行出錯、逾時或回件未交付，就保留原因並標該軸 `FAILED`，不自動重送、不改跑 `agy` 或其他無頭指令。
+5. Ultra Pro 失敗時寫出原因（開席報 `cannot list models`＝pi 列不出清單，請使用者先跑 `pi auth check --provider google-ai-ultra`；`is not in ... list`＝這次的型號不在清單，檢查單次 `--model` 或 `ultra-models.env`；認證失敗＝可請使用者在自己的終端機重跑 `pi auth login google-ai-ultra`；429 提到月額度＝試點月額度用完），並在同一輪問使用者要不要改選 b 或其他外部席補跑，等回覆才派、不自動改派；AFK 只記 `FAILED`。
 
 各路徑回齊後做 diff 標出單方獨有 blindspot，與 T2/T3 合成時標來源模型。完成後接「標準 Tier 1–4 共用收斂」。
 
@@ -219,12 +220,12 @@ Done when：完整 findings 可追溯、root（或「無單一承重問題」時
      **第三方 Fable（Herdr）分支（選到選項 3 時走）**：
      1. 平鋪選單選到選項 3 後先讀 `~/.claude/skills/agent-dispatch/SKILL.md`「單席交接（新路）」與 `~/.claude/skills/agent-dispatch/references/session-routing.md`，不另問派工同意；缺少 Herdr 身分時明報並等改選。本分支**不呼叫** `review-spec-yagni-permit.py`，亦不走 sentinel 分批。
      2. 在 `<scratchpad>` 建 600 權限 brief：只 `Read` 當輪 packet、不讀他檔、不外查、不寫任何檔，最終回覆第一行只寫 `做完了`（或 `卡住了：缺什麼`），其後依序交 stories、decisions 完整逐條表，以獨立一行 `<!-- YAGNI:stories -->` 與 `<!-- YAGNI:decisions -->` 分隔（不包 code fence）。開席跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py third-party-fable <brief-file> <cwd> --log-dir <收據目錄>`，確認 `first_message.sent` 與 `started` 為 true。
-     3. 掛 `hc wait <terminal> --timeout 300 --json`，喚醒後跑 `python3 ~/.claude/skills/agent-dispatch/scripts/worker-turns.py --harness claude --session <session_id> --cwd <cwd> --turn 1` 收件並用 `hc kill <terminal>` 與 `hc rm <terminal>` 關席。開席失敗、逾時或 `delivered` 非 true（首行非 `做完了`）即標 c 席 invalid、說明原因、不重送、不換模型。
+     3. 掛 `hc wait <terminal> --timeout 1800 --json`（最多 30 分鐘），喚醒後跑 `python3 ~/.claude/skills/agent-dispatch/scripts/worker-turns.py --harness claude --session <session_id> --cwd <cwd> --turn 1` 收件並用 `hc kill <terminal>` 與 `hc rm <terminal>` 關席。開席失敗、逾時或 `delivered` 非 true（首行非 `做完了`）即標 c 席 invalid、說明原因、不重送、不換模型。`hc wait` 回 `reason=timeout` 且 `status=working` 時不算逾時：背景再掛同一指令，最多重掛 2 次；第 3 次等待仍回 `working` 就停下問使用者「續等或放棄」，等回覆再處理（本步優先於新路第 3 步的逾時回報）。
      4. main 剝除 `reply` 首行 `做完了`，依兩段首拆成兩份（缺漏、重複、錯序或空段即標 invalid、不寫檔、不重送、不換模型），以 Write 存 `~/.claude/.scratch/yagni-c-tpf-stories-<session-id>-r<round>.report.md` 與 `~/.claude/.scratch/yagni-c-tpf-decisions-<session-id>-r<round>.report.md`（`tpf-` 前綴讓同輪同時選原生 c 席時不互相覆蓋），首行 `resolved_model:` 取該席本地 session 紀錄檔 `type=="assistant"` 之 `message.model`（讀不到寫 `unknown`）。
      5. 兩檔通過步驟 3 的條目枚舉與反方下限檢查（未過標 invalid、不重送），通過後接步驟 4 並標「第三方 Fable（<紀錄檔模型名>）」。
    - d. 這次不跑
    Done when: 席位組合確定。
-2. **組 packet**：盤點 `~/.claude/.scratch/review-spec-yagni-packet-<session-id>-r*.md` 取下一 `<round>`（1、2…），用 Write tool 寫至中性路徑 `~/.claude/.scratch/review-spec-yagni-packet-<session-id>-r<round>.md`（防覆寫舊無後綴 `review-spec-yagni-packet-<session-id>.md`；不得帶 spec／工具名，不得用 shell redirect 寫 packet）。內容＝spec 全文＋使用者原話附錄（含 `[user: …]` 或對話原話；指涉型短答如 `a`/`可以` 必**逐字收入**被回答那段含決策語義的提問／選項原文並標問答，不得以摘要替代；若本輪判斷依據前一份規格的人類已定條文，附該條含適用邊界與限定條件的完整原句，不強制搬整份前規格）＋引用之研究數字、wayfinder 拍板、repo 規則／ADR／測試基建原文＋步驟 3 rubric 全文；依守則 0 不放作者或 main 結論辯護。Done when: packet 存在且無作者結論字樣。
+2. **組 packet**：盤點 `~/.claude/.scratch/review-spec-yagni-packet-<session-id>-r*.md` 取下一 `<round>`（1、2…），用 Write tool 寫至中性路徑 `~/.claude/.scratch/review-spec-yagni-packet-<session-id>-r<round>.md`（防覆寫舊無後綴 `review-spec-yagni-packet-<session-id>.md`；不得帶 spec／工具名，不得用 shell redirect 寫 packet）。內容＝spec 全文＋使用者原話附錄（含 `[user: …]` 或對話原話；指涉型短答如 `a`/`可以` 必**逐字收入**被回答那段含決策語義的提問／選項原文並標問答，不得以摘要替代；若本輪判斷依據前一份規格的人類已定條文，附該條含適用邊界與限定條件的完整原句，不強制搬整份前規格）＋引用之研究數字、wayfinder 拍板、repo 規則／ADR／測試基建原文＋步驟 3 rubric 全文；依守則 0 不放作者或 main 結論辯護。**性質測試規則原文（依 spec 的 `## Testing Decisions` 判斷）**：該段寫明要做性質測試（`P1..Pn` 不變量、`fc.property`／Hypothesis，或直接寫「性質測試／屬性測試／property-based」都算，不看格式）→ 另附 `~/.claude/skills/tdd/tests.md` 的 `## Conditional Property-Based Testing (PBT)` 整段原文（該標題起到下一個 `## ` 標題或檔尾，不節錄），小標寫「spec 性質測試依據的規則原文」；審查員看不到這段，會把照規則寫的不變量、獨立參考模型與校準當成多餘而砍掉。該段寫明不採用（如「不適用 Conditional PBT」「不寫屬性測試」）或完全沒提 → 不附這段，也不附節錄。Done when: packet 存在且無作者結論字樣；spec 寫明採用性質測試時 packet 含上述整段，寫明不採用或沒提時不含。
 3. **派席執行三檢查**，輸出 `# | 條目 | 來源類 | verdict | 一句理由`：
    - **來源追溯**：分類 (a) 使用者原話（核真偽）／(b) 量測證據（附出處）／(c) 模型推導。(a)(b) 保護不砍；(c) 答不出具體損失則 `demote-v2` 或 `kill`。
    - **分母檢查**：未回答過去發生次數與每次損失 → 標「未定價」，以最簡版為上限。

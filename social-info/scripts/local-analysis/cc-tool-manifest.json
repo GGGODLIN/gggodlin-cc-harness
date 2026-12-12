@@ -5,9 +5,9 @@
     "source": "Ataraxy-Labs/sem"
   },
   {
-    "name": "@jackwener/web-cli",
+    "name": "@jackwener/opencli",
     "manager": "npm-g",
-    "source": "@jackwener/web-cli"
+    "source": "@jackwener/opencli"
   },
   {
     "name": "ast-grep",
@@ -248,5 +248,15 @@
     "name": "@opencode/browse",
     "manager": "npm-g",
     "source": "@opencode/browse"
+  },
+  {
+    "name": "tailcat",
+    "manager": "brew",
+    "source": "tailcat"
+  },
+  {
+    "name": "@clipy/cli",
+    "manager": "npm-g",
+    "source": "@clipy/cli"
   }
 ]

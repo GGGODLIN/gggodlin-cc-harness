@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# repeat-verify-reminder — PostToolUse advisory hook（提醒不擋）
+# repeat-verify-reminder — PostToolUse／PostToolUseFailure advisory hook（提醒不擋）
 # 偵測：同 session 同一 Bash 指令一字不差重跑、其間無 Edit/Write/NotebookEdit
 # 依據：dispatch-and-verify「Code 未變更就不重跑同一驗證指令」；30 天 161 session 實證（2026-08-14）
+# 失敗重跑另記於 state["fails"]：PostToolUse 只收成功呼叫，失敗的原樣重跑原本完全看不到
+#   （session-audit 實際案例）。分開記是為了
+#   「失敗後重跑成功」不被當成重複驗證提醒；同指令一旦成功就清掉失敗紀錄。
 # 提示型：字串比對只認常見入口，認不出來就放行（不提醒）。
 # 不承諾完整語意；含 push／deploy 文字但不執行已知入口的，不重置。
+# 不承諾：用 Bash（sed -i、python 寫檔）改檔不算變動，之後原樣重跑仍會提醒；is_interrupt 的失敗不記。
 # 部署只認既有 dev-lane 完成回件或同一 Collie 健康端點的版本變動；不把啟動中當完成。
 # 本檔在契約測試底下：~/.claude/hooks/repeat-verify-reminder.test.sh
 import fcntl
@@ -27,17 +31,21 @@ def load_state(path):
     with open(path) as f:
       data = json.load(f)
   except (OSError, json.JSONDecodeError):
-    return {"mut": 0, "cmds": {}}
+    return {"mut": 0, "cmds": {}, "fails": {}}
   if not isinstance(data, dict):
-    return {"mut": 0, "cmds": {}}
+    return {"mut": 0, "cmds": {}, "fails": {}}
   mut = data.get("mut", 0)
   if not isinstance(mut, int) or isinstance(mut, bool):
     mut = 0
   cmds = data.get("cmds")
   if not isinstance(cmds, dict):
     cmds = {}
+  fails = data.get("fails")
+  if not isinstance(fails, dict):
+    fails = {}
   data["mut"] = mut
   data["cmds"] = cmds
+  data["fails"] = fails
   return data
 
 
@@ -200,7 +208,62 @@ def save_state(path, state):
     pass
 
 
+def bash_command(payload):
+  ti = payload.get("tool_input")
+  raw_cmd = ti.get("command", "") if isinstance(ti, dict) else ""
+  return raw_cmd.strip() if isinstance(raw_cmd, str) else ""
+
+
+def is_exempt(cmd):
+  return len(cmd) < MIN_CMD_LEN or is_pure_sleep(cmd) or is_pure_focus_or_status(cmd)
+
+
+def cmd_key(cmd):
+  return hashlib.sha1(cmd.encode()).hexdigest()[:16]
+
+
+def process_failure(payload, state_path):
+  if payload.get("tool_name") != "Bash" or payload.get("is_interrupt") is True:
+    return
+  cmd = bash_command(payload)
+  if is_exempt(cmd):
+    return
+  state = load_state(state_path)
+  h = cmd_key(cmd)
+  entry = state["fails"].get(h)
+  if not isinstance(entry, dict) or not isinstance(entry.get("mut"), int) or not isinstance(entry.get("n"), int):
+    entry = None
+  next_entry = {"mut": state["mut"], "n": (entry["n"] + 1 if entry else 1)}
+  if entry and "warned_mut" in entry:
+    next_entry["warned_mut"] = entry["warned_mut"]
+  should_warn = (
+    entry
+    and entry["mut"] == state["mut"]
+    and entry.get("warned_mut") != state["mut"]
+  )
+  if should_warn:
+    next_entry["warned_mut"] = state["mut"]
+  state["fails"][h] = next_entry
+  save_state(state_path, state)
+  if should_warn:
+    msg = (
+      "⚠️ repeat-verify: 這條 Bash 指令剛才已失敗過，其間沒有任何 Edit/Write，這次又原樣失敗。"
+      "兩次失敗的原因不一定相同：先讀這次的錯誤訊息找原因，再改指令、改檔或換做法。"
+      "若是刻意等待外部狀態（服務啟動、網路恢復），忽略本提醒。"
+      f"（第 {next_entry['n']} 次失敗, hash={h}）"
+    )
+    print(json.dumps({
+      "hookSpecificOutput": {
+        "hookEventName": "PostToolUseFailure",
+        "additionalContext": msg,
+      }
+    }, ensure_ascii=False))
+
+
 def process(payload, state_path):
+  if payload.get("hook_event_name") == "PostToolUseFailure":
+    process_failure(payload, state_path)
+    return
   tool = payload.get("tool_name", "")
   state = load_state(state_path)
   observe_background_deployments(payload, state)
@@ -208,9 +271,7 @@ def process(payload, state_path):
   if tool in MUTATE_TOOLS:
     state["mut"] += 1
   elif tool == "Bash":
-    ti = payload.get("tool_input")
-    raw_cmd = ti.get("command", "") if isinstance(ti, dict) else ""
-    cmd = raw_cmd.strip() if isinstance(raw_cmd, str) else ""
+    cmd = bash_command(payload)
     raw_resp = payload.get("tool_response")
     response = raw_resp if isinstance(raw_resp, dict) else {}
     task = response.get("backgroundTaskId")
@@ -233,10 +294,12 @@ def process(payload, state_path):
         versions[endpoint] = version
     if deployed or (is_completed_bash(payload) and PUSH_RE.fullmatch(cmd)):
       state["mut"] += 1
-    elif len(cmd) < MIN_CMD_LEN or is_pure_sleep(cmd) or is_pure_focus_or_status(cmd):
+    elif is_exempt(cmd):
       save_state(state_path, state)
       return
-    h = hashlib.sha1(cmd.encode()).hexdigest()[:16]
+    h = cmd_key(cmd)
+    if payload.get("hook_event_name") == "PostToolUse":
+      state["fails"].pop(h, None)
     entry = state["cmds"].get(h)
     next_entry = {"mut": state["mut"], "n": (entry["n"] + 1 if entry else 1)}
     if entry and "warned_mut" in entry:

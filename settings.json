@@ -13,6 +13,19 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/repeat-verify-reminder.sh",
+            "timeout": 10,
+            "statusMessage": "repeat-verify 失敗重跑檢查..."
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Skill",
@@ -170,6 +183,16 @@
         ]
       },
       {
+        "matcher": "Grep|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I ~/.claude/hooks/credential-context-grep-gate.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Bash|Edit|Write",
         "hooks": [
           {
@@ -234,6 +257,11 @@
             "type": "command",
             "command": "python3 ~/.claude/hooks/code-search-root-gate.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ~/.claude/hooks/worktree-remove-gate.py",
+            "timeout": 30
           },
           {
             "type": "command",

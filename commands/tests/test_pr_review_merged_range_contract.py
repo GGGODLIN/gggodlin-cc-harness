@@ -215,7 +215,7 @@ class PrReviewMergedRangeContractTest(unittest.TestCase):
 
   def test_argument_hint_lists_merged_form(self):
     self.assertIn(
-      'argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <owner/repo>=<SHA> ...]"',
+      'argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <owner/repo>=<SHA> ...] | --closeout <target>"',
       self.command.splitlines()[2],
     )
 

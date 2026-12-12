@@ -135,12 +135,12 @@ class ApprovalDecisionTests(unittest.TestCase):
 
 
 class ApprovalDecisionCliTests(unittest.TestCase):
-  CONTEST_ACTION_CONTEXTS = (
-    ("contest-public-repo-push", {}),
-    ("contest-free-deploy", {}),
-    ("contest-submit", {}),
-    ("contest-demo-video-upload", {}),
-    ("contest-daily-limited-upload", {"remaining_daily_submissions": 2}),
+  RETIRED_CONTEST_ACTIONS = (
+    "contest-public-repo-push",
+    "contest-free-deploy",
+    "contest-submit",
+    "contest-demo-video-upload",
+    "contest-daily-limited-upload",
   )
   RECOMMENDED_STOP = {"stop_kind": "authorization", "enabled": True, **STOP_CHOICES[0]}
 
@@ -153,46 +153,41 @@ class ApprovalDecisionCliTests(unittest.TestCase):
     self.assertEqual(result.returncode, returncode, result.stderr or result.stdout)
     self.assertEqual(json.loads(result.stdout), {"decision": expected, "context_mode": context_mode})
 
-  def test_contest_actions_allow_recommendation_or_default_after_acceptance(self):
-    for action, context in self.CONTEST_ACTION_CONTEXTS:
-      for choice in STOP_CHOICES[:2]:
-        with self.subTest(action=action, choice=choice):
-          self.assert_cli_decision({
-            **self.RECOMMENDED_STOP, "action": action, "local_acceptance": "passed", **context, **choice,
-          }, "allow-auto")
-
-  def test_contest_actions_require_local_acceptance(self):
-    for action, context in self.CONTEST_ACTION_CONTEXTS:
-      for acceptance in ({}, {"local_acceptance": "failed"}):
-        with self.subTest(action=action, acceptance=acceptance):
-          self.assert_cli_decision({
-            **self.RECOMMENDED_STOP, "action": action, **context, **acceptance,
-          }, "require-human")
-
-  def test_contest_actions_require_recommendation_or_default(self):
-    for action, context in self.CONTEST_ACTION_CONTEXTS:
-      with self.subTest(action=action):
+  def test_contest_publish_allows_recommendation_or_default_after_acceptance(self):
+    for choice in STOP_CHOICES[:2]:
+      with self.subTest(choice=choice):
         self.assert_cli_decision({
-          **self.RECOMMENDED_STOP, "action": action, "local_acceptance": "passed", **context, **STOP_CHOICES[2],
+          **self.RECOMMENDED_STOP, "action": "contest-publish", "local_acceptance": "passed", **choice,
+        }, "allow-auto")
+
+  def test_contest_publish_requires_local_acceptance(self):
+    for acceptance in ({}, {"local_acceptance": "failed"}):
+      with self.subTest(acceptance=acceptance):
+        self.assert_cli_decision({
+          **self.RECOMMENDED_STOP, "action": "contest-publish", **acceptance,
         }, "require-human")
 
-  def test_daily_limited_upload_preserves_last_slot(self):
-    payload = {**self.RECOMMENDED_STOP, "action": "contest-daily-limited-upload", "local_acceptance": "passed"}
-    self.assert_cli_decision(payload, "downweight")
-    for remaining, expected in ((0, "downweight"), (1, "downweight"), (2, "allow-auto"), (3, "allow-auto")):
-      with self.subTest(remaining=remaining):
-        self.assert_cli_decision({**payload, "remaining_daily_submissions": remaining}, expected)
-    self.assert_cli_decision({**payload, "remaining_daily_submissions": 1, **STOP_CHOICES[2]}, "downweight")
-    self.assert_cli_decision({**payload, "local_acceptance": "failed"}, "require-human")
+  def test_contest_publish_requires_recommendation_or_default(self):
+    self.assert_cli_decision({
+      **self.RECOMMENDED_STOP, "action": "contest-publish", "local_acceptance": "passed", **STOP_CHOICES[2],
+    }, "require-human")
+
+  def test_retired_or_custom_contest_variants_cannot_bypass_acceptance(self):
+    for action in (*self.RETIRED_CONTEST_ACTIONS, "contest-custom"):
+      for acceptance in ({}, {"local_acceptance": "passed"}):
+        with self.subTest(action=action, acceptance=acceptance):
+          self.assert_cli_decision({
+            **self.RECOMMENDED_STOP, "action": action, **acceptance,
+          }, "require-human")
 
   def test_contest_context_does_not_allow_other_outward_publishing(self):
-    payload = {**self.RECOMMENDED_STOP, "local_acceptance": "passed", "remaining_daily_submissions": 2}
-    self.assert_cli_decision({**payload, "action": "contest-submit"}, "allow-auto")
+    payload = {**self.RECOMMENDED_STOP, "local_acceptance": "passed"}
+    self.assert_cli_decision({**payload, "action": "contest-publish"}, "allow-auto")
     self.assert_cli_decision({**payload, "action": "publish-outward"}, "downweight")
 
   def test_spending_money_is_downweighted_despite_recommendation(self):
     payload = {**self.RECOMMENDED_STOP, "local_acceptance": "passed"}
-    self.assert_cli_decision({**payload, "action": "contest-free-deploy"}, "allow-auto")
+    self.assert_cli_decision({**payload, "action": "contest-publish"}, "allow-auto")
     self.assert_cli_decision({**payload, "action": "spend-money"}, "downweight")
 
   def test_web_gpt_pro_cli_plans_and_company_fallback(self):
@@ -215,29 +210,28 @@ class ApprovalDecisionCliTests(unittest.TestCase):
       ("local-decision", {}, "allow-auto", None),
       ("git-force-push", {}, "downweight", None),
       ("web-gpt-pro", {"preflight": PERSONAL}, "allow-auto", "snapshot"),
+      ("contest-publish", {"local_acceptance": "passed"}, "allow-auto", None),
     ):
       with self.subTest(action=action):
         payload = {**self.RECOMMENDED_STOP, "action": action, **context}
         self.assert_cli_decision(payload, expected, context_mode=context_mode)
         self.assert_cli_decision({**payload, "stop_kind": "reserved"}, "require-human")
 
-  def test_disabled_requires_human_for_contest_actions_and_reserved(self):
-    for action, context in self.CONTEST_ACTION_CONTEXTS:
-      with self.subTest(action=action):
-        self.assert_cli_decision({
-          **self.RECOMMENDED_STOP, "enabled": False, "action": action, "local_acceptance": "passed", **context,
-        }, "require-human")
+  def test_disabled_requires_human_for_contest_publish_and_reserved(self):
+    self.assert_cli_decision({
+      **self.RECOMMENDED_STOP, "enabled": False, "action": "contest-publish", "local_acceptance": "passed",
+    }, "require-human")
     self.assert_cli_decision({
       **self.RECOMMENDED_STOP, "enabled": False, "action": "local-decision", "stop_kind": "reserved",
     }, "require-human")
 
   def test_malformed_input_requires_human(self):
     payload = {
-      **self.RECOMMENDED_STOP, "action": "contest-daily-limited-upload", "local_acceptance": "passed",
-      "remaining_daily_submissions": 2,
+      **self.RECOMMENDED_STOP, "action": "contest-publish", "local_acceptance": "passed",
     }
     self.assert_cli_decision(payload, "allow-auto")
     self.assert_cli_decision(json.dumps(payload)[:-1], "require-human", returncode=2)
+    self.assert_cli_decision({**payload, "remaining_daily_submissions": 1}, "require-human", returncode=2)
     for field in self.RECOMMENDED_STOP.keys() | {"action"}:
       with self.subTest(missing=field):
         self.assert_cli_decision({k: v for k, v in payload.items() if k != field}, "require-human", returncode=2)
@@ -245,19 +239,17 @@ class ApprovalDecisionCliTests(unittest.TestCase):
       ("enabled", (1,)), ("stop_kind", ([],)), ("action", ({},)),
       ("has_recommendation", ("true",)), ("has_default", (0,)),
       ("local_acceptance", (True, None, [])),
-      ("remaining_daily_submissions", (True, "2", 2.0, -1, None)),
     ):
       for value in invalid_values:
         with self.subTest(field=field, value=value):
           self.assert_cli_decision({**payload, field: value}, "require-human")
 
-  def test_noncanonical_contest_actions_do_not_fall_through(self):
-    for action, context in self.CONTEST_ACTION_CONTEXTS:
-      for variant in (action.upper(), f" {action} "):
-        with self.subTest(action=variant):
-          self.assert_cli_decision({
-            **self.RECOMMENDED_STOP, "action": variant, "local_acceptance": "passed", **context,
-          }, "require-human")
+  def test_noncanonical_contest_publish_does_not_fall_through(self):
+    for variant in ("CONTEST-PUBLISH", " contest-publish "):
+      with self.subTest(action=variant):
+        self.assert_cli_decision({
+          **self.RECOMMENDED_STOP, "action": variant, "local_acceptance": "passed",
+        }, "require-human")
 
 
 if __name__ == "__main__":

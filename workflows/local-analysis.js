@@ -22,7 +22,7 @@ const OBSERVABILITY = Object.freeze({
   ],
   "agentOptions": [
     { "phase": "Scan", "model": "sonnet" },
-    { "phase": "Scan", "model": "group/gemini-flash:high" },
+    { "phase": "Scan", "model": "group/swe21-shell" },
     { "phase": "Scan", "model": "opus", "effort": "medium or high" },
     { "phase": "EvidenceBatchAudit", "model": "sonnet" },
     { "phase": "EvidenceBatchAudit", "model": "opus", "effort": "medium", "agentType": "evidence-level-auditor" }
@@ -90,6 +90,9 @@ const OBSERVABILITY = Object.freeze({
 //            雙模型池與輕量模型聯集（回測 56 題，見 social-info reports/local-analysis/memory-origin/backtest/RESULTS.md）；
 //            每輪最多 50 條以壓在 shell channel 10 分鐘內，沒做完留到隔天。全量另跑，沒有起點檔前這支只回 __SILENT__。
 //            channel 數與 Scan maximum 各加 1。
+// 2026-12-08 加 harness-ripple daily shell channel：游標之後 ~/.claude 指令層的 commit 有沒有留下沒跟上新規則的地方
+//            （scripts/harness-ripple.py：GPT 讀 diff 列被取代的做法與短識別字 → grep → GPT 讀命中行）。回測與已知弱點見作者本機報告；
+//            報告是候選清單，main 對照原規則核對後才修。Scan maximum 99 已有餘裕，不動。
 // 2026-11-16 加 habits weekly-tue llm channel（E 線）：從使用者自己打的訊息挖「跨週重複、但規則還沒寫」的工作習慣，
 //            只產報告、交使用者拍板；寫成規則等於改 harness，所以 digest 一律歸「需要你決策」（見 hooks/daily-local-analysis-trigger.sh 第 14 條）。
 //            每週重讀最近 21 天切 3 段（每 7 天一段），habits-extract.py 確定性抽取，3 個 miner 平行各讀一段，
@@ -183,6 +186,7 @@ const CHANNELS = [
   { key: 'memory-conflict-wide', freq: 'daily', kind: 'shell', src: `${W}/memory-conflict-wide-surface.sh`, outfile: `${OUT_DIR}/${DATE}-memory-conflict-wide.md` },
   { key: 'failure-mode', freq: 'daily', kind: 'shell', src: '~/.claude/workflows/failure-mode-daily.sh', outfile: `${OUT_DIR}/${DATE}-failure-mode.md` },
   { key: 'hash-reflow', freq: 'daily', kind: 'shell', src: `${W}/hash-reflow-daily.sh`, outfile: `${OUT_DIR}/${DATE}-hash-reflow.md` },
+  { key: 'harness-ripple', freq: 'daily', kind: 'shell', src: `${W}/harness-ripple-daily.sh`, outfile: `${OUT_DIR}/${DATE}-harness-ripple.md` },
 ]
 
 const isCalendarDue = (c, weekday) => c.freq === 'daily' || (c.freq === 'weekly-tue' && weekday === 2) || (c.freq === 'weekly-sat' && weekday === 6)
@@ -191,9 +195,7 @@ const routineDue = selectRoutineDue(CHANNELS, WEEKDAY, EXTERNAL_RECAP, ONLY_SET)
 const channelAgentOptions = (c) => {
   if (c.model === 'inherit') return { model: 'opus', effort: 'high' }
   if (c.model) return { model: c.model, ...(c.effort ? { effort: c.effort } : {}) }
-  // shell channel 只負責呼叫 run-shell-channel.sh 並讀回 __SILENT__，固定走 Gemini Flash，
-  // 避免背景排程預設模型對讀取本機目錄的 shell prompt 過度拒跑
-  if (c.kind === 'shell') return { model: 'group/gemini-flash:high' }
+  if (c.kind === 'shell') return { model: 'group/swe21-shell' }
   return { model: 'sonnet', effort: 'high' }
 }
 
@@ -1243,6 +1245,30 @@ const runHabits = async (c) => {
   }
 }
 
+// Exception text can contain arbitrary credentials. Only surface recognized diagnostics, never raw text.
+const safeFailureError = (value) => {
+  const message = value instanceof Error ? value.message : value
+  if (typeof message !== 'string') return 'unknown'
+  const text = message.slice(0, 300)
+  const status = text.match(/\b(?:HTTP(?: status)?|status(?: code)?)\s*[:=]?\s*([45]\d{2})\b/i) ?? text.match(/^([45]\d{2})$/)
+  if (status) return `HTTP ${status[1]}`
+  if (/\b(?:timeout|timed out|ETIMEDOUT)\b|逾時/i.test(text)) return 'timeout'
+  if (/\b(?:rate limit|too many requests)\b/i.test(text)) return 'rate limit'
+  if (/\b(?:unauthorized|authentication failed|invalid api key)\b|認證失敗/i.test(text)) return 'authentication failed'
+  if (/\b(?:ECONNRESET|ECONNREFUSED|connection reset|connection refused)\b/i.test(text)) return 'connection failed'
+  if (text === 'preflight failed' || text === 'invalid due packet' || text === 'memory-ripple prepare 失敗，游標未推進。') return text
+  return 'unknown'
+}
+
+const channelFailure = (key, stage = 'scan', error = 'unknown', log_hint = key) => ({ key, stage, error, log_hint })
+const childFailureStages = new Set([
+  'prepare-failed', 'read-batches-incomplete', 'verify-mid-incomplete', 'synthesize-failed',
+])
+const childFailure = (c, name, result) => {
+  const stage = [result?.stage, result?.reason].find((value) => childFailureStages.has(value)) ?? 'workflow'
+  return { failure: channelFailure(c.key, stage, safeFailureError(result?.error ?? result?.summary), name) }
+}
+
 phase('Scan')
 const evidenceChannel = CHANNELS.find((c) => c.key === 'evidence-level')
 const evidenceSelected = !ONLY_SET || ONLY_SET.has('evidence-level')
@@ -1256,7 +1282,7 @@ if (evidenceSelected && !evidenceDuePacket) {
       { label: 'evidence-level-due', phase: 'Scan', model: 'sonnet', effort: 'high', schema: EVIDENCE_DUE }
     )
   } catch (error) {
-    evidencePreflightError = error instanceof Error ? error.message : String(error)
+    evidencePreflightError = safeFailureError(error)
   }
 }
 const evidencePreflightOk = !evidenceSelected || isEvidenceDuePacket(evidenceDuePacket)
@@ -1264,7 +1290,9 @@ if (evidenceSelected && !evidencePreflightOk) log(`evidence-level due preflight 
 const evidenceIsDue = evidenceSelected && evidencePreflightOk && evidenceDuePacket.due === true
 const due = [...routineDue, ...(evidenceIsDue ? [evidenceChannel] : [])]
 const deferred = evidenceSelected && evidencePreflightOk && !evidenceIsDue ? [evidenceChannel.key] : []
-const preflightFailed = evidenceSelected && !evidencePreflightOk ? [evidenceChannel.key] : []
+const preflightFailed = evidenceSelected && !evidencePreflightOk
+  ? [channelFailure(evidenceChannel.key, 'preflight', evidencePreflightError ?? 'invalid due packet', 'evidence-level-due')]
+  : []
 const skipped = [
   ...CHANNELS.filter((c) => (ONLY_SET && !ONLY_SET.has(c.key)) || (!ONLY_SET && ((c.freq === 'weekly-tue' && WEEKDAY !== 2) || (c.freq === 'weekly-sat' && WEEKDAY !== 6)))).map((c) => c.key),
   ...deferred,
@@ -1280,7 +1308,7 @@ const runSessionAuditConsume = async (c) => {
       work_dir: `/tmp/session-audit-consume-${DATE}`,
       report_path: reportPath,
     })
-    if (!res?.ok) return null
+    if (!res?.ok) return childFailure(c, 'session-audit-consume', res)
     return {
       channel: c.key,
       kind: 'llm',
@@ -1292,7 +1320,7 @@ const runSessionAuditConsume = async (c) => {
     }
   } catch (error) {
     log(`session-audit-consume failed: ${error instanceof Error ? error.message : String(error)}`)
-    return null
+    return childFailure(c, 'session-audit-consume', { error })
   }
 }
 
@@ -1306,7 +1334,7 @@ const runMemoryConflict = async (c) => {
       report_path: reportPath,
       scope: 'changed',
     })
-    if (!res?.ok) return null
+    if (!res?.ok) return childFailure(c, 'memory-conflict-check', res)
     return {
       channel: c.key,
       kind: 'llm',
@@ -1318,7 +1346,7 @@ const runMemoryConflict = async (c) => {
     }
   } catch (error) {
     log(`memory-conflict failed: ${error instanceof Error ? error.message : String(error)}`)
-    return null
+    return childFailure(c, 'memory-conflict-check', { error })
   }
 }
 
@@ -1331,7 +1359,7 @@ const runMemoryRipple = async (c) => {
       work_dir: `${OUT_DIR}/memory-ripple/work-${DATE}`,
       report_path: reportPath,
     })
-    if (!res?.ok) return null
+    if (!res?.ok) return childFailure(c, 'memory-ripple-check', res)
     if (res.silent === true) return { channel: c.key, kind: 'llm', silent: true }
     return {
       channel: c.key,
@@ -1344,7 +1372,7 @@ const runMemoryRipple = async (c) => {
     }
   } catch (error) {
     log(`memory-ripple failed: ${error instanceof Error ? error.message : String(error)}`)
-    return null
+    return childFailure(c, 'memory-ripple-check', { error })
   }
 }
 
@@ -1379,8 +1407,16 @@ const runDueChannel = async (c) => {
   }
 }
 
+const runWithFailureDetails = async (c, run) => {
+  try {
+    return await run(c)
+  } catch (error) {
+    return { failure: channelFailure(c.key, 'scan', safeFailureError(error)) }
+  }
+}
+
 const routineScans = await parallel(
-  due.filter((c) => c.key !== 'evidence-level').map((c) => async () => runDueChannel(c))
+  routineDue.map((c) => async () => runWithFailureDetails(c, runDueChannel))
 )
 // 回傳正文不代表已落檔；pending reports 留給 main 寫入並驗證後才列 ran。
 const pendingReports = routineScans.filter((scan) => scan?.report_markdown !== undefined)
@@ -1388,16 +1424,18 @@ const pendingReports = routineScans.filter((scan) => scan?.report_markdown !== u
 let evidenceScan = null
 if (evidenceIsDue) {
   phase(EVIDENCE_PHASE)
-  evidenceScan = await runEvidenceLevel(evidenceChannel)
+  evidenceScan = await runWithFailureDetails(evidenceChannel, runEvidenceLevel)
 }
 const scans = [...routineScans, ...(evidenceIsDue ? [evidenceScan] : [])]
 
-const clean = scans.filter(Boolean)
+const clean = scans.filter((scan) => scan && !scan.failure)
 const completedChannels = new Set(clean.map((c) => c.channel))
-const failed = [
+const scanFailures = new Map(scans.flatMap((scan) => scan?.failure ? [[scan.failure.key, scan.failure]] : []))
+const failed_details = [
   ...preflightFailed,
-  ...due.filter((c) => !completedChannels.has(c.key)).map((c) => c.key),
+  ...due.filter((c) => !completedChannels.has(c.key)).map((c) => scanFailures.get(c.key) ?? channelFailure(c.key)),
 ]
+const failed = failed_details.map((detail) => detail.key)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 2026-07-30：合成 agent 已移除，排檔改由 main session 做。
@@ -1448,7 +1486,7 @@ log(`channel 掃描完成：已有報告 ${reported.length}／待 main 落檔 ${
 return {
   date: DATE,
   weekday: WEEKDAY,
-  attempted: [...due.map((c) => c.key), ...preflightFailed],
+  attempted: [...due.map((c) => c.key), ...preflightFailed.map((detail) => detail.key)],
   ran: persisted.map((c) => c.channel),
   // 完成通知會從尾端截斷長回傳；索引放前面、帶正文的 pending_reports 放最後，截掉的只會是正文。
   pending_index: pendingReports.map((c) => ({
@@ -1456,10 +1494,11 @@ return {
     deferred_writeback: Boolean(c.deferred_writeback),
   })),
   failed,
+  failed_details,
   skipped,
   external_channels: EXTERNAL_RECAP ? [{ key: 'recap', report_path: `${OUT_DIR}/${DATE}-recap.md`, needs_read: true }] : [],
   deferred,
-  preflight_errors: evidencePreflightOk ? [] : [{ channel: evidenceChannel.key, message: evidencePreflightError ?? 'invalid due packet' }],
+  preflight_errors: preflightFailed.map(({ key, error }) => ({ channel: key, message: error })),
   silent: clean.filter((c) => c.silent === true).map((c) => c.channel),
   channels: reported.map((c) => ({
     key: c.channel,

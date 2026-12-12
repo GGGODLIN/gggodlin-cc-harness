@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const productionTrialRoot = join(homedir(), 'Desktop/projects/.claude/trials/plannotator-visual-gate')
-const productionArchifyTrialRoot = join(homedir(), 'Desktop/projects/.claude/trials/archify-visual-gate')
+const productionReceiptRoot = join(homedir(), '.claude/plannotator-review/artifacts')
 const productionReviewTimeoutMs = 30 * 60 * 1000
 const productionIdentity = {
   schemaVersion: 1,
@@ -16,7 +16,6 @@ const productionIdentity = {
   versionOutput: 'plannotator 0.27.8',
 }
 const shaPattern = /^[a-f0-9]{40}$/
-const productionArchifyPinnedSha = 'a4065941f12be7967436261d9934784e381d423c'
 const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
 gitEnvironment.PATH = '/usr/bin:/bin'
 
@@ -184,35 +183,20 @@ const readIdentity = async (trialRoot, binaryPath) => {
 
 const readReceipt = async path => {
   const sourcePath = resolve(path)
-  assertWithinRoot(sourcePath, productionArchifyTrialRoot, 'wrapper receipt')
+  assertWithinRoot(sourcePath, productionReceiptRoot, 'wrapper receipt')
   const bytes = await readFileBytes(sourcePath, 'wrapper receipt')
   const receipt = parseJson(bytes, 'wrapper receipt')
   if (receipt?.schemaVersion !== 1 || receipt.ok !== true || typeof receipt.receipt !== 'string' || !isAbsolute(receipt.receipt) || resolve(receipt.receipt) !== resolve(path)) fail('wrapper receipt is not bound to its input path')
-  // seecode-intent.mjs 的開工前計畫頁沒有 Archify 子收據與釘版 SHA；它只准走 intent，
-  // 做完後的 actual-delta 仍必須是 Archify 產物，否則 head SHA 綁定就沒有來源。
-  const fromSeecodeIntent = receipt.producer === 'seecode-intent'
-  if (fromSeecodeIntent) {
-    if (receipt.mode !== 'intent') fail('seecode-intent receipt can only be reviewed as intent')
-  } else {
-    if (typeof receipt.type !== 'string' || !shaPattern.test(receipt.pinnedSha ?? '')) fail('wrapper receipt is missing safe-wrapper identity')
-    const expectedCommand = receipt.mode === 'actual-delta' ? 'compare' : 'deliver'
-    if (receipt.archify?.ok !== true || receipt.archify.command !== expectedCommand || receipt.archify.type !== receipt.type) {
-      fail('wrapper receipt is missing a valid Archify child receipt')
-    }
-  }
+  if (receipt.producer !== 'seecode-intent') fail('wrapper receipt producer must be seecode-intent')
   if (typeof receipt.outputRoot !== 'string' || typeof receipt.artifact !== 'string' || !isAbsolute(receipt.outputRoot) || !isAbsolute(receipt.artifact)) fail('wrapper receipt is missing absolute paths')
   const outputRoot = resolve(receipt.outputRoot)
-  assertWithinRoot(outputRoot, productionArchifyTrialRoot, 'wrapper output root')
+  assertWithinRoot(outputRoot, productionReceiptRoot, 'wrapper output root')
   await assertOwnedDirectory(outputRoot, 'wrapper output root')
   const artifact = resolve(receipt.artifact)
   if (artifact.startsWith(`${outputRoot}${sep}`) === false || relative(outputRoot, artifact).includes(sep)) fail('wrapper artifact is not a direct child')
   const artifactBytes = await readFileBytes(artifact, 'artifact')
-  if (fromSeecodeIntent) {
-    if (receipt.artifacts?.page?.path !== artifact || receipt.artifacts.page.bytes !== artifactBytes.length) fail('seecode-intent receipt does not bind its page artifact')
-  } else if (typeof receipt.archify.artifact?.bytes !== 'number' || receipt.archify.artifact.bytes !== artifactBytes.length) {
-    fail('Archify child receipt artifact size does not match')
-  }
-  return { receipt, receiptBytes: bytes, artifactBytes, artifact, fromSeecodeIntent }
+  if (receipt.artifacts?.page?.path !== artifact || receipt.artifacts.page.bytes !== artifactBytes.length) fail('seecode-intent receipt does not bind its page artifact')
+  return { receipt, receiptBytes: bytes, artifactBytes, artifact }
 }
 
 const main = async () => {
@@ -221,22 +205,19 @@ const main = async () => {
   if (reviewKind !== 'intent' && reviewKind !== 'actual-delta') fail('usage: plannotator-review intent <wrapper-receipt> | actual-delta <wrapper-receipt> <expected-final-head-sha>')
   if ((reviewKind === 'intent' && values.length !== 2) || (reviewKind === 'actual-delta' && values.length !== 3)) fail('invalid arguments')
   const source = await readReceipt(sourcePath)
-  if (source.receipt.mode !== reviewKind) fail('review kind does not match wrapper receipt')
+  const expectedMode = reviewKind === 'actual-delta' ? 'built' : 'intent'
+  if (source.receipt.mode !== expectedMode) fail('review kind does not match wrapper receipt')
   if (reviewKind === 'intent' && (source.receipt.status !== 'proposed' || source.receipt.intent?.status !== 'proposed' || source.receipt.proofLevel !== 'authored' || source.receipt.intent?.proofLevel !== 'authored')) {
     fail('intent wrapper receipt must be proposed and authored')
   }
   let repositoryBefore
   if (reviewKind === 'actual-delta') {
     if (!shaPattern.test(expectedHeadSha)) fail('expected final head SHA is invalid')
-    if (source.receipt.headSha !== expectedHeadSha) fail('actual-delta receipt head does not match expected head')
-    if (source.receipt.artifacts?.delta?.path !== source.artifact || typeof source.receipt.artifacts?.delta?.bytes !== 'number' || source.receipt.artifacts.delta.bytes !== source.artifactBytes.length) {
-      fail('actual-delta receipt does not bind its delta artifact')
-    }
+    if (source.receipt.head_sha !== expectedHeadSha) fail('actual-delta receipt head does not match expected head')
     if (typeof source.receipt.repoRoot !== 'string' || !isAbsolute(source.receipt.repoRoot)) fail('actual-delta receipt is missing an absolute repository root')
     repositoryBefore = await readRepoState(source.receipt.repoRoot)
     if (repositoryBefore.headSha !== expectedHeadSha || !repositoryBefore.clean) fail('repository must be clean at the expected head')
   }
-  if (!source.fromSeecodeIntent && source.receipt.pinnedSha !== productionArchifyPinnedSha) fail('Archify wrapper identity is not pinned')
   const trialRoot = productionTrialRoot
   await assertOwnedDirectory(trialRoot, 'Plannotator trial root')
   const binaryPath = join(trialRoot, 'tool/plannotator-darwin-arm64')

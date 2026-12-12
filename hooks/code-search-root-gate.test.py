@@ -530,6 +530,28 @@ PY''',
         else:
           self.assertEqual(out, '')
 
+  def test_retro_2026_12_10_recurrence_inputs_deny(self):
+    # A retro run counted these two as "recurred after verdict"; the session record shows the gate
+    # blocked both at the time, so they stay here as regression inputs rather than open misses.
+    cases = [
+      ('claude-star-root-find', 'find ~/.claude* -name "codex-companion.mjs" 2>/dev/null | head -n 5'),
+      ('bare-recursive-grep-with-pipe', "grep -rn 'renderPanel(' src/view/*.go | grep -v _test"),
+    ]
+    for label, cmd in cases:
+      with self.subTest(label=label):
+        out = self.run_hook(cmd)
+        self.assertTrue(bool(out), f'{label} should deny')
+        self.assertEqual(json.loads(out)['hookSpecificOutput']['permissionDecision'], 'deny')
+
+  def test_retro_2026_12_11_remote_root_find_allows(self):
+    # A retro run counted this as a recurrence; the find runs on a remote host over ssh, which is
+    # outside this local-disk gate, so it stays allowed.
+    cmd = (
+      "ssh -o ConnectTimeout=10 remote-host 'grep -E \"2026-01-01T00\" ~/app.jsonl | head; "
+      "echo ---logs; find / -xdev -name \"service.log\" -newermt \"2026-01-01 00:00\" 2>/dev/null | head -5' 2>&1 | head -30"
+    )
+    self.assertEqual(self.run_hook(cmd), '')
+
   def test_self_lifecycle_and_pathological_audit_targets(self):
     for tool_name, target in (('Write', HOOK), ('Edit', Path(__file__).resolve())):
       with self.subTest(lifecycle=tool_name):

@@ -10,7 +10,7 @@ from pathlib import Path
 HOOK = Path(__file__).with_name("auto-mode-inject.py")
 MODE = HOOK.parents[1] / "scripts" / "auto-mode" / "mode.py"
 sys.path.insert(0, str(MODE.parent))
-from decision import CONTEST_PUBLISHING_ACTIONS, DOWNWEIGHTED_ACTIONS, WEB_GPT_PRO  # noqa: E402
+from decision import CONTEST_PUBLISH, DOWNWEIGHTED_ACTIONS, WEB_GPT_PRO  # noqa: E402
 SESSION = "11111111-1111-4111-8111-111111111111"
 EVENT = "22222222-2222-4222-8222-222222222222"
 
@@ -94,9 +94,10 @@ class InjectionTests(unittest.TestCase):
     example_json = command.group(1)
     example = json.loads(example_json)
     # 範例會被照抄；帶比賽前提欄位等於替對外送件預填「驗收已過」。
-    self.assertNotIn(example["action"], CONTEST_PUBLISHING_ACTIONS)
+    self.assertNotEqual(example["action"], CONTEST_PUBLISH)
     self.assertNotIn("local_acceptance", example)
-    self.assertNotIn("remaining_daily_submissions", example)
+    self.assertNotIn("remaining_daily_submissions", context)
+    self.assertNotIn("contest-demo-video-upload", context)
     result = subprocess.run(
       [sys.executable, "-IB", str(MODE.with_name("decision.py")), "decide"],
       input=example_json + "\n", env=self.env, text=True, capture_output=True, timeout=5,
@@ -117,8 +118,7 @@ class InjectionTests(unittest.TestCase):
                         "上游 PR 依 ~/.claude/rules/common/git-workflow.md「上游貢獻首次公開前先審再問」")),
         ("保留停點", ("批次實驗挑補丁訪談", "retro 第 5 步主項", '"stop_kind": "reserved"',
                     "照一般模式一題一題問")),
-        ("展示影片平台", ("contest-demo-video-upload 只用於上傳展示影片至指定平台，"
-                        "其他平台的影片上傳用 publish-outward（壓低）。",)),
+        ("競賽豁免口", (CONTEST_PUBLISH, 'local_acceptance: "passed"', "其餘對外發布用 publish-outward")),
         ("真錢包", ("spend-money（壓低）涵蓋花錢與任何動用真錢包的操作（簽名、轉帳、儲值、主網部署、付費方案），"
                   "即使不扣款也適用。",)),
     ):

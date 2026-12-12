@@ -25,7 +25,7 @@ upstream-pinned: fe3b143d813e0d9f0b22531e4e4c5f239745d643
 
 3. **best-of-N 留到 `/implement` preflight 單點詢問**：除非使用者拆票時點名某票走 `best-of-N`，本步不另問（由 `/implement` preflight 對解空間寬／核心模組／難回滾票提議）。
 
-4. **核票前確認每票測試義務，不選執行順序**：每票必填 `Tests: required` 或 `Tests: waived`（沉默無效）。`required` 票寫明公開測試邊界與回歸範圍；若來源規格 `Testing Decisions` 含條件式 `P1..Pn` 不變量，將本票負責的 `Pi`、輸入域與獨立 Oracle 邊界寫入該票的 `Regression scope` 與 `Validation method`。`waived` 票只准用四個封閉代碼：`docs-only`、`generated-only`、`no-stable-seam`、`non-executable-artifact`，並在編號核票審查列出每筆豁免；僅於使用者核准後寫 `ticket-breakdown-user-approved`，後續 controller／worker 不得增改 waiver。原 TDD／回歸收尾只由 implement 開頭選本批一次，這裡不另問、不預填模式、不把回歸收尾列成 waived。
+4. **核票前確認每票測試義務，不選執行順序**：每票必填 `Tests: required` 或 `Tests: waived`（沉默無效）。`required` 票寫明公開測試邊界與回歸範圍；若來源規格 `Testing Decisions` 含條件式 `P1..Pn` 不變量，將本票負責的 `Pi`、輸入域與獨立 Oracle 邊界寫入該票的 `Regression scope` 與 `Validation method`。`waived` 票只准用四個封閉代碼：`docs-only`、`generated-only`、`no-stable-seam`、`non-executable-artifact`，並在編號核票審查列出每筆豁免；僅於使用者核准後寫 `ticket-breakdown-user-approved`（自動模式開啟且有標註推薦時，依 ADR 0012 經 `decision.py` 放行並寫入自決紀錄，且於票上註明自動模式自決與決策 ID、不冒充真人核准）；後續 controller／worker 不得增改 waiver。原 TDD／回歸收尾只由 implement 開頭選本批一次，這裡不另問、不預填模式、不把回歸收尾列成 waived。
 
 5. **Acceptance-readiness pass（進 Step 2 前）**：
    - 每條重要驗收項映射到 `Story <N>` 或 `Requirement: <title>`、寫明可觀察訊號，並由 `Validation method` 與 `Evidence required` 覆蓋；`Needs` 無法支援可行驗證時標 `blocked`（不標 `ready-for-agent`）。
@@ -34,7 +34,7 @@ upstream-pinned: fe3b143d813e0d9f0b22531e4e4c5f239745d643
 
 ### 2. Quiz the user
 
-以編號清單呈現每票：**Title**、**Blocked by**、**What it delivers**、**Tests**（`required`＋邊界／回歸，或 `waived`＋封閉代碼，非執行模式）、**Validation**（方法／證據／來源映射及任何 blocked 項）。詢問粒度、blocking edges 是否正確、有無須合併或再拆，迭代至使用者核准後進 Step 3。
+以編號清單呈現每票：**Title**、**Blocked by**、**What it delivers**、**Tests**（`required`＋邊界／回歸，或 `waived`＋封閉代碼，非執行模式）、**Validation**（方法／證據／來源映射及任何 blocked 項）。詢問粒度、blocking edges 是否正確、有無須合併或再拆，迭代至使用者核准後進 Step 3（自動模式開啟且有標註推薦時，依 ADR 0012 經 `decision.py` 放行並寫入自決紀錄）。
 
 ### 3. Land the tickets
 
@@ -55,7 +55,11 @@ upstream-pinned: fe3b143d813e0d9f0b22531e4e4c5f239745d643
 **Validation method:** 覆蓋全部重要驗收的最小可行檢查
 **Evidence required:** 證明通過的確切可觀察輸出／狀態／收據
 **Tests:** `required` or `waived`
-Required → **Test seam:** 公開觀察邊界 ｜ **Regression scope:** 需維持行為與不可改壞既有行為（引驗收來源，不鎖實作細節）
-Waived → **Test waiver:** `docs-only` | `generated-only` | `no-stable-seam` | `non-executable-artifact` ｜ **Test waiver approved:** `ticket-breakdown-user-approved`
+Required →（每欄獨立成行，行首須為 `**欄名:**`）：
+**Test seam:** 公開觀察邊界
+**Regression scope:** 需維持行為與不可改壞既有行為（引驗收來源，不鎖實作細節）
+Waived →（每欄獨立成行，行首須為 `**欄名:**`）：
+**Test waiver:** `docs-only` | `generated-only` | `no-stable-seam` | `non-executable-artifact`
+**Test waiver approved:** `ticket-breakdown-user-approved`
 - [ ] {{Observable acceptance criterion}} — Source: {{Story N | Requirement: title}}
 </local-ticket-template>

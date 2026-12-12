@@ -52,7 +52,7 @@
 
 ## 變更概要
 
-Per-file table: filename, change type, description（Step 2.55 有 inherited 檔時加 provenance 欄，段首標明 authored/inherited 分佈＋驗證方法一行；base = trunk 寫 N authored / 0 inherited）。
+Per-file table: filename, change type, description（一般 PR 加 Step 2.55 的 provenance 欄。段首列 `authored`／`inherited`／`未知` 實際分佈、可取得的固定提交範圍與未知原因）。
 
 ## 上一輪 findings 對帳
 
@@ -123,7 +123,7 @@ All selected findings shown below (refuted ones in「參考用」; never from un
 **Severity calibration**（SSOT = `~/.claude/skills/bitbucket-pr-review/SKILL.md` 6c + 6d；有 `corrected_severity` 時以它作為下列分級門檻判定依據並保留原 severity 與 `severity_reason`，列順序仍依最終建議分組）：
 1. **6c Refactor Intent Gate**：移除／削弱防護類先驗 spec / PR description / commit message 三層意圖並追蹤接手 invariant，結論寫備註。
 2. **6d rules**：6d-1 hedge cap / 6d-3 Must Fix 雙半條件（具體重現路徑＋不修就壞「會出貨的東西」）；lone finding 依 Step 4.3b。
-3. **Provenance cap（Step 2.55）**：inherited 檔 finding 視同範圍外，即使 CONFIRMED 也 cap 參考用＋建議另開 ticket（comment 開頭標明 trunk 帶進），理由寫備註。
+3. **Provenance cap（Step 2.55）**：inherited 檔 finding 視同範圍外，即使 CONFIRMED 也 cap 參考用＋建議另開 ticket（comment 開頭標明該檔沿用 PR base），理由寫備註。歸因 `未知` 的 finding 照一般規則分級並在備註保留原因。
 4. **重要性上限（最後一關）** — 如果 finding 的 Step 4 結論是 CONFIRMED 或 PARTIAL（不分 CC 或外部來源），或是沒被 4.3a 判 OUT_OF_SCOPE 的 consensus finding（跳過 4.1／4.2 真實性驗證），就在定最終建議前讀 `~/.claude/references/final-gate-materiality.md` 判重要性；INCONCLUSIVE、REFUTED、OUT_OF_SCOPE 不套用，M5 不用於本步。判為「成立但不重要」的 finding 最終建議最高 Nice to Have，只降不升；與上面幾項及作者校準並存時取最低。備註寫「重要性：<條目編號>＋一句理由」（M2 附保護位置或前提組合），照列不刪；必報項與整體方向意見不可判不重要（G1–G4）。多目標模式下，同一根因的每個來源都套同一個判定，並在 Step 4.8 送 `reconcile` 前套用。
 
 **Author calibration (Step 2.2)**：必印「校準套用」一行（已套用項目須逐筆標明 `finding # + calibration entry cited`／「校準檔已載入、本輪無套用」／「無作者校準檔（<author-slug>.md 不存在）、本輪無套用」／「範圍模式不套作者校準」）。

@@ -8,7 +8,7 @@ description: 對超門檻 CLAUDE.md／rules/common 或肥大 workflow/skill/comm
 
 Always-on 規則層超標消費端（唯一寫入端；`rules-size` 週報保持 read-only，所有寫回經使用者逐段拍板），並涵蓋指定 `workflows/*.js`、`skills/*/SKILL.md` 與 `commands/*.md` 的結構瘦身。
 
-**既判優先**：若已有 `~/.claude/rule-review/` 盤點產物（公開版不附；無此目錄時略過 Step 2 與 `collection.jsonl`／`split-rules.py` 比對，直接執行 Step 3），做新判定前先查既有判決剩什麼未落地。
+**既判優先**：若已有 `~/.claude/rule-review/` 盤點產物（公開版不附；無此目錄時略過 Step 2 與 `collection.jsonl`／`split-rules.py` 比對，直接執行 Step 3），做新判定前先查既有判決剩什麼未落地。調整規則或 prompt 文字前，若有歷史對話樣本或既有回歸測資，優先跑小步回測驗證無退化再落盤。
 
 ## 0. 判斷目標模式
 

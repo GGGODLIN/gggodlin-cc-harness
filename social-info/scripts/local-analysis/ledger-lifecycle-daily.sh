@@ -359,6 +359,10 @@ def is_active_trial_residue(path):
         name = match.group(1)
         if name == slug or slug in name.split("-"):
             return True
+        # 重跑的試用在帳本寫「name [run-N]」，目錄則是 name-N
+        rerun = re.match(r"^(.+?)\s*\[run-(\d+)\]$", name)
+        if rerun and slug == f"{rerun.group(1)}-{rerun.group(2)}":
+            return True
     return False
 
 

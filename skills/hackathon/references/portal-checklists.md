@@ -6,11 +6,11 @@ Devpost 的公開作品頁（`Project details`）與評審私密表單（`Additi
 
 1. **公開頁（`Project details` / `Project overview`）**：
    - `DEVPOST_SUBMISSION.md` 採獨立於工程 README 的評審敘事（首屏先交代痛點、適用對象 `Who it's for` 與核心體驗，技術細節放後段），避免整份工程附錄直貼導致未渲染 LaTeX 或檔名表佔滿首屏；內所有圖片與儲存庫連結皆改用完整 `https://raw.githubusercontent.com/<owner>/<repo>/main/...` 或 `https://github.com/...`（根相對路徑 `/docs/...` 在 Devpost 渲染必回 `404`）。
-   - 上傳自訂 `Thumbnail image` 與 `Image gallery` 截圖，為重要截圖填寫一句人話圖說（caption），並提供至少一種清楚展示核心互動的視覺證據（GIF、實錄影片或前後對照圖擇一）；貼上連結時以精確選擇器確認未誤蓋底部的 `#software_video_url`（演示影片須設為 Public 或無密碼 Unlisted，且片長嚴守該場上限；若規則明寫評審不跑程式全看影片，優先用足 2～3 分鐘呈現完整流程與設計過程）。
+   - 上傳自訂 `Thumbnail image` 與 `Image gallery` 截圖，為重要截圖填寫一句人話圖說（caption），並提供至少一種清楚展示核心互動的視覺證據（GIF、實錄影片或前後對照圖擇一）；貼上連結時以精確選擇器確認未誤蓋底部的 `#software_video_url`（演示影片須設為 Public 或無密碼 Unlisted、片長嚴守該場上限，先照主辦規則與最新公告必拍項，未指定秒數偏好時以專用測試帳號實錄完整核心流程並抽幀確認無私訊／憑證入鏡）。
 2. **私密評審表單（`Additional info`）**：
    - **新舊專案與時間分界（Provenance）**：對照 `git log --reverse --format='%h %ai %s'` 的第一筆提交時間與官方徵件起算時刻。若在開門前已有原型或套用官方 starter 模板，嚴禁竄改 git 歷史隱藏日期；依規則選填對應選項並寫明 commit SHA 分界與徵件期內的新增範圍。
    - **真實平台識別碼與安裝入口**：凡要求填寫 `App ID`、市集／主控台安裝連結、`Codelab` 網址或模型清單的欄位，填入已部署上線並實測回 `HTTP 200` 的真實值，不填佔位假 UUID 或原始碼 `.tsx` 檔案連結。
-   - **免設定測試指引**：提供評審免自備金鑰即可一鍵走完核心閉環的線上網址與步驟（若主要雲端免費層有冷啟動休眠，同步附上零冷啟動備援網址）。
+   - **免設定測試指引**：提供評審免自備金鑰即可一鍵走完核心閉環的線上網址與步驟（提供評審專用通行碼或清楚標示離線重播之最小體驗入口均符合要求，具外部副作用的操作須隔離；若主要雲端免費層有冷啟動休眠，同步附上零冷啟動備援網址）。
 3. **送件狀態確認**：點擊 `Save & continue` 直至最終確認頁顯示 `SUBMITTED (5/5 steps done)` 或綠色 `Project submitted!` 橫幅；若另有加分部落格（如 DEV.to）或社群貼文獎，同步檢查文章內的路徑與條款編號與最新 `main` 一致。
 
 ---

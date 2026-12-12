@@ -36,4 +36,4 @@ flowchart LR
 | [`scripts/tdd-policy.mjs`](/skills/implement/scripts/tdd-policy.mjs) | 產生與查詢批次測試決策清單（`manifest`），供 [`/hooks/matt-tdd-gate.sh`](/hooks/matt-tdd-gate.sh) 在改碼前攔截未宣告 TDD 義務的寫入 |
 | [`references/regression-closeout.md`](/skills/implement/references/regression-closeout.md) | 選擇「實作後補回歸測試」路線時的收尾檢查清單 |
 | [`/skills/review-implement/SKILL.md`](/skills/review-implement/SKILL.md) | Closeout 步驟 4 呼叫的 Scope／YAGNI 對抗式審查流程 |
-| [`/WIRING.md#架構圖產生與審批`](/WIRING.md#架構圖產生與審批) | Closeout 步驟 5 的 🔌 接線點說明（預設推薦 Archify ＋ Plannotator） |
+| [`/WIRING.md#架構圖產生與審批`](/WIRING.md#架構圖產生與審批) | Closeout 步驟 8 的接線點說明（SeeCode 計畫頁／回填頁與 Plannotator 核准） |

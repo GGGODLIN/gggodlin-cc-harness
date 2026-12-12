@@ -1,10 +1,10 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 /**
  * Thin driver CLI for `multi-qa`.
  * Usage:
- *   bun cli.mjs --state <server.json> health
- *   bun cli.mjs --state <server.json> shutdown
- *   bun cli.mjs --state <server.json> <persona> <screen|click|fill|press|scroll|goto|back|reload|wait> [args...]
+ *   node cli.mjs --state <server.json> health
+ *   node cli.mjs --state <server.json> shutdown
+ *   node cli.mjs --state <server.json> <persona> <screen|click|fill|press|scroll|goto|back|reload|wait> [args...]
  *
  * Or pass state path via env PERSONA_QA_STATE=<server.json>.
  */
@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
   console.log(
-    "Usage: bun cli.mjs --state <server.json> (health | shutdown | <persona> <screen|click|fill|press|scroll|goto|back|reload|wait> [args...])",
+    "Usage: node cli.mjs --state <server.json> (health | shutdown | <persona> <screen|click|fill|press|scroll|goto|back|reload|wait> [args...])",
   );
   process.exit(argv.length === 0 ? 2 : 0);
 }

@@ -44,7 +44,7 @@ upstream-pinned: 6654f6b
 ## Out of Scope
 明確列出本次規格排除的範圍邊界（不可省略）。
 ## Further Notes
-- **Referenced rules (when applicable)**：凡受既有 repo 規則、ADR、`CLAUDE.md` 或 skill 慣例驅動的決策，必在此列「檔名 — 章節標題」（如 `~/Desktop/projects/CLAUDE.md — 「規則：何時開新資料夾」`），供 `/review-spec` yagni 附檔核對，避免被誤判為無據 `[inferred]`；無則省略。
+- **Referenced rules (when applicable)**：凡受既有 repo 規則、ADR、`CLAUDE.md` 或 skill 慣例驅動的決策，必在此列「檔名 — 章節標題」（如 `~/Desktop/projects/CLAUDE.md — 「規則：何時開新資料夾」`、`skills/tdd/tests.md — 「Conditional Property-Based Testing (PBT)」`），供 `/review-spec` yagni 附檔核對，避免被誤判為無據 `[inferred]`；無則省略。
 </spec-template>
 
 ## Landing convention (單一功能只選一條路徑，不混用)

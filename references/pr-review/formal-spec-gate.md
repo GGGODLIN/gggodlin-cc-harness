@@ -101,7 +101,7 @@ fi
 echo "NORMATIVE_SCAN=$NORMATIVE_SCAN"
 ```
 
-When 2.55 has not run (base = trunk), `AUTHORED_FILES` is the full Step 2 file list. If `F` is empty or scan fails, never block review (`NORMATIVE_SCAN="scan not run: <原因>"`); intersect lines are only candidates (scan never sets `ELIGIBLE`). Finalized `SKIPPED` carries one of exactly three scan states in header and「Spec 依據」(`reason_code` stays machine code):
+`AUTHORED_FILES` above is the C4 hunk scan input. Report per-file provenance from Step 2.55. If `F` is empty or scan fails, never block review (`NORMATIVE_SCAN="scan not run: <原因>"`); intersect lines are only candidates (scan never sets `ELIGIBLE`). Finalized `SKIPPED` carries one of exactly three scan states in header and「Spec 依據」(`reason_code` stays machine code):
 - `SKIPPED (no normative source)`
 - `SKIPPED (normative sources scanned, none intersect)`
 - `SKIPPED (scan not run: <原因>)`

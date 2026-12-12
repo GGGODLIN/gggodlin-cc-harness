@@ -447,6 +447,29 @@ def run_turn_receipt(harness: str, session: str, turn: int, cwd: str | None) -> 
   return 0 if verdict["delivered"] else 1
 
 
+def run_agy_reply(reply: str) -> int:
+  # agy print mode writes one JSON object per run: {conversation_id, status, response, ...}.
+  base = {"harness": "agy", "reply_file": reply}
+  try:
+    data = json.loads(Path(reply).read_text(encoding="utf-8"))
+  except (OSError, UnicodeDecodeError, ValueError) as exc:
+    print(json.dumps({**base, "delivered": False, "status": "unreadable",
+                      "reason": f"這次讀不到：agy 回覆檔不是完整 JSON（{type(exc).__name__}）"}, ensure_ascii=False))
+    return 2
+  if not isinstance(data, dict):
+    print(json.dumps({**base, "delivered": False, "status": "unreadable", "reason": "這次讀不到：agy 回覆檔不是物件"}, ensure_ascii=False))
+    return 2
+  base["session"] = data.get("conversation_id")
+  text = data.get("response")
+  if data.get("status") != "SUCCESS" or not isinstance(text, str) or not text.strip():
+    print(json.dumps({**base, "delivered": False, "status": "not_delivered",
+                      "reason": f"agy 這輪沒有成功結束（status={data.get('status')!r}）"}, ensure_ascii=False))
+    return 1
+  verdict = classify_reply(text)
+  print(json.dumps({**base, **verdict}, ensure_ascii=False))
+  return 0 if verdict["delivered"] else 1
+
+
 def main() -> None:
   ap = argparse.ArgumentParser()
   ap.add_argument("target", nargs="?")
@@ -454,10 +477,15 @@ def main() -> None:
   ap.add_argument("--grep")
   ap.add_argument("--last-assistant", action="store_true")
   ap.add_argument("--full", action="store_true", help="搭配 --last-assistant 回傳完整末則回覆，不截斷於 3,000 字元")
-  ap.add_argument("--harness", choices=["claude", "codex", "pi"], default="claude")
+  ap.add_argument("--harness", choices=["agy", "claude", "codex", "pi"], default="claude")
   ap.add_argument("--turn", type=int, help="新路收件模式：指定 1-based 輪次並依首行契約判定交付")
   ap.add_argument("--cwd", help="Claude Code 紀錄檔對應的工作目錄（搭配 CLAUDE_CONFIG_DIR）")
+  ap.add_argument("--reply", help="agy 席收件：開席收據的 reply_file")
   a = ap.parse_args()
+  if a.harness == "agy":
+    if not a.reply:
+      ap.error("--reply is required for --harness agy (use the receipt's reply_file)")
+    sys.exit(run_agy_reply(a.reply))
   if a.turn is not None:
     if not a.session:
       ap.error("--session is required when using --turn")

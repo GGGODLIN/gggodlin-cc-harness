@@ -1,6 +1,6 @@
 ---
 name: skill-verify-auditor
-description: Read-only rubric compliance auditor for skill Self-Verify steps (marker `skill-verify:<skill-name>`). Use when checking a finished deliverable against a fixed rubric embedded in the prompt (or explicit file-snapshot mode). Do not use for spec/repo verification (task-verifier), code review, or any check requiring commands or directory listing.
+description: Rubric compliance auditor for skill Self-Verify steps (dispatch marker `skill-verify:<skill-name>`). Use when a SKILL.md's Self-Verify step requires checking a finished report or deliverable against a fixed rubric, with BOTH the deliverable text and the rubric fully embedded in the prompt. A file path is NOT a substitute for the deliverable text unless the prompt explicitly opts into the file-snapshot mode — see the input contract in the body. Returns per-rule PASS/FAIL lines plus a final VERDICT line in the exact format the rubric specifies. Do not use for verifying work against a spec or repo state (task-verifier), code review (code-reviewer / typescript-reviewer / python-reviewer), or any check that requires running commands, listing a directory, or expanding a glob.
 model: sonnet
 effort: medium
 tools: Read

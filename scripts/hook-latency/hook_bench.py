@@ -6,7 +6,7 @@ ups = {'prompt': '幫我把這個函式改成 async', 'origin': {'kind': 'human'
 cases = [
   ('PreToolUse:Bash', f'python3 {H}/pipestatus-zsh-gate.py', bash_pre),
   ('PreToolUse:Bash', f'{H}/agent-contract-validator-gate.sh', bash_pre),
-  ('PreToolUse:Bash', f'python3 {H}/archify-raw-cli-gate.py', bash_pre),
+  ('PreToolUse:Bash', f'python3 {H}/plannotator-adapter-gate.py', bash_pre),
   ('PreToolUse:Bash', f'python3 {H}/tool-upgrade-guard.py', bash_pre),
   ('PreToolUse:Bash', f'{H}/fable-gate.sh {H}/cd-cwd-persistence-nudge.sh', bash_pre),
   ('PostToolUse:*', f'{H}/session-limit-nudge.sh', post_any),

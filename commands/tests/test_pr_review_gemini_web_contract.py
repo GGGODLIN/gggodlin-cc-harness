@@ -124,9 +124,22 @@ class PrReviewGeminiWebContractTest(unittest.TestCase):
 
   def test_matrix_rows_for_gemini_seats_name_no_fallback(self):
     rows = [line for line in self.command.splitlines() if line.startswith("| `pr-review-gemini-")]
-    self.assertEqual(2, len(rows), "矩陣應各有一列 Pro、Flash 唯讀單席")
+    self.assertEqual(3, len(rows), "矩陣應各有一列 Pro、Flash、Ultra Pro 唯讀單席")
     for row in rows:
       self.assertFalse("備援" in row or "agy" in row, f"矩陣列不該再寫備援：{row[:60]}")
+
+  def test_ultra_pro_failure_asks_before_switching_and_skips_multi_dir(self):
+    block = self.section("**開席與收席**", "**Parse 與失敗處置**")
+    for marker in ("Ultra Pro 的差異", "<BASE_SHA>..<HEAD_SHA>", "Do not access the network", "sandbox.fallback",
+                   "單次最多 30 分鐘", "催它交卷", "時間到催交，可能不完整", "等回覆才派，不自動改派", "無人值守只記 `FAILED`", "--harness <收據 harness>"):
+      with self.subTest(marker=marker):
+        self.assertIn(marker, block)
+    self.assertIn("Ultra Pro 尚未接範圍／多目標材料流程", self.gemini_multi())
+
+  def test_template_first_line_matches_the_delivery_check(self):
+    block = self.section("**Prompt template**", "**開席與收席**")
+    self.assertIn("The first line must be exactly 做完了", block)
+    self.assertIn("After the first line, output STRICT JSON only", block)
 
   def test_single_target_parse_failure_marks_failed_and_preserves_raw_without_retry(self):
     block = self.section("**Parse 與失敗處置**", "**標記** finding source")

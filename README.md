@@ -126,7 +126,7 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 下面幾個檔案在原作者的環境裡這樣運作，換到別人的機器上可能出事。照用之前先讀過原檔。
 
 - `commands/pr-review.md`：審查時暫時改 `~/.codex/config.toml`，用固定名稱的 `.pr-review-bak` 備份，結束時整份還原。中途被打斷，或之後又跑一次，這段期間你自己加進該設定檔的內容會被舊備份蓋掉。
-- `commands/pr-review.md`：用 `git worktree remove --force` 移除審查用的 worktree，建立新的之前也會先移除。那個 worktree 裡尚未 commit 或未追蹤的檔案會一併刪掉。
+- `commands/pr-review.md`：建立新的審查 worktree 前，先不帶 `--force` 移除舊的，失敗就停下；但審查結束清理時，一般移除失敗會改用 `git worktree remove --force`，那個 worktree 裡尚未 commit 或未追蹤的檔案會一併刪掉。
 - `commands/pr-review.md`：變更含 JSX／TSX 時，在審查席位確認之前就先跑 `npx -y react-doctor@latest`。就算你沒選那個角度，也會下載並執行第三方套件。
 - `skills/model-onboard/references/regress-gate.md`：用前後各一次 `ls -A ~` 的差異判斷「家目錄多出的新檔」並清掉。這段期間別人（或別的程式）在家目錄建立的檔案，可能被一起刪掉。
 - `commands/self-closeout.md`：靠資料夾位置判斷是公司 repo 還是個人 repo，位置規則是照原作者的目錄配置寫的；個人 repo 會自動 commit 並 push，push 被拒時還會合併後重試。目錄配置不同的人，可能把公司 repo 推出去。
@@ -162,7 +162,7 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 - 🔌 [全機文件定位](WIRING.md#全機文件定位) — 推薦工具：DigUp（原作者試用中，用一支小 wrapper 包起來、掃描範圍由私人設定檔決定，兩者未公開；不是強依賴，規則其餘路由不靠它）
 - 🔌 [多帳號與帳號判定](WIRING.md#多帳號與帳號判定) — 推薦工具：自己寫一支小 shell 函式庫
 - 🔌 [後端標記 CC_VENDOR](WIRING.md#後端標記-cc_vendor) — 推薦工具：自己的 shell launcher（原作者用一組 `ccp-*` 函式，未公開）
-- 🔌 [架構圖產生與審批](WIRING.md#架構圖產生與審批) — 推薦工具：Archify（產圖）＋ Plannotator（瀏覽器審批）
+- 🔌 [架構圖產生與審批](WIRING.md#架構圖產生與審批) — 推薦工具：SeeCode（計畫頁／回填頁）＋ Plannotator（瀏覽器審批）
 - 🔌 [瀏覽器自動化](WIRING.md#瀏覽器自動化) — 推薦工具：LCU MCP（工具名 `mcp__lcu__js`）；console、network、效能等診斷另用 chrome-devtools MCP
 - 🔌 [程式碼搜尋](WIRING.md#程式碼搜尋) — 推薦工具：semble（MinishLab/semble）
 - 🔌 [終端後端](WIRING.md#終端後端) — 推薦工具：Herdr
@@ -187,8 +187,8 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 - [`examples/`](examples/) — 10 個檔案；內含 `friction/`、`memory/`、`tool-upgrade-notes/`、`trials/`、`wiki/`
 - [`folder-level/`](folder-level/) — 17 個檔案；內含 `.claude/`、`CLAUDE.md`
 - [`friction/`](friction/) — 1 個檔案；內含 `PROTOCOL.md`
-- [`hooks/`](hooks/) — 116 個檔案；內含 `T2-routing-gate.sh`、`T2-routing-gate.test.sh`、`agent-contract-gate-permit.sh`、`agent-contract-validator-gate.sh`、`agent-contract-validator-gate.test.sh`、`always-on-size-gate.py`、`always-on-size-gate.test.py`、`api-error-auto-continue.py`…（共 116 項）
-- [`install/`](install/) — 53 個檔案；內含 `cc-session-index/`、`compact-guard/`、`folder-level/`、`hooks/`、`output-styles/`、`workflows/`
+- [`hooks/`](hooks/) — 120 個檔案；內含 `T2-routing-gate.sh`、`T2-routing-gate.test.sh`、`agent-contract-gate-permit.sh`、`agent-contract-validator-gate.sh`、`agent-contract-validator-gate.test.sh`、`always-on-size-gate.py`、`always-on-size-gate.test.py`、`api-error-auto-continue.py`…（共 120 項）
+- [`install/`](install/) — 55 個檔案；內含 `cc-session-index/`、`compact-guard/`、`folder-level/`、`hooks/`、`output-styles/`、`workflows/`
 - [`model-routing.env`](model-routing.env)
 - [`openspec/`](openspec/) — 3 個檔案；內含 `specs/`
 - [`output-styles/`](output-styles/) — 1 個檔案；內含 `Explanatory.md`
@@ -197,6 +197,6 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 - [`rules/`](rules/) — 14 個檔案；內含 `common/`、`typescript/`
 - [`scripts/`](scripts/) — 101 個檔案；內含 `advisor-extract-context.py`、`agent-contract-command/`、`agent-contract-validator.definition.test.sh`、`agent-contract-validator.diagnostics.test.sh`、`agent-contract-validator.frontmatter.test.sh`、`agent-contract-validator.mcp-tools.test.sh`、`agent-contract-validator.mjs`、`agent-contract-validator.name.test.sh`…（共 80 項）
 - [`settings.json`](settings.json)
-- [`skills/`](skills/) — 247 個檔案；內含 `INVENTORY.md`、`absorb-pack/`、`agent-authoring/`、`agent-dispatch/`、`align-intent/`、`auto-choice/`、`brainstorm/`、`caveman/`…（共 52 項）
+- [`skills/`](skills/) — 249 個檔案；內含 `INVENTORY.md`、`absorb-pack/`、`agent-authoring/`、`agent-dispatch/`、`align-intent/`、`auto-choice/`、`brainstorm/`、`caveman/`…（共 52 項）
 - [`social-info/`](social-info/) — 78 個檔案；內含 `scripts/`、`tests/`
 - [`workflows/`](workflows/) — 8 個檔案；內含 `best-of-n-implement.js`、`failure-mode-daily.sh`、`local-analysis-flow.svg`、`local-analysis.js`、`skill-changes-daily.sh`、`skillevaluator-weekly.sh`、`tests/`

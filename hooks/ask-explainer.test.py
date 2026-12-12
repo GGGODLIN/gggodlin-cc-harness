@@ -181,12 +181,12 @@ class WrapperTest(unittest.TestCase):
     self.run_wrapper(self.wrapped(self.ask_body()))
     self.assertEqual(target.read_text(), 'keep\n')
 
-  # the real acme gate, wrapped: a mention of the prod host asks, and the reading is appended
+  # the real acme gate, wrapped: a script handed the prod host asks, and the reading is appended
   def test_real_acme_gate_wrapped(self):
     if not GATE.is_file():
       self.skipTest(f'{GATE.name} is not present in this checkout')
     env = {**self.env, 'acme_DB_GATE_STATE_DIR': str(self.tmp / 'gate-state')}
-    r = self.run_wrapper([sys.executable, str(GATE)], command='echo ' + 'acme-db-pl-' + '0', env=env)
+    r = self.run_wrapper([sys.executable, str(GATE)], command='bash run.sh ' + 'acme-db-pl-' + '0' + ' write.js', env=env)
     hso = json.loads(r.stdout)['hookSpecificOutput']
     self.assertEqual(hso['permissionDecision'], 'ask')
     self.assertIn('[acme-db-write-gate]', hso['permissionDecisionReason'])

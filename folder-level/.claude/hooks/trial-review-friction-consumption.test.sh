@@ -158,6 +158,11 @@ assert_grep "handoff 壞掉不默默全量重查" 'handoff-invalid.*移除自己
 assert_grep "checkpoint 結案升 frozen" 'evidence_state=checkpoint.*evidence_state=frozen' "$COMMAND"
 assert_grep "handoff 不另建第二份 evidence" '不要另建第二份證據檔' "$COMMAND"
 assert_grep "延輪與改題移除 handoff" '延輪／改題.*移除 `review-handoff`' "$COMMAND"
+assert_grep "handoff 的延輪與改題走共同 Step 2" '延輪／改題.*Step 2.*移除 `review-handoff`' "$COMMAND"
+assert_grep "延輪時按原順序逐字搬移舊紀錄到已核對的 detail" '按原順序逐字.*已核對身分的 `detail`' "$COMMAND"
+assert_grep "明細先落地再替換總表紀錄及釋放鎖" '確認明細已保存.*同一次精確修改.*用唯一一行新.*移除時間鎖' "$COMMAND"
+assert_grep "延輪遇到缺失或不符的明細時保留總表原文" 'detail-missing.*detail-mismatch.*保留總表原文' "$COMMAND"
+assert_grep "總表定義唯一最新紀錄與明細歷史段" '只留最新一行.*## review-log 歷史（自 active.md 搬入 2026-12-12）' "$ACTIVE"
 assert_grep "active ledger 定義 review-handoff" 'review-handoff:.*review-evidence/' "$ACTIVE"
 assert_grep "active ledger 固定 handoff 在 marker 原位" 'H2 下一行.*marker 原位替換.*固定欄位之前' "$ACTIVE"
 assert_grep "active ledger 要求 checkpoint 後原子釋放" '先寫完整 checkpoint.*同一次精確修改.*marker.*review-handoff' "$ACTIVE"
@@ -267,6 +272,8 @@ assert_grep "Step 0b 禁止使用整檔 bytes+mtime 避免自鎖失效" '禁止�
 assert_grep "Step 0b 寫入 draft_entry 供換題秒回" 'draft_entry:' "$COMMAND"
 assert_grep "Step 1 認領後僅對 preflight_ready=true 且無未解分歧的 checkpoint 升為 frozen" '僅當同時滿足 `preflight_ready=true`.*原地升為 `evidence_state=frozen`' "$COMMAND"
 assert_grep "Step 1 嚴禁把未標 preflight_ready=true 的 handoff checkpoint 直接升為 frozen" '未標 `preflight_ready=true`.*嚴禁直接升為 `frozen`' "$COMMAND"
+assert_grep "Step 1 首行固定標示今日進度與三類總題數" '這則要你做的事：N 件｜今日進度：第 k／總題數 題（T 試用觀察＋F 摩擦＋M 失敗模式）' "$COMMAND"
+assert_grep "Step 1 狀態流前僅豁免首行純進度計數、不夾帶盤點細節" '唯一允許出現在狀態流前的計數是首行「今日進度：第 k／總題數 題' "$COMMAND"
 
 mkdir -p "$FIX/home/Desktop/projects/.claude/trials/active"
 printf '%s\n' '# Active Trials' \

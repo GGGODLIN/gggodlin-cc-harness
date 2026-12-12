@@ -224,6 +224,27 @@ mkdir -p "$TMP/bad-delimiter"
 printf '%s\n' '---' 'name: bad-delimiter' 'description: A complete frontmatter delimiter is required.' '---not-a-delimiter' > "$TMP/bad-delimiter/SKILL.md"
 run_validator_exact 'incomplete closing delimiter fails exactly' "$TMP/bad-delimiter" 'Invalid frontmatter format'
 
+mkdir -p "$TMP/empty-name"
+printf '%s\n' '---' 'name: ""' 'description: An empty name is invalid.' '---' > "$TMP/empty-name/SKILL.md"
+run_validator_exact 'empty name fails exactly' "$TMP/empty-name" "Name cannot be empty"
+
+mkdir -p "$TMP/blank-description"
+printf '%s\n' '---' 'name: blank-description' 'description: "   "' '---' > "$TMP/blank-description/SKILL.md"
+run_validator_exact 'whitespace-only description fails exactly' "$TMP/blank-description" "Description cannot be empty"
+
+mkdir -p "$TMP/compatibility"
+printf '%s\n' '---' 'name: compatibility' 'description: Declares its runtime requirements.' 'compatibility: "Requires Python 3.10+"' '---' > "$TMP/compatibility/SKILL.md"
+run_validator_pass 'compatibility string passes' "$TMP/compatibility"
+
+mkdir -p "$TMP/compatibility-list"
+printf '%s\n' '---' 'name: compatibility-list' 'description: Compatibility must be text.' 'compatibility: [python]' '---' > "$TMP/compatibility-list/SKILL.md"
+run_validator_exact 'non-string compatibility fails exactly' "$TMP/compatibility-list" "Compatibility must be a string, got list"
+
+mkdir -p "$TMP/compatibility-long"
+long_compat=$(python3 -c 'print("x" * 501)')
+printf '%s\n' '---' 'name: compatibility-long' 'description: Compatibility has a length limit.' "compatibility: $long_compat" '---' > "$TMP/compatibility-long/SKILL.md"
+run_validator_exact 'overlong compatibility fails exactly' "$TMP/compatibility-long" "Compatibility is too long (501 characters). Maximum is 500 characters."
+
 python3 - "$CLI" <<'PY'
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import module_from_spec, spec_from_file_location

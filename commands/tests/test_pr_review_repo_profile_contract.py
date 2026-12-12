@@ -161,15 +161,18 @@ class PrReviewRepoProfileContractTest(unittest.TestCase):
     self.assertIn("TRUNK=<x> (source: profile <path> | origin/HEAD | default master)", sync)
     self.assertIn("**Trunk**: `TRUNK=", self.command)
 
-  def test_provenance_triggers_on_base_not_equal_trunk(self):
-    head = self.section("## Step 2.55", "```bash")
-    self.assertIn("TRUNK_BRANCH", head)
-    self.assertNotRegex(head, r"master ?/ ?main")
-    self.assertNotIn("base = master", head)
-    self.assertNotIn("base ≠ master", head)
-    self.assertIn("base = trunk", head)
-    self.assertNotIn("≠ master", self.command)
-    self.assertNotIn("base = master", self.command)
+  def test_provenance_uses_bound_commit_history_for_every_pr(self):
+    step = self.section("## Step 2.55", "## Step 2.6")
+    self.assertIn("Always run for non-range PRs", step)
+    self.assertIn('"$PR_DESTINATION_SHA" "$PR_HEAD" "$INPUT_BINDING"', step)
+    self.assertIn('git("merge-base", "--all", base, head)', step)
+    self.assertIn('f"{merge_bases[0]}..{head}"', step)
+    self.assertIn('"--diff-merges=combined"', step)
+    self.assertIn('if binding == "verified"', step)
+    self.assertIn('if changed is None or not path:', step)
+    self.assertIn('print(f"未知: {path}")', step)
+    for moving_ref in ("origin/", "TRUNK_BRANCH", "PR_BRANCH"):
+      self.assertNotIn(moving_ref, step)
 
   def test_spec_detection_appends_profile_globs(self):
     detect = self.section("### Detection heuristic", "### What to do with detected specs")

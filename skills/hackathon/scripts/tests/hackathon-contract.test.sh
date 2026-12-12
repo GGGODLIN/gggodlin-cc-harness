@@ -50,6 +50,17 @@ assert_grep "uses executable context pointer form for portal checklists" '如果
 assert_grep "wires pre-submit-hygiene.py in Stage 5" 'pre-submit-hygiene\.py --repo'
 assert_grep "portal checklist covers Devpost Additional info and Kaggle 3.6.b" 'Additional info' "$REF"
 assert_grep "portal checklist covers Kaggle Rule 3.6.b" '3\.6\.b' "$REF"
+assert_grep "pre-extracts sponsor/bounty track extra artifacts and video receipts" '子獎項／贊助商賽道.*必交檔案.*收據畫面'
+assert_grep "advances offline core tickets when Ticket 01 hits human KYC/faucet block" '外部真人卡關繞行.*平行推進不依賴該外部憑證的離線核心邏輯'
+assert_grep "enforces Track B 2-round no-gain or zero-payout stop-loss" '連續 2 輪公開榜.*停損凍結'
+assert_grep "orders pre-submit task-verifier at Stage 5 step 2 before portal sync" '^2\. \*\*送件前獨立 `task-verifier` 完封簽核\*\*.*在正式送出外部表單前'
+assert_grep "wires contest-publish auto-mode handoff at Stage 5 step 3" '^3\. \*\*外部比賽後台全欄位同步與自動模式送件\*\*.*`contest-publish`'
+assert_absent "drops legacy 45-60s video clamp" '控制在 `45–60` 秒'
+assert_absent "drops legacy 2-3m conditional split in portal checklist" '優先用足 2～3 分鐘' "$REF"
+assert_grep "splits live walkthrough recording from <=60s onetake teaser" '<= 60.*Skill\(onetake\)'
+assert_grep "leaves non-web browser preview to explicit user decision" '非純 Web 載體.*交由使用者本人單獨拍板是否製作最小瀏覽器體驗頁'
+assert_grep "forbids marking top-scoring interaction cuts as recommended" '前兩大配分維度或明示優先能力.*不得將該縮減標為「推薦」'
+assert_grep "separates primary-path and browser-preview verification in Stage 3.3" '分開驗收「正式產品主路徑」與「公開瀏覽器體驗入口」'
 assert_absent "hygiene script stays hash-free" 'sha256|md5|hashlib|checksum' "$SCRIPT"
 
 # Negative calibration: ensure secret assertion does not echo secret values

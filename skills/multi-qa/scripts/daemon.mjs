@@ -1,11 +1,11 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 /**
  * Generic multi-persona Playwright browser daemon for `multi-qa`.
  *
- * Requires Bun runtime (`Bun.serve` / `Bun.file`).
+ * Requires Node.js >= 20 (pure `node:http` / `node:fs`, zero Bun dependencies).
  *
  * Usage:
- *   bun daemon.mjs --personas <path.json> --out <run-dir>
+ *   node daemon.mjs --personas <path.json> --out <run-dir>
  *     (--url <base-url> | --static-dir <dist-dir>)
  *     [--setup-module <trusted-path>] [--playwright-from <dir>]
  *     [--allow-writes] [--settle-ms <ms>]
@@ -21,7 +21,8 @@
  *   - A persona asking for `network`/`cpuThrottle` fails closed on engines without CDP throttling.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -215,7 +216,7 @@ async function settleAfterNav(rt) {
 const args = parseArgs(process.argv.slice(2));
 if (args.help || !args.personas || !args.out || (!args.url && !args["static-dir"])) {
   console.log(
-    "Usage: bun daemon.mjs --personas <personas.json> --out <run-dir> (--url <base-url> | --static-dir <dist-dir>) [--setup-module <path>] [--playwright-from <dir>] [--allow-writes] [--settle-ms <ms>]",
+    "Usage: node daemon.mjs --personas <personas.json> --out <run-dir> (--url <base-url> | --static-dir <dist-dir>) [--setup-module <path>] [--playwright-from <dir>] [--allow-writes] [--settle-ms <ms>]",
   );
   process.exit(args.help ? 0 : 2);
 }
@@ -276,71 +277,125 @@ const MIME = {
   ".webmanifest": "application/manifest+json",
 };
 
-function startStaticServer(distDir) {
+function sendText(res, status, text, contentType = "text/plain; charset=utf-8") {
+  res.writeHead(status, { "Content-Type": contentType });
+  res.end(text);
+}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(obj));
+}
+
+function streamFile(res, filePath, contentType) {
+  res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "no-store" });
+  const stream = createReadStream(filePath);
+  stream.on("error", () => {
+    if (!res.headersSent) res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not Found");
+  });
+  stream.pipe(res);
+}
+
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function listenLoopback(server) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve({
+        server,
+        port,
+        stop() {
+          server.closeAllConnections?.();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+async function startStaticServer(distDir) {
   const realRoot = realpathSync(path.resolve(distDir));
   const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
   const indexHtml = path.join(realRoot, "index.html");
 
-  return Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req) {
-      const url = new URL(req.url);
-      let decoded;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let decoded;
+    try {
+      decoded = decodeURIComponent(url.pathname);
+    } catch {
+      return sendText(res, 400, "Bad Request");
+    }
+    const rel = decoded.replace(/^\/+/, "");
+    const candidate = path.resolve(realRoot, rel || "index.html");
+
+    if (candidate !== realRoot && !candidate.startsWith(rootPrefix)) {
+      return sendText(res, 403, "Forbidden");
+    }
+
+    if (existsSync(candidate)) {
       try {
-        decoded = decodeURIComponent(url.pathname);
-      } catch {
-        return new Response("Bad Request", { status: 400 });
-      }
-      const rel = decoded.replace(/^\/+/, "");
-      const candidate = path.resolve(realRoot, rel || "index.html");
-
-      if (candidate !== realRoot && !candidate.startsWith(rootPrefix)) {
-        return new Response("Forbidden", { status: 403 });
-      }
-
-      if (existsSync(candidate)) {
-        try {
-          const realCandidate = realpathSync(candidate);
-          if (realCandidate !== realRoot && !realCandidate.startsWith(rootPrefix)) {
-            return new Response("Forbidden", { status: 403 });
-          }
-          let servePath = realCandidate;
-          // Static site generators (Astro, Next export) emit `/blog/post/` as `blog/post/index.html`;
-          // falling through to the root index would silently test the home page instead.
-          if (statSync(realCandidate).isDirectory() && existsSync(path.join(realCandidate, "index.html"))) {
-            servePath = realpathSync(path.join(realCandidate, "index.html"));
-            if (!servePath.startsWith(rootPrefix)) {
-              return new Response("Forbidden", { status: 403 });
-            }
-          }
-          if (statSync(servePath).isFile()) {
-            const ext = path.extname(servePath);
-            return new Response(Bun.file(servePath), {
-              headers: {
-                "Content-Type": MIME[ext] ?? "application/octet-stream",
-                "Cache-Control": "no-store",
-              },
-            });
-          }
-        } catch {
-          return new Response("Not Found", { status: 404 });
+        const realCandidate = realpathSync(candidate);
+        if (realCandidate !== realRoot && !realCandidate.startsWith(rootPrefix)) {
+          return sendText(res, 403, "Forbidden");
         }
+        let servePath = realCandidate;
+        // Static site generators (Astro, Next export) emit `/blog/post/` as `blog/post/index.html`;
+        // falling through to the root index would silently test the home page instead.
+        if (statSync(realCandidate).isDirectory() && existsSync(path.join(realCandidate, "index.html"))) {
+          servePath = realpathSync(path.join(realCandidate, "index.html"));
+          if (!servePath.startsWith(rootPrefix)) {
+            return sendText(res, 403, "Forbidden");
+          }
+        }
+        if (statSync(servePath).isFile()) {
+          const ext = path.extname(servePath);
+          return streamFile(res, servePath, MIME[ext] ?? "application/octet-stream");
+        }
+      } catch {
+        return sendText(res, 404, "Not Found");
       }
+    }
 
-      // Return real 404 for missing static assets or API paths instead of masking as 200 HTML
-      if (decoded.startsWith("/api/") || ASSET_EXT.test(decoded)) {
-        return new Response("Not Found", { status: 404 });
-      }
+    // Return real 404 for missing static assets or API paths instead of masking as 200 HTML
+    if (decoded.startsWith("/api/") || ASSET_EXT.test(decoded)) {
+      return sendText(res, 404, "Not Found");
+    }
 
-      if (existsSync(indexHtml)) {
-        return new Response(Bun.file(indexHtml), {
-          headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
-        });
-      }
-      return new Response("Not Found", { status: 404 });
-    },
+    if (existsSync(indexHtml)) {
+      return streamFile(res, indexHtml, "text/html; charset=utf-8");
+    }
+    return sendText(res, 404, "Not Found");
   });
+
+  return listenLoopback(server);
 }
 
 async function inspectScreen(rt, runsDir, nn) {
@@ -655,7 +710,7 @@ async function main() {
     setupPage = fn;
   }
 
-  const staticServer = args["static-dir"] ? startStaticServer(args["static-dir"]) : null;
+  const staticServer = args["static-dir"] ? await startStaticServer(args["static-dir"]) : null;
   const appUrl = staticServer ? `http://127.0.0.1:${staticServer.port}` : args.url.replace(/\/$/, "");
   const readOnlyGuard = !isLoopbackUrl(appUrl) && !args.allowWrites;
   const authToken = randomBytes(24).toString("hex");
@@ -672,8 +727,8 @@ async function main() {
     for (const b of Object.values(browsers)) {
       if (b) await b.close().catch(() => {});
     }
-    if (staticServer) staticServer.stop(true);
-    if (controlServer) controlServer.stop(true);
+    if (staticServer) staticServer.stop();
+    if (controlServer) controlServer.stop();
     process.exit(exitCode);
   }
 
@@ -846,17 +901,14 @@ async function main() {
     return;
   }
 
-  controlServer = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 120,
-    async fetch(req) {
-      if (req.headers.get("authorization") !== `Bearer ${authToken}`) {
-        return new Response("Unauthorized", { status: 401 });
+  const rawControlServer = http.createServer(async (req, res) => {
+    try {
+      if (req.headers.authorization !== `Bearer ${authToken}`) {
+        return sendText(res, 401, "Unauthorized");
       }
-      const url = new URL(req.url);
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/health") {
-        return Response.json({
+        return sendJson(res, 200, {
           ok: true,
           kind: "browser_startup_health",
           appUrl,
@@ -866,18 +918,23 @@ async function main() {
       }
       if (url.pathname === "/shutdown" && req.method === "POST") {
         setTimeout(() => void cleanup(0), 100);
-        return Response.json({ ok: true, stopping: true });
+        return sendJson(res, 200, { ok: true, stopping: true });
       }
       if (url.pathname === "/cmd" && req.method === "POST") {
-        const body = await req.json();
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: `invalid JSON body: ${String(err)}` });
+        }
         const rt = runtimes.get(body.persona);
-        if (!rt) return Response.json({ ok: false, error: `unknown persona: ${body.persona}` }, { status: 404 });
+        if (!rt) return sendJson(res, 404, { ok: false, error: `unknown persona: ${body.persona}` });
         const cmdArgs = body.args ?? [];
         try {
           if (body.op === "screen") {
             const nn = cmdArgs[0] ?? "01";
             const out = await inspectScreen(rt, runsDir, nn);
-            return new Response(out, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+            return sendText(res, 200, out);
           }
           if (body.op === "click") {
             const force = cmdArgs.includes("--force");
@@ -889,7 +946,7 @@ async function main() {
             let expectedName = null;
             if (target.startsWith("@e")) {
               const info = rt.refs.get(target);
-              if (!info) return Response.json({ ok: false, error: `unknown ref ${target}; run screen first` }, { status: 400 });
+              if (!info) return sendJson(res, 400, { ok: false, error: `unknown ref ${target}; run screen first` });
               x = info.cx;
               y = info.cy;
               label = `${target} "${info.name}"`;
@@ -900,7 +957,7 @@ async function main() {
               label = `(${x},${y})`;
             }
             if (!Number.isFinite(x) || !Number.isFinite(y)) {
-              return Response.json({ ok: false, error: "click needs @eN or X Y [--force]" }, { status: 400 });
+              return sendJson(res, 400, { ok: false, error: "click needs @eN or X Y [--force]" });
             }
             const hitCheck = await rt.page.evaluate(({ px, py, expName }) => {
               const hit = document.elementFromPoint(px, py);
@@ -911,18 +968,18 @@ async function main() {
               return { hitDesc: `hit=${clickable.tagName.toLowerCase()}[role=${clickable.getAttribute("role") || "-"}] "${txt.slice(0, 40)}"`, occluded };
             }, { px: x, py: y, expName: expectedName });
             if (hitCheck.occluded && !force) {
-              return new Response(`OCCLUDED_CLICK aborted on ${label} at (${x},${y}) | ${hitCheck.hitDesc} (re-run screen or pass --force)\n`, { status: 409 });
+              return sendText(res, 409, `OCCLUDED_CLICK aborted on ${label} at (${x},${y}) | ${hitCheck.hitDesc} (re-run screen or pass --force)\n`);
             }
             await noteInput(rt);
             await rt.page.mouse.click(x, y);
             await rt.page.waitForTimeout(SETTLE_MS);
-            return new Response(`clicked ${label} at (${x},${y}) | ${hitCheck.hitDesc} | url=${rt.page.url()}\n`);
+            return sendText(res, 200, `clicked ${label} at (${x},${y}) | ${hitCheck.hitDesc} | url=${rt.page.url()}\n`);
           }
           if (body.op === "fill") {
             const target = cmdArgs[0] ?? "";
             const text = cmdArgs.slice(1).join(" ");
             const info = rt.refs.get(target);
-            if (!info) return Response.json({ ok: false, error: `unknown ref ${target}; run screen first` }, { status: 400 });
+            if (!info) return sendJson(res, 400, { ok: false, error: `unknown ref ${target}; run screen first` });
 
             if (info.tag === "select") {
               const stamp = await stampInput(rt);
@@ -936,10 +993,10 @@ async function main() {
                 el.dispatchEvent(new Event("change", { bubbles: true }));
                 return { ok: true, value: el.value, text: match.text.trim() };
               }, { px: info.cx, py: info.cy, val: text });
-              if (!selected.ok) return Response.json({ ok: false, error: selected.reason }, { status: 409 });
+              if (!selected.ok) return sendJson(res, 409, { ok: false, error: selected.reason });
               recordInput(rt, stamp);
               await rt.page.waitForTimeout(SETTLE_MS);
-              return new Response(`selected ${target} -> "${selected.text}" (value=${selected.value})\n`);
+              return sendText(res, 200, `selected ${target} -> "${selected.text}" (value=${selected.value})\n`);
             }
 
             await noteInput(rt);
@@ -954,10 +1011,10 @@ async function main() {
               return { isEditable, tag: active?.tagName?.toLowerCase() ?? "none" };
             });
             if (!focusCheck.isEditable) {
-              return Response.json(
-                { ok: false, error: `fill focus failed on ${target} (activeElement=${focusCheck.tag}); re-run screen to check occlusion` },
-                { status: 409 },
-              );
+              return sendJson(res, 409, {
+                ok: false,
+                error: `fill focus failed on ${target} (activeElement=${focusCheck.tag}); re-run screen to check occlusion`,
+              });
             }
             await noteInput(rt);
             await rt.page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
@@ -971,23 +1028,23 @@ async function main() {
               }
               return (active?.textContent || "").length;
             });
-            return new Response(`filled ${target} "${info.name}" (sent=${text.length}, readback_len=${readback})\n`);
+            return sendText(res, 200, `filled ${target} "${info.name}" (sent=${text.length}, readback_len=${readback})\n`);
           }
           if (body.op === "press") {
             const key = cmdArgs[0] ?? "Enter";
             await noteInput(rt);
             await rt.page.keyboard.press(key);
             await rt.page.waitForTimeout(300);
-            return new Response(`pressed ${key} | url=${rt.page.url()}\n`);
+            return sendText(res, 200, `pressed ${key} | url=${rt.page.url()}\n`);
           }
           if (body.op === "scroll") {
             const dir = cmdArgs[0] ?? "down";
             const ref = cmdArgs[1];
             const refInfo = ref && ref.startsWith("@e") ? rt.refs.get(ref) : null;
             if (ref && ref.startsWith("@e") && !refInfo) {
-              return Response.json({ ok: false, error: `unknown ref ${ref}; run screen first` }, { status: 400 });
+              return sendJson(res, 400, { ok: false, error: `unknown ref ${ref}; run screen first` });
             }
-            const res = await rt.page.evaluate(
+            const resScroll = await rt.page.evaluate(
               ({ direction, targetPt }) => {
                 const vw = window.innerWidth;
                 const vh = window.innerHeight;
@@ -1038,45 +1095,50 @@ async function main() {
               },
               { direction: dir, targetPt: refInfo ? { cx: refInfo.cx, cy: refInfo.cy } : null },
             );
-            if (res.error) {
-              return Response.json({ ok: false, error: `${res.error} for ${ref}` }, { status: 409 });
+            if (resScroll.error) {
+              return sendJson(res, 409, { ok: false, error: `${resScroll.error} for ${ref}` });
             }
             await rt.page.waitForTimeout(300);
-            return new Response(`scrolled ${dir} (axis=${res.axis} ${res.before}->${res.after}, delta=${res.moved})\n`);
+            return sendText(res, 200, `scrolled ${dir} (axis=${resScroll.axis} ${resScroll.before}->${resScroll.after}, delta=${resScroll.moved})\n`);
           }
           if (body.op === "goto") {
             const p = cmdArgs[0] ?? "/";
             const targetUrl = p.startsWith("http") ? p : `${appUrl}${p.startsWith("/") ? p : `/${p}`}`;
             if (readOnlyGuard && new URL(targetUrl).origin !== new URL(appUrl).origin) {
-              return Response.json({ ok: false, error: `cross-origin goto blocked in read-only mode: ${targetUrl}` }, { status: 403 });
+              return sendJson(res, 403, { ok: false, error: `cross-origin goto blocked in read-only mode: ${targetUrl}` });
             }
-            const res = await rt.page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: rt.navTimeout });
+            const navRes = await rt.page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: rt.navTimeout });
             await settleAfterNav(rt);
-            return new Response(`navigated to ${rt.page.url()} (status=${res ? res.status() : "none"})\n`);
+            return sendText(res, 200, `navigated to ${rt.page.url()} (status=${navRes ? navRes.status() : "none"})\n`);
           }
           if (body.op === "back") {
-            const res = await rt.page.goBack({ waitUntil: "domcontentloaded", timeout: rt.navTimeout });
+            const navRes = await rt.page.goBack({ waitUntil: "domcontentloaded", timeout: rt.navTimeout });
             await settleAfterNav(rt);
-            return new Response(`went back -> ${rt.page.url()} (status=${res ? res.status() : "spa_or_none"})\n`);
+            return sendText(res, 200, `went back -> ${rt.page.url()} (status=${navRes ? navRes.status() : "spa_or_none"})\n`);
           }
           if (body.op === "reload") {
-            const res = await rt.page.reload({ waitUntil: "domcontentloaded", timeout: rt.navTimeout });
+            const navRes = await rt.page.reload({ waitUntil: "domcontentloaded", timeout: rt.navTimeout });
             await settleAfterNav(rt);
-            return new Response(`reloaded ${rt.page.url()} (status=${res ? res.status() : "none"})\n`);
+            return sendText(res, 200, `reloaded ${rt.page.url()} (status=${navRes ? navRes.status() : "none"})\n`);
           }
           if (body.op === "wait") {
             const ms = Math.min(5000, Math.max(50, Number(cmdArgs[0] ?? 500)));
             await rt.page.waitForTimeout(ms);
-            return new Response(`waited ${ms}ms\n`);
+            return sendText(res, 200, `waited ${ms}ms\n`);
           }
-          return Response.json({ ok: false, error: `unknown op: ${body.op}` }, { status: 400 });
+          return sendJson(res, 400, { ok: false, error: `unknown op: ${body.op}` });
         } catch (err) {
-          return Response.json({ ok: false, error: String(err) }, { status: 500 });
+          return sendJson(res, 500, { ok: false, error: String(err) });
         }
       }
-      return new Response("not found", { status: 404 });
-    },
+      return sendText(res, 404, "not found");
+    } catch (err) {
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: String(err) });
+    }
   });
+  rawControlServer.requestTimeout = 120000;
+  rawControlServer.keepAliveTimeout = 120000;
+  controlServer = await listenLoopback(rawControlServer);
 
   writeFileSync(
     statePath,

@@ -18,11 +18,7 @@ DOWNWEIGHTED_ACTIONS = frozenset({
 WEB_GPT_PRO = "web-gpt-pro"
 PERSONAL_PLAN_TYPES = frozenset({"pro", "prolite", "promax"})
 COMPANY_FALLBACK_PLAN_TYPES = frozenset({"self_serve_business_prolite"})
-CONTEST_DAILY_LIMITED_UPLOAD = "contest-daily-limited-upload"
-CONTEST_PUBLISHING_ACTIONS = frozenset({
-  "contest-public-repo-push", "contest-free-deploy", "contest-submit", "contest-demo-video-upload",
-  CONTEST_DAILY_LIMITED_UPLOAD,
-})
+CONTEST_PUBLISH = "contest-publish"
 _MISSING = object()
 
 
@@ -48,8 +44,7 @@ def gpt_pro_context_mode(preflight: object) -> ContextMode | None:
 
 
 def decide(*, stop_kind: str, has_recommendation: bool, has_default: bool, action: str,
-           enabled: bool, preflight: object = None, local_acceptance: object = _MISSING,
-           remaining_daily_submissions: object = _MISSING) -> Approval:
+           enabled: bool, preflight: object = None, local_acceptance: object = _MISSING) -> Approval:
   """Decide a stop with a nonempty kind and an exact action ID."""
   if (
     enabled is not True
@@ -62,21 +57,16 @@ def decide(*, stop_kind: str, has_recommendation: bool, has_default: bool, actio
     return "require-human"
   if stop_kind.strip().casefold() == "reserved":
     return "require-human"
-  if remaining_daily_submissions is _MISSING:
-    remaining_daily_submissions = 0
-  elif type(remaining_daily_submissions) is not int or remaining_daily_submissions < 0:
-    return "require-human"
   normalized_action = action.strip().casefold()
   if normalized_action in DOWNWEIGHTED_ACTIONS:
     return "downweight"
   if normalized_action == WEB_GPT_PRO:
     if action != WEB_GPT_PRO or gpt_pro_context_mode(preflight) is None:
       return "downweight"
-  if normalized_action in CONTEST_PUBLISHING_ACTIONS:
-    if action != normalized_action or local_acceptance != "passed":
+  # Route any retired or custom contest-* variant here too so it cannot bypass local_acceptance via generic allow-auto.
+  if normalized_action == CONTEST_PUBLISH or normalized_action.startswith("contest-"):
+    if action != CONTEST_PUBLISH or local_acceptance != "passed":
       return "require-human"
-    if action == CONTEST_DAILY_LIMITED_UPLOAD and remaining_daily_submissions < 2:
-      return "downweight"
   if action != action.strip():
     return "require-human"
   if has_recommendation is True or has_default is True:

@@ -1,6 +1,6 @@
 ---
 description: Configurable multi-axis PR review with a recommendation matrix for existing CC, Codex, Gemini, and web GPT paths, plus a Traditional Chinese comparison report.
-argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <owner/repo>=<SHA> ...]"
+argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <owner/repo>=<SHA> ...] | --closeout <target>"
 ---
 
 <!-- 本檔在契約測試底下：cd ~/.claude/commands/tests && python3 test_pr_review_modular_structure_contract.py && python3 test_pr_review_c4_dispatch_contract.py && python3 test_pr_review_followup_continuity_contract.py && python3 test_pr_review_report_projection_contract.py && python3 test_pr_review_self_verify_contract.py && python3 test_pr_review_spec_transport_contract.py && python3 test_pr_review_repo_profile_contract.py && python3 test_pr_review_targets_contract.py && python3 test_pr_review_group_report_contract.py && python3 test_pr_review_gemini_web_contract.py && python3 test_pr_review_cc_group_contract.py && python3 test_pr_review_codex_group_contract.py && python3 test_pr_review_merged_range_contract.py && python3 test_pr_review_diff_lint_contract.py && bash ~/.claude/commands/tests/failure-mode-loop-contract.test.sh；python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py -->
@@ -36,10 +36,11 @@ Orchestrate a PR review by showing existing execution paths, recommending task-f
 - `/pr-review <target>` — 單一 PR：PR number、`https://github.com/owner/repo/pull/123` 或 `https://bitbucket.org/workspace/repo/pull-requests/123`
 - `/pr-review <target-1> <target-2> ...` — 同一功能的整組 PR：一個以上 target，每個都是完整 URL，或本次對話已明確指名的編號；Tab 自動完成與參數解析看 `<target-1> [<target-2> ...]`，順序不影響整組身分
 - `/pr-review --merged <PR URL...> [--since <owner/repo>=<SHA> ...]` — 已合併 PR 的批次補審（範圍模式）：每個 repo 換算成一個範圍目標 R→T，審 T 上目前的程式；每個 repo 可另夾一張 head 已包含目的分支最新版的開著 PR（T 用它的 head）；見下方範圍模式輸入與 Step 2.06
+- `/pr-review --closeout <target>` — 合併前對帳（單一未合併 PR）：不派審查席，只拿前輪報告的待處理項對目前 head 與處置紀錄，列出還沒結的；見 Step 10
 
 ## Step 1: Parse Input & Detect Platform
 
-單一 target 沿舊解析；多個 target 逐項解析後去重成同一份清單，後續步驟一律對清單裡的每個 target 執行。
+單一 target 沿舊解析；多個 target 逐項解析後去重成同一份清單，後續步驟一律對清單裡的每個 target 執行。出現 `--closeout` 時只接受一個 target，解析後改走 Step 10，不跑本檔其他審查步驟。
 
 | Input                                            | Platform    | Extract                                    |
 | ------------------------------------------------ | ----------- | ------------------------------------------ |
@@ -103,7 +104,7 @@ Isolate review in a worktree pinned to exact PR head (keeps main checkout clean 
   REPO_PROFILE=$(python3 ~/.claude/scripts/pr-review-profile.py --remote "$(git -C "$(git rev-parse --show-toplevel)" remote get-url origin)")
   ```
   `spec_globs` 進 2.6、`conventions_docs` 進 Step 3 CC shared prompt、`authority` 僅由 2.65.1 與 C4 核驗器從 review root origin 自讀。
-- **`TRUNK_BRANCH` 三層順序**：(1) `REPO_PROFILE.trunk` → (2) `git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||'` → (3) `master`。同步記 `TRUNK_SOURCE`（`profile <source 路徑>`／`origin/HEAD`／`default master`），報告 header 印 `TRUNK=<x> (source: profile <path> | origin/HEAD | default master)`；2.55 provenance 與 C4 authored-hunk 一律引用 `TRUNK_BRANCH`、不硬編 master。
+- **`TRUNK_BRANCH` 三層順序**：(1) `REPO_PROFILE.trunk` → (2) `git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||'` → (3) `master`。同步記 `TRUNK_SOURCE`（`profile <source 路徑>`／`origin/HEAD`／`default master`），報告 header 印 `TRUNK=<x> (source: profile <path> | origin/HEAD | default master)`；C4 authored-hunk 使用 `TRUNK_BRANCH`，逐檔歸因使用 Step 2.55 的固定 SHA。
 
 **單輸入沿用原流程**：2.5.1–2.5.4 的 `$REVIEW_ROOT="$REPO_ROOT/.worktrees/review-pr-${PR_ID}"` 只有單輸入才使用；範圍目標（Step 2.06 已建）不重跑 2.5.0–2.5.2。
 
@@ -144,7 +145,10 @@ LOCAL_BASE=$(git rev-parse "origin/$BASE_BRANCH")
 ```bash
 REPO_ROOT=$(git rev-parse --show-toplevel)
 REVIEW_ROOT="$REPO_ROOT/.worktrees/review-pr-${PR_ID}"
-[ -d "$REVIEW_ROOT" ] && git worktree remove --force "$REVIEW_ROOT"
+# 不帶 --force：同段指令含 worktree add 時 worktree-remove-gate 會跳過核對，舊審查樹若有未保存改動會被直接刪掉
+if [ -d "$REVIEW_ROOT" ] && ! git worktree remove "$REVIEW_ROOT"; then
+  echo "⚠️ 舊審查 worktree 有未保存改動或無法移除：$REVIEW_ROOT，先保存或確認可丟棄後再重跑" && exit 1
+fi
 git worktree add "$REVIEW_ROOT" "origin/$PR_BRANCH"
 # 僅在 package.json＋lockfile 完全一致時才 symlink 既有 node_modules（禁在 symlink 狀態下 install）
 NODE_MOD_SRC=""
@@ -193,20 +197,51 @@ Main-only continuity check; never inject prior findings or audit content into fr
 
 ## Step 2.55: Authored vs Inherited Provenance
 
-Always run for non-range PRs (even when `BASE_BRANCH = TRUNK_BRANCH`, where header writes `provenance: N authored / 0 inherited（base = trunk）`, never N-A):
+Always run for non-range PRs. For each target, use its own Step 2.5 `REVIEW_ROOT`, verified destination `PR_DESTINATION_SHA` (base SHA) and source `PR_HEAD` (head SHA). Set `INPUT_BINDING` from that target's `review_input_basis.input_binding` and put its Step 2 diffstat paths in the Bash array `PR_CHANGED_FILES` (one exact repo-relative path per entry).
+
+Check which paths were changed by commits in `git merge-base <base_sha> <head_sha>`..<head_sha>, including changes later reverted. Count merge edits only when the path differs from every parent, so a merge that merely brings in a file from base leaves it inherited. If the binding, history or file path cannot be verified, record `未知` with the reason and keep that classification downstream.
 
 ```bash
-git fetch origin "$TRUNK_BRANCH" --quiet
-for f in <Step 2 diffstat 的每個變更檔>; do
-  if git diff --quiet "origin/$TRUNK_BRANCH" "origin/$PR_BRANCH" -- "$f"; then
-    echo "inherited: $f"
-  else
-    echo "authored: $f"
-  fi
-done
+python3 -I - "$REVIEW_ROOT" "$PR_DESTINATION_SHA" "$PR_HEAD" "$INPUT_BINDING" "${PR_CHANGED_FILES[@]}" <<'PY'
+import os
+import subprocess
+import sys
+
+root, base, head, binding, *paths = sys.argv[1:]
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", root, *args])
+
+
+changed = None
+reason = "input binding unavailable"
+if binding == "verified" and root and base and head:
+    try:
+        reason = "shallow history"
+        if git("rev-parse", "--is-shallow-repository").strip() == b"false":
+            merge_bases = git("merge-base", "--all", base, head).decode("ascii").split()
+            reason = "merge base ambiguous"
+            if len(merge_bases) == 1:
+                history = git("log", "--format=", "--name-only", "-z", "--no-renames",
+                              "--diff-merges=combined", f"{merge_bases[0]}..{head}", "--")
+                changed = set(history.split(b"\0"))
+                print(f"provenance range: {merge_bases[0]}..{head}", file=sys.stderr)
+    except (OSError, subprocess.CalledProcessError):
+        reason = "git history query failed"
+
+if changed is None:
+    print(f"provenance unavailable: {reason}", file=sys.stderr)
+for path in paths:
+    if changed is None or not path:
+        print(f"未知: {path}")
+    else:
+        label = "authored" if os.fsencode(path) in changed else "inherited"
+        print(f"{label}: {path}")
+PY
 ```
 
-Wire provenance into three places: (1) Step 3 CC reviewer prompts (deep review authored, light scan inherited + per-file accounting); (2) Step 5 grading（inherited 檔上的 finding 視同範圍外，即使 CONFIRMED 也 cap 參考用＋建議另開 ticket，never dropped）; (3) report「變更概要」distribution + method line.
+Wire provenance into three places: (1) Step 3 CC reviewer prompts (deep review authored, light scan inherited, normal review with `未知` attribution + per-file accounting); (2) Step 5 grading（inherited 檔上的 finding 視同範圍外，即使 CONFIRMED 也 cap 參考用＋建議另開 ticket，never dropped；`未知` 依一般規則分級並保留歸因缺口）; (3) report「變更概要」state counts for `authored`／`inherited`／`未知`, the fixed comparison range when available, and reasons for unknown classifications.
 範圍模式（`kind: range`）不跑本步：不做 authored／inherited 判定，不套 inherited cap 參考用降級，也不注入 provenance 清單；所有入口檔照正常 Must／Should 分級，作者歸因改由 Step 4.8 記錄，header 寫 `provenance: N-A (merged-range mode)`。
 
 > **按需載入**：執行 Step 2.6（偵測 PR spec/plan 與組 `SPEC_CONTEXT_BLOCK`）及 Step 2.65（Formal Normative Spec Gate 掃描與 authority reducer）前 → `Read ~/.claude/references/pr-review/formal-spec-gate.md`。
@@ -289,7 +324,7 @@ Do NOT inject output into any model axis prompt (Main consumes at synthesis). Fa
 
 範圍模式（`kind: range`）與多目標不跑，也不寫這一行：群組與範圍報告的狀態行由 Step 4.8 的草稿器產生，沒有這一欄；直接接 Step 2.98。
 
-Catches three type-level rules the compiler accepts (`no-misused-promises`, `switch-exhaustiveness-check`, and `no-unsafe-assignment` on non-test files) using one pinned toolchain (`~/.claude/scripts/diff-lint/`, independent of repo lint config) on `git archive` snapshots of head vs base, subtracting base hits by diff line mapping + comment-free token fingerprint; files git marks `linguist-generated` are skipped. Only changed files are linted: a change in A that creates a violation in an untouched B is not reported, so the header says「改動檔內」and never claims the whole PR is clean. Every `node_modules` level is mirrored from the checkout that `$REVIEW_ROOT/node_modules` points to (Step 2.5.2), with workspace packages kept inside each snapshot. Use Step 2.5 verified SHAs (never moving `origin/$BASE_BRANCH`). When Step 2.55 marked inherited files, add `--files <authored TS files>` after `--head "$PR_HEAD"` so hits in other people's already-merged files are not pinned on this PR; with zero authored TS files, skip the run and write header `N-A（無 authored TypeScript 檔）`. Run **once** with the Bash timeout set to 660000 ms (each side has a 5-minute deadline); the output goes to a per-PR file because synthesis comes much later:
+Catches three type-level rules the compiler accepts (`no-misused-promises`, `switch-exhaustiveness-check`, and `no-unsafe-assignment` on non-test files) using one pinned toolchain (`~/.claude/scripts/diff-lint/`, independent of repo lint config) on `git archive` snapshots of head vs base, subtracting base hits by diff line mapping + comment-free token fingerprint; files git marks `linguist-generated` are skipped. Only changed files are linted: a change in A that creates a violation in an untouched B is not reported, so the header says「改動檔內」and never claims the whole PR is clean. Every `node_modules` level is mirrored from the checkout that `$REVIEW_ROOT/node_modules` points to (Step 2.5.2), with workspace packages kept inside each snapshot. Use Step 2.5 verified SHAs (never moving `origin/$BASE_BRANCH`). When Step 2.55 marked TypeScript files `inherited` or `未知`, add `--files <authored TS files>` after `--head "$PR_HEAD"` and disclose the number of `未知` TypeScript files omitted. With zero authored TS files, skip the run and write header `SKIPPED (provenance unknown)` if any TypeScript file has unknown attribution, otherwise `N-A（無 authored TypeScript 檔）`. Run **once** with the Bash timeout set to 660000 ms (each side has a 5-minute deadline); the output goes to a per-PR file because synthesis comes much later:
 
 ```bash
 if PR_BASE=$(git -C "$REVIEW_ROOT" merge-base "$PR_DESTINATION_SHA" "$PR_HEAD"); then node ~/.claude/scripts/diff-lint/diff-lint-new.mjs --repo "$REVIEW_ROOT" --base "$PR_BASE" --head "$PR_HEAD"; else echo 'DIFF_LINT_RESULT: skipped reason=merge-base-unavailable'; fi | tee "/tmp/diff-lint-axis-${PR_ID}.txt"
@@ -306,20 +341,21 @@ Same consumption rule as Step 2.97: deterministic output, Main alone consumes at
 
 將既有 PR review 路徑（含初次 reviewer 席位）整理成當次可選席位；`REVIEW_SELECTION` 是本輪唯一選擇來源（不新增 model registry／adapter）。矩陣採「模型／執行路徑為列、審查角度為欄」，`—` 代表不可配。
 
-| 模型／執行路徑 | context-aware primary | security | formal spec | Codex 中性 | Codex 對抗 | Gemini Flash | Gemini Pro | web GPT Pro |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `opus`／`typescript-reviewer` | 可選；`.ts`/`.tsx`/`.js`/`.jsx` dominant 時推薦 | — | — | — | — | — | — | — |
-| `opus`／`python-reviewer` | 可選；`.py` dominant 時推薦 | — | — | — | — | — | — | — |
-| `opus`／`code-reviewer` | 可選；混合語言或無 dominant 時推薦 | — | — | — | — | — | — | — |
-| `opus`／`security-reviewer` | — | 可選；依 `ANGLE_ELIGIBILITY` | — | — | — | — | — | — |
-| `opus`／`spec-compliance-reviewer` | — | — | 可選；僅 `gate=ELIGIBLE` 且 evidence requirements 通過 | — | — | — | — | — |
-| `$CODEX_MODEL`／bare `codex review` | — | — | — | 可選；diff-only | — | — | — | — |
-| `$CODEX_MODEL`／companion `adversarial-review` | — | — | — | — | 可選；diff-only | — | — | — |
-| `pr-review-gemini-flash`（唯讀單席） | — | — | — | — | — | 可選 | — | — |
-| `pr-review-gemini-pro`（唯讀單席） | — | — | — | — | — | — | 可選 | — |
-| web GPT Pro／direct（備援 `web-cli chatgpt`） | — | — | — | — | — | — | — | 可選；實驗性既有路徑 |
+| 模型／執行路徑 | context-aware primary | security | formal spec | Codex 中性 | Codex 對抗 | Gemini Flash | Gemini Pro | Gemini Ultra Pro | web GPT Pro |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `opus`／`typescript-reviewer` | 可選；`.ts`/`.tsx`/`.js`/`.jsx` dominant 時推薦 | — | — | — | — | — | — | — | — |
+| `opus`／`python-reviewer` | 可選；`.py` dominant 時推薦 | — | — | — | — | — | — | — | — |
+| `opus`／`code-reviewer` | 可選；混合語言或無 dominant 時推薦 | — | — | — | — | — | — | — | — |
+| `opus`／`security-reviewer` | — | 可選；依 `ANGLE_ELIGIBILITY` | — | — | — | — | — | — | — |
+| `opus`／`spec-compliance-reviewer` | — | — | 可選；僅 `gate=ELIGIBLE` 且 evidence requirements 通過 | — | — | — | — | — | — |
+| `$CODEX_MODEL`／bare `codex review` | — | — | — | 可選；diff-only | — | — | — | — | — |
+| `$CODEX_MODEL`／companion `adversarial-review` | — | — | — | — | 可選；diff-only | — | — | — | — |
+| `pr-review-gemini-flash`（唯讀單席） | — | — | — | — | — | 可選 | — | — | — |
+| `pr-review-gemini-pro`（唯讀單席） | — | — | — | — | — | — | 可選 | — | — |
+| `pr-review-gemini-ultra-pro`（唯讀單席，pi 沙盒） | — | — | — | — | — | — | — | 可選 | — |
+| web GPT Pro／direct（備援 `opencli chatgpt`） | — | — | — | — | — | — | — | — | 可選；實驗性既有路徑 |
 
-Before showing Gemini rows, run `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py --list` to read `model_sources`、`effort`, and show `quota_source` verbatim.
+Before showing Gemini rows, run `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py --list` to read `model_sources`、`effort`, and show `quota_source` verbatim. The Ultra Pro row's `model_sources` is the key `ULTRA_PRO_MODEL`; show the model it currently maps to in `~/.claude/config/ultra-models.env`. For multi-target or range (`kind: range`) reviews, mark the Ultra Pro cell `unavailable`: this pilot has not wired those material flows for it (see `gemini-web-dispatch.md`).
 
 Each compatible cell carries `recommendation` (`recommended | optional`) and `status` (`selected | not-selected | cancelled | unavailable | needs-material`); `selected` cells preserve `path`, requested model/effort, eligibility, selection reason, and fill observed model from runtime receipts (never guess).
 
@@ -341,7 +377,7 @@ REVIEW_SELECTION:
     reason: <why this cell applies or cannot run>
 ```
 
-Codex preset（僅在至少一個 Codex cell `selected` 時設定，不選取角度也不暗加席位）：`default` (`gpt-6.2-astra` / `xhigh` / `xhigh`)、`astra-lite` (`medium`/`medium`)、`deep` (`xhigh`/`max`)、`ultra` (`ultra`/`ultra`)。`$EXTRA_AXES` 只由已 `selected` 的 Gemini cell 投影，可為空。無法解析 logical alias 時寫 `UNAVAILABLE`。
+Codex preset（僅在至少一個 Codex cell `selected` 時設定，不選取角度也不暗加席位）：`default` (`gpt-6.3-astra` / `xhigh` / `xhigh`)、`astra-lite` (`medium`/`medium`)、`deep` (`xhigh`/`max`)、`ultra` (`ultra`/`ultra`)。`$EXTRA_AXES` 只由已 `selected` 的 Gemini cell 投影，可為空。無法解析 logical alias 時寫 `UNAVAILABLE`。
 
 🔌 接線點：ChatGPT 網頁版席位 — 見 WIRING.md
 
@@ -360,7 +396,7 @@ Codex preset（僅在至少一個 Codex cell `selected` 時設定，不選取角
 - [ ] 派 selected CC reviewers（範圍三欄＋「由 /pr-review 派出」〔2.8 基準經標準目錄套用，不貼清單〕＋2.9 輸出＋2.95 chunked＋2.55 provenance）
 - [ ] 跑 Step 2.65.1 取得 `NORMATIVE_SCAN` 再 finalize 2.65；僅 selected `spec-compliance-reviewer` 完成 C4 receipt（`gate=ELIGIBLE`、single dispatch、`tools: []`、reducer 驗證；`SKIPPED` → `dispatch_count=0`）
 - [ ] 僅在至少一個 selected Codex cell 時才跑 Codex config 前置 mutation（未選 Codex 角度禁因 preset 啟動）
-- [ ] 依 selected cells 派 Codex 中性／對抗、Gemini Pro／Flash 或 web GPT Pro（沿用各自 poll／parse／failure contract，失敗不當成功）
+- [ ] 依 selected cells 派 Codex 中性／對抗、Gemini Pro／Flash／Ultra Pro 或 web GPT Pro（沿用各自 poll／parse／failure contract，失敗不當成功）
 - [ ] **預備 Step 4.2 Codex 驗 CC first-pass**（verification 非可選初次席位，Step 3 完後序列觸發）
 
 Launch selected CC reviews in parallel, capped at **5 concurrent background Agent calls per wave** per `subagent-routing.md`.
@@ -395,7 +431,7 @@ Run only when matrix cell is `selected` AND eligibility holds:
 
 > **按需載入**：有任一 selected Codex 席位（中性軸、diff-only 規則、對抗軸或多目標 Codex）時 → `Read ~/.claude/references/pr-review/codex-dispatch.md`（未選 Codex 跳過）。
 
-> **按需載入**：有任一 selected Gemini Pro／Flash 或 web GPT Pro 席位（含多目標）時 → `Read ~/.claude/references/pr-review/gemini-web-dispatch.md`（未選跳過）。
+> **按需載入**：有任一 selected Gemini Pro／Flash／Ultra Pro 或 web GPT Pro 席位（含多目標）時 → `Read ~/.claude/references/pr-review/gemini-web-dispatch.md`（未選跳過）。
 
 ## Step 4: Cross-Axis Verification Pass
 
@@ -470,6 +506,7 @@ Main-only targeted recheck of Step 2.52 `PRIOR_REVIEW_FINDINGS`（不開新 revi
 - [ ] 每條 Must Fix 具 user-visible 重現路徑**且**不修就壞「會出貨的東西」（runtime／資料／build・CI；死測試・死 config・文件不符降 Should Fix，consensus 不豁免；同 `bitbucket-pr-review` 6d-3）。
 - [ ] 每條「缺 X / 該處理 Y」附 search-proof；含假設措辭（「若有人繞過」「假設 API 回 X」）≤ Should Fix（strict-liability 豁免，6d-1）。
 - [ ] **Severity 不得建立在未驗證前提上**：每條 Should Fix 以上問「拿掉未實際查證的論據會不會降？」會降就降並標未驗證（僅官方文件／實跑輸出／file:line 算證據，模型推論或多軸共說不算）。
+- [ ] **排除問題也要有證據**：主審採納「不影響」或「最壞只會……」等排除理由前，問「拿掉未查證的前提，剩下的證據仍足以排除嗎？」若不足，在「這次審查範圍」寫明哪項影響尚未確認，不據此認定或升級缺陷；`OPEN_QUESTION` 沿用原門檻。
 - [ ] 移除／削弱防護類已過 6c Refactor Intent Gate；帶「重要性：」備註者附條目編號與依據（M2 附保護位置／前提組合）且未命中 G1–G4。
 - [ ] Consensus 條複查欄有 4.3a baseline verdict；lone finding 備註有 4.3b 解釋或降級理由；有 spec 時標 spec 作者同人（Step 2.6 item 6）。
 - [ ] 每個 `OPEN_QUESTION` 皆有去處；末段有「這次審查範圍」（底線完成與否、C4 整理、推薦但未選、派出後才到回覆；Step 4.2 仍花 Codex 額度，不寫外部成本為零）。
@@ -565,6 +602,7 @@ git worktree list --porcelain | grep -qx "worktree $REVIEW_ROOT" && echo "⚠️
 Never skip config restore or worktree cleanup (only retain worktree if user explicitly asked to run manual tests there, and track cleanup).
 PR 變更達 8 檔以上或跨多模組時，報告結尾順口問是否用 `/pr-explain` 帶讀或產出互動測驗（若使用者已追問單條 finding 則直接解釋或進 Finding mode）。
 範圍模式在 Step 7 結束、不接 Step 8（不修改 code、不 push、不建立或留言任何 PR）；對 `$PREPARATION_PATH` 每個範圍目標 `review_root` 各跑一次 remove 與確認。
+報告交付後，同一 session 裡使用者指定要修、要貼或要拍板的範圍，一律照 Step 9 收尾（範圍模式只套 9.1–9.3）。
 
 ## Step 8: Optional — Post review comments to PR（user-prompted only，**不是預設流程**）
 
@@ -572,6 +610,31 @@ PR 變更達 8 檔以上或跨多模組時，報告結尾順口問是否用 `/pr
 
 - **8.1 GitHub path**：使用者明定 scope 並確認後，用 `gh pr comment`（或 GitHub review API 發 inline review）；不套 Bitbucket guard，不改寫 `gh pr comment`。
 - **8.2 Bitbucket path**（`bitbucket-pr-mutation` 已退役至 `~/.claude/retired/bitbucket-skills-2026-11-12/`）：只輸出 copy-paste-ready 留言草稿（建草稿前逐條核對「沒做的部分」／未驗證前提，不將未確認改寫成肯定斷言），不呼叫 Bitbucket POST／PUT／DELETE。
+- 使用者只挑部分 finding 貼文或出草稿時，同一則回覆照 Step 9.1 列出沒交出去的項目。
+
+## Step 9: 報告後的未結項目（同一 session 的後續對話）
+
+歷史回測（2026-12-11，21 筆報告有提、合併後才修）顯示：漏掉的不是等級，而是使用者用等級或編號選了一部分範圍後，範圍外的項目沒人再提，未回覆的提問就此消失。本步讓每條有處置建議的 finding 在合併前都有明確去向。
+
+1. **部分範圍必列剩餘**：使用者的指示只涵蓋部分 `action=auto-fix | ask-user` finding 時（例如只修 Must、只修某幾條、只貼 #1、只答訪談中的幾題），照做之外，同一則回覆末尾必列「還沒有去向的項目」：Must Fix 與 Should Fix 逐條寫編號＋一句問題；Nice to Have 與參考用寫編號清單與條數。接著問每組要「修／另開票／不修」。PR 作者不是使用者時，另列 Must／Should 中沒進貼文或草稿的項目。指示已涵蓋全部（例如「全部修」「All」）才可省略此清單。
+2. **沒回答不算不修**：使用者沒對清單作答時，不把它當成「不修」或「延後」；下一則修正回報再列一次。
+3. **修正回報寫清已修與未動**：回報固定一行「已修：<編號>；未動：<編號或『無』>」。只有全部 `auto-fix | ask-user` finding 都已修或已有處置紀錄時，才能寫「全數處理完」。
+4. **寫處置紀錄**：使用者對某條或某組作答後，append 一行到 `$REPORT_DIR/pr-<number>-review.dispositions.md`（不存在就建立；不改已發布的 `.audit.md`／`.md`）：`<UTC ISO 時間> | <finding_uid，沒有就寫 F-編號> | 修 | 另開票 | 不修 | 已貼給作者 | 「<使用者原話>」`。只記使用者的回答，agent 自己的建議不寫成使用者決定。
+5. **交付時提醒對帳**：推送修正、更新 PR 或使用者表示準備合併時，回覆末尾附一句「合併前可跑 `/pr-review --closeout <PR>` 對帳還沒結的項目」。
+
+完成條件：本 session 每條 `auto-fix | ask-user` finding 都是已修、已有處置紀錄，或仍列在最近一則回覆的未結清單裡。
+
+## Step 10: `--closeout` 合併前對帳
+
+只讀對帳，不派任何 reviewer，不寫新報告，不改 code。
+
+1. 跑 Step 1、2、2.1、2.5（worktree 對到目前 PR head），再跑 Step 2.52 載入前輪 `.audit.md` 的 `PRIOR_REVIEW_FINDINGS`。PR 已合併、找不到前輪報告或 Step 2.52 回 `SKIPPED` 時，說明原因；`SKIPPED` 時改讀同目錄 `pr-<number>-review.md` 的 Action Items 逐條列出，標「未自動對帳」，再接第 3 步。
+2. 照 Step 4.7 規則逐條判 `FIXED | STILL_OPEN | STALE`（同樣不得派新的 reviewer）。
+3. 讀 `$REPORT_DIR/pr-<number>-review.dispositions.md`（沒有就當空的），每條 finding 取最後一筆處置。
+4. 輸出一張表：先列「`STILL_OPEN` 或 `STALE`，且沒有處置紀錄」的項目，再列有處置紀錄的，最後一行寫已修條數。第一類不是空的，就逐組問「修／另開票／不修」，回答照 Step 9.4 記錄。
+5. 跑 Step 7 清掉 worktree。
+
+完成條件：每條前輪 `auto-fix | ask-user` finding 都出現在表裡，而且狀態與處置欄都有值（處置可寫「無」）。
 
 ## Error Handling
 

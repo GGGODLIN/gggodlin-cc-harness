@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import os
 import re
 import unittest
@@ -11,14 +12,12 @@ from _pr_review_contract_loader import load_pr_review_command
 
 ROOT = Path(os.environ.get("CLAUDE_ROOT_OVERRIDE") or Path(__file__).resolve().parents[2])
 COMMAND_PATH = Path(os.environ.get("PR_REVIEW_COMMAND_PATH", ROOT / "commands/pr-review.md"))
-MODEL_ROUTING_PATH = Path(os.environ.get("MODEL_ROUTING_PATH", ROOT / "model-routing.env"))
 
 
 class PrReviewSpecTransportContractTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
     cls.command = load_pr_review_command(COMMAND_PATH)
-    cls.model_routing = MODEL_ROUTING_PATH.read_text().strip()
     step_start = cls.command.index("## Step 2.6: Detect Spec / Plan Docs in PR")
     step_end = cls.command.index("## Step 2.65: Formal Normative Spec Gate", step_start)
     cls.step = cls.command[step_start:step_end]
@@ -109,18 +108,6 @@ class PrReviewSpecTransportContractTest(unittest.TestCase):
   def test_gemini_slice_is_anchored_to_the_real_axis(self):
     self.assertEqual(1, self.command.count("### Gemini Pro / Flash Review"))
     self.assertEqual(1, self.gemini.count("**Prompt template**"))
-
-  def test_gemini_flash_model_comes_from_the_seat_catalog(self):
-    # 備援拿掉後，Flash 的模型只由席位目錄決定；pr-review 不再自己查型號。
-    self.assertIn('pr-review-gemini-flash', self.command)
-    self.assertNotIn('GEMINI_FLASH_MODEL', self.command)
-    self.assertNotIn('source "$HOME/.claude/model-routing.env"', self.command)
-    self.assertNotRegex(self.command, r'--model="Gemini [^"]*Flash[^"]*"')
-    self.assertNotRegex(self.command, r'--model="gemini-[^"]*flash[^"]*"')
-    self.assertEqual(
-      ["GEMINI_FLASH_MODEL=gemini-4-hydrogen-high", "GEMINI_FLASH_MAGPIE_MODEL=group/gemini-flash:high"],
-      self.model_routing.splitlines(),
-    )
 
 
 if __name__ == "__main__":

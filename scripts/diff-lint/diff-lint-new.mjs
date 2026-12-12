@@ -18,7 +18,8 @@ const require = createRequire(import.meta.url);
 const SELF = fileURLToPath(import.meta.url);
 
 const RULES = Object.freeze({
-  '@typescript-eslint/no-misused-promises': 'error',
+  // React JSX event handlers (onClick/onSubmit) commonly catch internally; keep checking arguments/returns/conditionals.
+  '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: { attributes: false } }],
   // A default branch counts as handling the rest of the union: the rule's target is a switch that silently drops a member.
   '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true, allowDefaultCaseForExhaustiveSwitch: true }],
   '@typescript-eslint/no-unsafe-assignment': 'error',

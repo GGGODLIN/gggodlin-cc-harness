@@ -2,6 +2,19 @@
 
 公開版 harness 的變更紀錄。每一節對應一次發布；「Unreleased」是已整備、尚未推上公開 repo 的候選。只記對讀者有意義的變動，不逐檔列 diff。
 
+## 2026-12-12
+
+### 新增
+- **兩支防資料遺失／外洩的 hook**：`hooks/worktree-remove-gate.py`（`git worktree remove` 前比對會遺失的未 commit／未進主線檔案，有差異就擋並指出 `stash`／開 branch 的保存方式）與 `hooks/credential-context-grep-gate.py`（擋下帶前後文搜尋憑證設定檔，避免相鄰金鑰行進入 context），各附契約測試與 `install/` 安裝說明。
+- **`skills/mutation-testing` 補充**：新增 `references/python-mutmut.md` 與 `scripts/reapply_mutant_diffs.py`。
+
+### 變更
+- **多模型發想加第六席**：`skills/multi-ai-ideate/` 加入 Muse Wonder 零工具席（effort 鉗制為 `high`），評分改由官方配分導出高重量領域。
+- **研究備援路線**：`skills/research-before-answer/` 新增 Monid 免費層路線，處理 TikTok 與 YouTube／Reddit 抓取失敗。
+- **審查與派工規則**：`commands/advisor.md` 目錄席最長等 30 分鐘；`commands/pr-review.md` 建立審查 worktree 前先不帶 `--force` 移除；`references/review-dispatch-principles.md` 補上游 PR 送出前的雙層把關與顧問順序。
+- **hook 修補**：`repeat-verify-reminder` 擴及失敗後原樣重跑、`pipestatus-zsh-gate` 放行只當 sed 腳本文字的 timeout、`code-search-root-gate`／`lcu-browser-routing-gate` 補回歸測例。
+- **其他**：Astra 槽位改 `gpt-6.3-astra`；`skill-creator` 擋空白 name／description；`multi-qa` 斷點角色成對測試。
+
 ## 2026-12-05
 
 ### 新增

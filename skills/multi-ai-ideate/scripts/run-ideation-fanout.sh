@@ -7,11 +7,11 @@ Usage:
   run-ideation-fanout.sh (--prompt-file <path> | --prompt-dir <dir>) --out-dir <dir> [--prefix <slug>] [--seats <csv>] [--effort <level>] [--min-bytes <n>] [--dry-run]
 
 Options:
-  --prompt-file <path>  Shared self-contained prompt markdown file fed to all seats (Track B 5+0 mode)
-  --prompt-dir <dir>    Directory containing per-seat <seat>.md prompt files, e.g. opus.md, fable.md (Track A 1+4 mode)
+  --prompt-file <path>  Shared self-contained prompt markdown file fed to all seats (Track B 6+0 mode)
+  --prompt-dir <dir>    Directory containing per-seat <seat>.md prompt files, e.g. opus.md, fable.md (Track A 2+4 mode)
   --out-dir <dir>       Output directory for per-seat markdown files (required)
   --prefix <slug>       Filename prefix: <out-dir>/<prefix>-<seat>.md (default: ideas)
-  --seats <csv>         Comma-separated seat keys (default: opus,fable,astra,sol,grok)
+  --seats <csv>         Comma-separated seat keys (default: opus,fable,astra,sol,grok,wonder)
   --effort <level>      Reasoning effort level across all seats (default: max)
   --min-bytes <n>       Minimum valid output size in bytes before triggering 1 retry (default: 800)
   --probe-timeout <sec> Max seconds for preflight 1-token model probe (default: 12)
@@ -25,7 +25,7 @@ PROMPT_FILE=""
 PROMPT_DIR=""
 OUT_DIR=""
 PREFIX="ideas"
-SEATS_CSV="opus,fable,astra,sol,grok"
+SEATS_CSV="opus,fable,astra,sol,grok,wonder"
 EFFORT="max"
 MIN_BYTES=800
 PROBE_TIMEOUT=12
@@ -115,6 +115,9 @@ resolve_effort() {
   local seat="$1"
   if [[ "$seat" == "fable" && "$EFFORT" == "max" ]]; then
     echo "xhigh"
+  elif [[ "$seat" == "wonder" && ( "$EFFORT" == "max" || "$EFFORT" == "xhigh" ) ]]; then
+    # LiveKit 在 Wonder 開始輸出前約 60 秒就回 503；2026-12-11 同一份發想題 max 失敗、high 119 秒完成
+    echo "high"
   else
     echo "$EFFORT"
   fi
@@ -131,8 +134,9 @@ resolve_model() {
     sol)
       if [[ "$GPT_SOL" == group/* ]]; then echo "${GPT_SOL}:${seat_effort}"; else echo "${GPT_SOL}(${seat_effort})"; fi ;;
     grok)  echo "${IDEATION_MODEL_GROK:-grok}:${seat_effort}" ;;
+    wonder) echo "livekit/meta/muse-wonder-1.0:${seat_effort}" ;;
     *)
-      echo "Error: unknown seat '$seat' (expected one of: opus,fable,astra,sol,grok)" >&2
+      echo "Error: unknown seat '$seat' (expected one of: opus,fable,astra,sol,grok,wonder)" >&2
       return 1
       ;;
   esac

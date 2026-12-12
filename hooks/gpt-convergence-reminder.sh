@@ -46,13 +46,18 @@ case "$MODEL" in
   *) exit 0 ;;
 esac
 
+IS_ASTRA=0
+case "$MODEL" in
+  *[Aa][Ss][Tt][Rr][Aa]*) IS_ASTRA=1 ;;
+esac
+
 MSG_GPT='以下只適用於當前主模型為 GPT 的 session。GPT 實作收斂：沿既有工具與派工入口，完成原始要求。新增 retry、fallback、驗證器、狀態或抽象層前，指出原始需求、具體故障或既有契約，並確認既有框架是否已處理。自己新寫的測試、文件與票不能反過來證成需求。驗收與必要收尾達標後交付。重驗要有新改動、實際失敗或尚未解決的驗收缺口。自我 review 維持只修 P0／CRITICAL，以及已證實的核心功能、輸出或驗收缺陷；修後只驗受影響部分。其他改善回報一次。授權與安全確認沿用既有規則。'
 POLICY_PATH="${GPT_CONVERGENCE_POLICY:-$HOME/.codex/AGENTS.md}"
 SHARED_START='<!-- SHARED-AGENT-CONVERGENCE:START -->'
 SHARED_END='<!-- SHARED-AGENT-CONVERGENCE:END -->'
 MSG_SHARED=""
 
-if [ -f "$POLICY_PATH" ]; then
+if [ "$IS_ASTRA" -eq 0 ] && [ -f "$POLICY_PATH" ]; then
   START_COUNT=$(grep -Fxc "$SHARED_START" "$POLICY_PATH" 2>/dev/null || true)
   END_COUNT=$(grep -Fxc "$SHARED_END" "$POLICY_PATH" 2>/dev/null || true)
   if [ "$START_COUNT" = "1" ] && [ "$END_COUNT" = "1" ]; then
@@ -92,13 +97,22 @@ case "${CC_HOST:-claude-code}" in
     ;;
 esac
 
-MSG_HARNESS_COMMON='僅適用 GPT main session。已授權交付若有未被阻塞的必要下一步，直接推進；進度回報不是停點。本條不增加授權，不得用輪詢、空轉或重做已完成工作代替進展。撞錯先修根因：格式、參數、路徑等小錯若三行內可修就直接修，不要因為一個小錯改走另一條執行路徑；確需換路先說明根因何以不可修。人類專屬點交還上限：撞到只有使用者本人在場能做或能拍板的事（sudo／macOS 權限視窗或實體接線／互動式 auth／憑證設定／系統升級，或範圍・權威・對外行為・風險的拍板；有 LCU 或 iPhone 鏡像可操作的 GUI 由 agent 自行操作驗證、不推回使用者），同一點最多試 2 次即自包含交還（脈絡、選項後果、建議與理由各一句；能標「我假設 1…N」就續跑，否則收工）。'
-MSG_HARNESS="背景工作等待規則：${MSG_HARNESS_HOST}${MSG_HARNESS_COMMON}"
+MSG_HARNESS_ADVANCE='僅適用 GPT main session。已授權交付若有未被阻塞的必要下一步，直接推進；進度回報不是停點。本條不增加授權，不得用輪詢、空轉或重做已完成工作代替進展。'
+MSG_HARNESS_DETOUR='撞錯先修根因：格式、參數、路徑等小錯若三行內可修就直接修，不要因為一個小錯改走另一條執行路徑；確需換路先說明根因何以不可修。'
+MSG_HARNESS_HUMAN='人類專屬點交還上限：撞到只有使用者本人在場能做或能拍板的事（sudo／macOS 權限視窗或實體接線／互動式 auth／憑證設定／系統升級，或範圍・權威・對外行為・風險的拍板；有 LCU 或 iPhone 鏡像可操作的 GUI 由 agent 自行操作驗證、不推回使用者），同一點最多試 2 次即自包含交還（脈絡、選項後果、建議與理由各一句；能標「我假設 1…N」就續跑，否則收工）。'
 
-# 只放 GPT：同一套 always-on 規則下不同模型的報告精簡度有落差，
-# 寫進共用 command 或 output style 會連 Claude 一起改動。
-MSG_COMM='對使用者的溝通寫法（僅適用當前 GPT main）：直接回答使用者實際提出的問題。需要糾正時，指出對應原句；對比必須有真實對象。進度只報新增結果、必要阻塞與下一步。同一限制集中說一次，條件改變時才更新。出錯時，簡述錯誤、修正與影響，接著處理問題；用修正結果回應糾正。首次提機制，用白話說它做什麼；改變方向時交代原同意事項與新證據。本段只管寫法，不改任何既有的查證、證據副檔或拍板要求。'
+# 放在 GPT 專用入口，避免共用 output style 連其他模型一起改動。
+MSG_TONE='非防禦性表達（僅限當前 GPT 主對話給使用者的回覆）：直接回答使用者實際提出的問題，先給結論。不預設誤解，不反駁假想立場，不為求平衡硬湊反例。只補充影響判斷、行動或風險的限制，正面說明適用條件。同一限制集中說一次，條件改變時才更新。被質疑時先核對證據。錯了直接更正，不找補、不改換原意；原判有據就說明依據，不盲目附和。只改寫法，不改任何既有的查證、驗收、安全、證據副檔或拍板要求。'
 
-MSG="${MSG_CONVERGE}"$'\n\n'"${MSG_HARNESS}"$'\n\n'"${MSG_COMM}"
+if [ "$IS_ASTRA" -eq 1 ]; then
+  # Astra 消融時不加換路句與額外溝通規則也過關，保留精簡分支。
+  MSG_HARNESS="背景工作等待規則：${MSG_HARNESS_HOST}${MSG_HARNESS_ADVANCE}${MSG_HARNESS_HUMAN}"
+  MSG="${MSG_CONVERGE}"$'\n\n'"${MSG_HARNESS}"
+else
+  MSG_HARNESS="背景工作等待規則：${MSG_HARNESS_HOST}${MSG_HARNESS_ADVANCE}${MSG_HARNESS_DETOUR}${MSG_HARNESS_HUMAN}"
+  MSG_COMM='對使用者的溝通寫法（僅適用當前 GPT main）：需要糾正時，指出對應原句；對比必須有真實對象。進度只報新增結果、必要阻塞與下一步。出錯時，簡述錯誤、修正與影響，接著處理問題。首次提機制，用白話說它做什麼；改變方向時交代原同意事項與新證據。'
+  MSG="${MSG_CONVERGE}"$'\n\n'"${MSG_HARNESS}"$'\n\n'"${MSG_COMM}"
+fi
+MSG+=$'\n\n'"${MSG_TONE}"
 
 jq -cn --arg event "$EVENT" --arg ctx "$MSG" '{hookSpecificOutput:{hookEventName:$event,additionalContext:$ctx}}'

@@ -88,6 +88,45 @@ class PrReviewFollowupContinuityContractTest(unittest.TestCase):
     self.assertIn("前輪 finding 對帳", self.command)
     self.assertIn("每個 prior actionable finding_uid", self.command)
 
+  def test_post_report_leftovers_are_listed_and_recorded(self):
+    start = self.command.index("## Step 9: 報告後的未結項目")
+    end = self.command.index("## Step 10: `--closeout` 合併前對帳", start)
+    step9 = self.command[start:end]
+    for marker in (
+      "還沒有去向的項目",
+      "修／另開票／不修",
+      "沒回答不算不修",
+      "已修：<編號>；未動：<編號或『無』>",
+      "pr-<number>-review.dispositions.md",
+      "agent 自己的建議不寫成使用者決定",
+      "/pr-review --closeout <PR>",
+      "完成條件：",
+    ):
+      with self.subTest(marker=marker):
+        self.assertIn(marker, step9)
+    step7 = self.command[self.command.index("## Step 7: Cleanup worktree"):self.command.index("## Step 8:")]
+    self.assertIn("一律照 Step 9 收尾", step7)
+    step8 = self.command[self.command.index("## Step 8:"):start]
+    self.assertIn("照 Step 9.1", step8)
+
+  def test_closeout_mode_reuses_recheck_without_reviewers(self):
+    start = self.command.index("## Step 10: `--closeout` 合併前對帳")
+    end = self.command.index("## Error Handling", start)
+    step10 = self.command[start:end]
+    for marker in (
+      "不派任何 reviewer",
+      "Step 2.52",
+      "照 Step 4.7 規則",
+      "dispositions.md",
+      "沒有處置紀錄",
+      "跑 Step 7",
+      "完成條件：",
+    ):
+      with self.subTest(marker=marker):
+        self.assertIn(marker, step10)
+    self.assertIn("`/pr-review --closeout <target>`", self.command)
+    self.assertIn("改走 Step 10", self.command[self.command.index("## Step 1:"):self.command.index("## Step 2:")])
+
 
 if __name__ == "__main__":
   unittest.main()

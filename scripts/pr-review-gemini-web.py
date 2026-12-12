@@ -22,7 +22,7 @@ SEAT_ANGLE = {
   "web-gpt": {"seat": "web-gpt", "angle": "web GPT Pro", "source": "web",
               "default_model": "web-gpt-pro"},
 }
-INTERFACE_REQUIREMENT = {"web-gpt": "web-cli_chatgpt_ask"}
+INTERFACE_REQUIREMENT = {"web-gpt": "opencli_chatgpt_ask"}
 SEVERITY_TO_SUGGESTION = {
   "CRITICAL": "Must Fix", "HIGH": "Must Fix", "MEDIUM": "Should Fix", "LOW": "參考用",
 }

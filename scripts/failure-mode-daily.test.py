@@ -212,6 +212,22 @@ class FailureModeDailyTest(unittest.TestCase):
     self.assertIn(invalid.strip(), out)
     self.assertIn("Failure-miss 0", out)
 
+  def test_subitem_id_in_third_column_maps_to_class_without_counting_unreviewed_escalation(self):
+    head_with_probes = HEAD.replace(
+      "## 案例登記",
+      "## 探針定義\n- [F5.2] 雙處規則漂移\n- [F6.1] 測試漏洞\n\n## 案例登記",
+    )
+    valid_unreviewed = f"{TODAY.isoformat()} | Failure-miss | F5.2 | app | feat/01 | 雙處規則 → 漂移 | implement-review\n"
+    invalid_probe = f"{TODAY.isoformat()} | Failure-miss | F5.9 | app | feat/02 | 不存在探針 → 應拒收 | implement-review\n"
+    parsed = self.mod.parse(head_with_probes + valid_unreviewed + invalid_probe, TODAY)
+    self.assertEqual(len(parsed.rows), 1)
+    self.assertEqual(parsed.rows[0].fn, "F5")
+    self.assertIsNone(parsed.rows[0].probe)
+    self.assertFalse(parsed.rows[0].reviewed)
+    self.assertEqual(parsed.bad, [invalid_probe.strip()])
+    _, totals = self.mod.escalation_candidates(parsed, TODAY)
+    self.assertEqual(totals, {})
+
   def test_append_between_reread_and_replace_is_copied_over(self):
     self.tax.write_text(HEAD + row(1))
     self.tax.chmod(0o644)

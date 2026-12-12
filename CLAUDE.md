@@ -34,12 +34,14 @@
 - 用前綴或萬用字元挑目錄／檔案批次刪除前，先比對本次自己建立的清單，清單外的只列出不刪
 - 改 `~/.claude/commands/*.md` 或 `skills/**/SKILL.md` 後，契約測試 hook 放行了仍要自己確認測試 criteria 真的覆蓋本次改動
 - skill 觸發條件命中時主動 invoke（TDD / plan / verification / research-before-answer）
-- 宣稱與證據層級對位（hard rule；結論同句或段末附短出處，例見 `~/.claude/references/claim-evidence-examples.md`）：
+- 宣稱與證據層級對位（結論同句或段末附短出處，例見 `~/.claude/references/claim-evidence-examples.md`）：
   - 具體數字必附算法或出處（單行結案模板免），否則標「估計」；機制或來源宣稱必附 grep／doc／實測，否則標「未驗證的推測」（查證過場免）
   - 說「完成 / 全部 / 完整掃過 / 已覆蓋」→ 同句或段末附枚舉指令（依 `code-search.md` 用 `command grep`）+ 計數輸出，附不出來就改寫成「只查了 X，未驗證 Y」；range 讀檔（`sed -n A,Bp`／Read offset）後要說「某段沒有 X」→ 範圍讀到下一個同級標題為止，結論只限實際讀到的行號區間並在句中寫出
   - 說「全部 / 完整」時，枚舉清單要從**受檢對象之外**取得（settings / spec / 原始請求），不能從自己做過的事反推——反推出的分母永遠 100%
   - 說「機制能抓到／會運作」必附真實資料命中輸出（純語法不算）；行為／頻率／採用／成熟度禁拿 memory／md 當證據，缺數據寫「庫存上有、採用未驗證」
-  - 說「完成／修好了」同時點名沒做的部分並對帳「我假設 1…N」未驗項（trivial 免）；未親眼看到的執行或無新鮮證據須派 `task-verifier` 重跑驗證，不自述收尾
+  - 說「完成／修好了」同時點名沒做的部分並對帳「我假設 1…N」未驗項（trivial 免）；結案前用當前版本的原始輸出對帳驗收條件，版本、環境或驗收項對不上就補跑受影響的檢查，需要獨立判定時才派 `task-verifier`，不自述收尾
+  - 把多個來源（審查席、多輪 CI／job、subagent 回件、測試批次）彙整成總述時，每條結論標出來自哪份回件、原判是什麼；總述用詞不得比原判更強（原判是失敗、未驗或部分，總述就不能寫通過、全綠或完成）。要改判，另起一句寫「我改判：原判 X → Y，因為 Z」
+  - 在持久欄位（work_state、票的 Status、計畫、記憶、派工摘要、結案收據）寫「done」時，每個子項都要有完成、跳過或交回的回件，少一項就寫 doing 並列出缺的項目；在這些紀錄把事項寫成使用者的決定、核准或要求時，該項分四欄（可同行，無內容填「—」）：原話（逐字，短答附所答的問題或選項原句）、選中條件（只寫原話及所答選項支持的事項、範圍與條件）、我自決（我自己定的細節、預設與延伸範圍）、事後追認（使用者後來明確同意的原話與範圍，保留原先歸屬）；只有我的提案、使用者的問句或答覆指向不明的事項，寫「待拍板」
 - 宣告缺 X、說上游／過去／官方沒有、或 review／retro／audit 建議做 X 前，先 grep＋`git log -S` 確認未實作並附證據（strict-liability 缺陷直接提，見 `~/.claude/review-standards/must-report.md`）
 - 查 PR／ship／比對 `master`/`main` 前先 `git fetch`，本地與遠端不一致主動告知；不憑印象也不推給使用者，先查 grep／`git log`／session jsonl／API／實驗紀錄再答
 - `STATE.md`／docs／memory／claude-mem 摘要屬 claim 非 evidence，以 `API 查詢`／`git log`／master grep 或原碼為準；Code 未變更不重跑同一驗證（未親眼目睹核驗除外），改換驗證角度

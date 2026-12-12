@@ -42,7 +42,7 @@ check "STE 必要條件放在動作前" "條件影響動作或結論時先寫條
 check "壓縮不刪必要條件與不確定性" "保留必要條件、例外與不確定性"
 check "依摩擦協議記錄" "~/.claude/friction/PROTOCOL.md"
 check "跟丟原因寫入全域摩擦紀錄" "~/.claude/friction/workflow-general.md"
-check_absent "已移除 Archify 互動圖分支" "Archify"
+check "有形狀就用文字結構，否則用散文" "四類都不沾就是沒形狀，照舊散文"
 check_absent "已移除跨邊界視覺 nudge" "跨 boundary"
 check_absent "已移除畫圖選項" "a. 畫圖  b. 不用"
 check "摩擦敘事採資料最小化" "原因＋影響＋建議方向"

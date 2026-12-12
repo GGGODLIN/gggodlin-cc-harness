@@ -91,6 +91,8 @@ lcu
 mirroir
 # browse：stdio 註冊、exec 本機 browse binary，版本由白名單 npm-g @opencode/browse 追蹤，2026-11-27 歸忽略
 browse
+# aside：原生 Mac App（~/.local/bin/aside），版本由 Aside 內建 LaunchAgent 自動更新管理，無對應 manifest manager；排除 claude mcp list 重複待分類，2026-12-08 歸忽略
+aside
 
 # mcp（同一個 PyPI 套件的第二個註冊，不是獨立工具）
 # semble-docs = `uvx --from semble[mcp] semble --content docs`，與 semble server 同套件、
@@ -114,4 +116,15 @@ code_search
 foundry
 tor
 
+
+# uv-tool：freehand-ai 不接 pi 審查席，不追更新
+freehand-ai
+
+# brew：歸忽略——一般 shell 測試／檢查／格式化系統開發工具，非 AI 工具鏈
+bats-core
+shellcheck
+shfmt
+
+# brew：歸忽略——JDK 底層執行環境，非 AI 工具鏈
+openjdk@17
 

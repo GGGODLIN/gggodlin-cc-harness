@@ -107,7 +107,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 reference_prompt() {
-  printf '[main] Read %s and follow it. Ask your questions in plain text and stop; do not assume answers.' "$BRIEF"
+  printf '[main] Read %s and follow it. If the brief requires clarification before starting, ask your questions in plain text and stop; do not assume answers. Otherwise, proceed with the task.' "$BRIEF"
 }
 
 # 終端只收啟動命令。雙引號內的 cat 輸出是單一位置參數，不會再被 shell 解析。
@@ -207,84 +207,48 @@ if [ -n "$RESUME" ]; then
   [[ "$RESUME" =~ ^[A-Za-z0-9_-]+$ ]] || fail "invalid resume session id"
 fi
 
-# pi-pick 的 dry-run 是配方的唯一驗證者；它失敗就一律不建 tab。
-# 成功時把 args 與 environment 攤成 NUL 分隔的 A／E 項目，bash 3.2 沒有 mapfile 所以逐項 read。
-prepare_pi_launch() {
-  local out err_file rc err item tag val
-  err_file=$(mktemp "${TMPDIR:-/tmp}/start-worker-pi-pick.XXXXXX") || fail "could not create temp file"
-  out=$("$PI_PICK" --recipe "$RECIPE" --dry-run 2>"$err_file")
+# picker 的 dry-run 是配方的唯一驗證者；它失敗就一律不建 tab。
+read_recipe_dry_run() {
+  local picker="$1" bin="$2" env_key="$3" out err_file rc err
+  err_file=$(mktemp "${TMPDIR:-/tmp}/start-worker-$picker.XXXXXX") || fail "could not create temp file"
+  out=$("$bin" --recipe "$RECIPE" --dry-run 2>"$err_file")
   rc=$?
   err=$(cat "$err_file")
   rm -f "$err_file"
-  [ "$rc" -eq 0 ] || fail "pi-pick rejected the recipe (rc=$rc): $err"
+  [ "$rc" -eq 0 ] || fail "$picker rejected the recipe (rc=$rc): $err"
   [ -z "$err" ] || printf '%s\n' "$err" >&2
-  # pi-pick 在 relay 來源失敗時只警告仍 rc=0，此時 PI_RELAY_CATALOG 是空字串，代表 relay 檢查根本沒跑。
   printf '%s' "$out" | python3 -c '
 import json, re, sys
+picker, env_key = sys.argv[1:]
 try:
   d = json.loads(sys.stdin.read())
 except json.JSONDecodeError as e:
-  sys.exit("pi-pick dry-run output is not JSON: %s" % e)
-args = d.get("args") if isinstance(d, dict) else None
-env = d.get("environment") if isinstance(d, dict) else None
+  sys.exit(f"{picker} dry-run output is not JSON: {e}")
+d = d if isinstance(d, dict) else {}
+args, env = d.get("args"), d.get(env_key)
+name = r"[A-Za-z_][A-Za-z0-9_]*"
 # NUL 是下面攤平串流的分隔符；值裡夾帶會讓 tag 與值錯位，多出沒檢查過的項目。
 clean = lambda s: isinstance(s, str) and "\x00" not in s
 if not isinstance(args, list) or not all(clean(a) for a in args):
-  sys.exit("pi-pick dry-run output has no valid args array (non-string or NUL character)")
-if not isinstance(env, dict) or not all(clean(v) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) for k, v in env.items()):
-  sys.exit("pi-pick dry-run output has no valid environment object (bad name, non-string or NUL character)")
-if not env.get("PI_RELAY_CATALOG"):
-  sys.exit("pi-pick did not verify the relay (PI_RELAY_CATALOG is empty); refusing to start without a verified recipe")
-' || fail "pi-pick dry-run output unusable (see message above)"
-  PI_UUID=$(python3 -c 'import uuid; print(uuid.uuid4())') || fail "could not generate a pi session id"
-  while IFS= read -r -d '' tag && IFS= read -r -d '' val; do
-    if [ "$tag" = A ]; then
-      START_ARGS+=("$val")
-    else
-      TAB_ENV_ARGS+=(--env "$val")
-    fi
-  done < <(printf '%s' "$out" | python3 -c '
-import json, sys
-d = json.loads(sys.stdin.read())
-w = sys.stdout.buffer.write
-for a in d["args"]:
-  w(b"A\0" + a.encode() + b"\0")
-for k, v in d["environment"].items():
-  w(b"E\0" + (k + "=" + v).encode() + b"\0")
-')
-  # 沒帶 --approve 時，有 .pi/settings.json 的 worktree 會卡在信任對話框，首則訊息無法開始。
-  START_ARGS+=(--approve --session-id "$PI_UUID")
+  sys.exit(f"{picker} dry-run output has no valid args array (non-string or NUL character)")
+if not isinstance(env, dict) or not all(clean(v) and re.fullmatch(name, k) for k, v in env.items()):
+  sys.exit(f"{picker} dry-run output has no valid {env_key} object (bad name, non-string or NUL character)")
+if picker == "pi-pick":
+  # pi-pick 在 relay 檢查失敗時可能只警告並回 rc=0。
+  if not env.get("PI_RELAY_CATALOG"):
+    sys.exit("pi-pick did not verify the relay (PI_RELAY_CATALOG is empty); refusing to start without a verified recipe")
+else:
+  unset = d.get("unset")
+  if not isinstance(unset, list) or not all(clean(k) and re.fullmatch(name, k) for k in unset):
+    sys.exit("cc-pick dry-run output has no valid unset array (bad name, non-string or NUL character)")
+' "$picker" "$env_key" || fail "$picker dry-run output unusable (see message above)"
+  printf '%s' "$out"
 }
 
-# cc-pick 的 dry-run 是 claude 配方的唯一驗證者；它失敗就一律不建 tab。
-# env 變數用 tab create --env 設；unset 沒有 --env 可表達，由 start_herdr 在 agent start 前用 pane run 清掉。
-prepare_claude_launch() {
-  local out err_file rc err tag val
-  err_file=$(mktemp "${TMPDIR:-/tmp}/start-worker-cc-pick.XXXXXX") || fail "could not create temp file"
-  out=$("$CC_PICK" --recipe "$RECIPE" --dry-run 2>"$err_file")
-  rc=$?
-  err=$(cat "$err_file")
-  rm -f "$err_file"
-  [ "$rc" -eq 0 ] || fail "cc-pick rejected the recipe (rc=$rc): $err"
-  [ -z "$err" ] || printf '%s\n' "$err" >&2
-  printf '%s' "$out" | python3 -c '
-import json, re, sys
-try:
-  d = json.loads(sys.stdin.read())
-except json.JSONDecodeError as e:
-  sys.exit("cc-pick dry-run output is not JSON: %s" % e)
-d = d if isinstance(d, dict) else {}
-args, env, unset = d.get("args"), d.get("env"), d.get("unset")
-name = r"[A-Za-z_][A-Za-z0-9_]*"
-# NUL 是下面攤平串流的分隔符；值裡夾帶會讓 tag 與值錯位，多出沒檢查過的 unset 名稱或 --env 項目。
-clean = lambda s: isinstance(s, str) and "\x00" not in s
-if not isinstance(args, list) or not all(clean(a) for a in args):
-  sys.exit("cc-pick dry-run output has no valid args array (non-string or NUL character)")
-if not isinstance(env, dict) or not all(clean(v) and re.fullmatch(name, k) for k, v in env.items()):
-  sys.exit("cc-pick dry-run output has no valid env object (bad name, non-string or NUL character)")
-if not isinstance(unset, list) or not all(clean(k) and re.fullmatch(name, k) for k in unset):
-  sys.exit("cc-pick dry-run output has no valid unset array (bad name, non-string or NUL character)")
-' || fail "cc-pick dry-run output unusable (see message above)"
+# NUL 分隔的項目要能保留空值，bash 3.2 沒有 mapfile 所以逐項 read。
+# unset 沒有 --env 可表達，由 start_herdr 在 agent start 前用 pane run 清掉。
+append_recipe_launch_args() {
+  local out="$1" env_key="$2" tag val
   while IFS= read -r -d '' tag && IFS= read -r -d '' val; do
     case "$tag" in
       A) START_ARGS+=("$val") ;;
@@ -293,15 +257,32 @@ if not isinstance(unset, list) or not all(clean(k) and re.fullmatch(name, k) for
     esac
   done < <(printf '%s' "$out" | python3 -c '
 import json, sys
+env_key = sys.argv[1]
 d = json.loads(sys.stdin.read())
 w = sys.stdout.buffer.write
 for a in d["args"]:
   w(b"A\0" + a.encode() + b"\0")
-for k, v in d["env"].items():
+for k, v in d[env_key].items():
   w(b"E\0" + (k + "=" + v).encode() + b"\0")
-for k in d["unset"]:
-  w(b"U\0" + k.encode() + b"\0")
-')
+if env_key == "env":
+  for k in d["unset"]:
+    w(b"U\0" + k.encode() + b"\0")
+' "$env_key")
+}
+
+prepare_pi_launch() {
+  local out
+  out=$(read_recipe_dry_run pi-pick "$PI_PICK" environment) || exit "$?"
+  PI_UUID=$(python3 -c 'import uuid; print(uuid.uuid4())') || fail "could not generate a pi session id"
+  append_recipe_launch_args "$out" environment
+  # 沒帶 --approve 時，有 .pi/settings.json 的 worktree 會卡在信任對話框，首則訊息無法開始。
+  START_ARGS+=(--approve --session-id "$PI_UUID")
+}
+
+prepare_claude_launch() {
+  local out
+  out=$(read_recipe_dry_run cc-pick "$CC_PICK" env) || exit "$?"
+  append_recipe_launch_args "$out" env
 }
 
 case "$HARNESS" in

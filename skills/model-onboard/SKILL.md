@@ -7,7 +7,7 @@ description: 新第三方模型接入 Magpie 號池、評測比較、替換槽�
 
 # 接入並評估第三方模型
 
-完整接入分五階段：**WIRE → SMOKE → BENCH → LIVE → VERDICT**（WIRE、SMOKE、VERDICT 必跑；BENCH、LIVE 視用途；進 `free`／`free-smart` chain 在 LIVE 後加「入鏈關卡」）。若已接線、目標是替換現役槽位或排程配方，改槽位前先套用階段一的「額度與扣費隔離」與下方 `slot / recipe switch` 停點。
+完整接入分五階段：**WIRE → SMOKE → BENCH → LIVE → VERDICT**（WIRE、SMOKE、VERDICT 必跑；BENCH、LIVE 視用途；進 `free`／`free-smart` chain 在 LIVE 後加「入鏈關卡」）。若已接線、目標是替換現役槽位或排程配方，改槽位前先套用階段一的「額度與扣費隔離」與下方 `slot / recipe switch` 停點，並優先以歷史資料或最近真實任務做小步回測對照，不只憑單次對話或合成測資切換。
 
 **決策模型分支**：只回機率或判決、不生成文字的端點（如 `api/alpha/decisions`、`v1beta/decisions`、`v1/systemone`），在 WIRE 前讀 [references/decision-exam.md](references/decision-exam.md) 走固定考卷（試打→登記並同場重考現役判官→交報告拍板），不跑 SMOKE／BENCH／LIVE／入鏈關卡與裁決表。
 

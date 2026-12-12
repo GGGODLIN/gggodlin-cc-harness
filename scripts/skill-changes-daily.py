@@ -176,6 +176,28 @@ def to_targets(paths):
   return targets
 
 
+def stage_skill(skill_dir, dest):
+  """把技能放進 runner 的掃描區：git 管的目錄只放未被 .gitignore 排除的檔（含未 commit 內容），其餘照舊 symlink。"""
+  # 2026-12-09：ui-diff 的 node_modules/.bin/esbuild 是 symlink，Tier 2 碰到就整段報 CONTENT_DEDUP-CRITICAL、技能本身沒掃到。
+  try:
+    out = subprocess.run(["git", "-C", str(skill_dir), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                         capture_output=True, check=True, timeout=30).stdout
+  except (OSError, subprocess.SubprocessError):
+    out = b""
+  files = sorted({r for r in out.decode("utf-8", "surrogateescape").split("\0") if r})
+  if not files:
+    # 不在 git 裡，或整個目錄都被忽略：寧可照舊整包掃，也不要交出空目錄假裝掃過。
+    os.symlink(skill_dir, dest)
+    return
+  for rel in files:
+    src = Path(skill_dir) / rel
+    if not src.exists() and not src.is_symlink():
+      continue  # 已刪除但尚未 commit 的檔
+    target = dest / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, target, follow_symlinks=False)
+
+
 def run_evaluator(skill_targets, date):
   if not skill_targets:
     return {}, None
@@ -183,7 +205,7 @@ def run_evaluator(skill_targets, date):
     coll = Path(tmp) / "collection"
     coll.mkdir()
     for t in skill_targets:
-      os.symlink(t["dir"], coll / t["name"])
+      stage_skill(t["dir"], coll / t["name"])
     summary = Path(tmp) / "summary.md"
     env = dict(os.environ)
     env["SKILLEVALUATOR_TRIAL_ARTIFACT_ROOT"] = str(ARTIFACT_ROOT)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="${GPT_CONVERGENCE_HOOK:-$SCRIPT_DIR/gpt-convergence-reminder.sh}"
 FIX=$(mktemp -d)
 CACHE_FILE=""
@@ -20,6 +20,19 @@ printf '%s\n' \
   '<!-- SHARED-AGENT-CONVERGENCE:END -->' > "$POLICY_FILE"
 export GPT_CONVERGENCE_POLICY="$POLICY_FILE"
 
+has_main_tone() {
+  jq -e '.hookSpecificOutput.additionalContext |
+    (split("非防禦性表達（僅限當前 GPT 主對話給使用者的回覆）") | length == 2) and
+    contains("直接回答使用者實際提出的問題") and
+    contains("不預設誤解，不反駁假想立場，不為求平衡硬湊反例") and
+    contains("只補充影響判斷、行動或風險的限制，正面說明適用條件") and
+    contains("同一限制集中說一次，條件改變時才更新") and
+    contains("被質疑時先核對證據") and
+    contains("錯了直接更正，不找補、不改換原意") and
+    contains("原判有據就說明依據，不盲目附和") and
+    contains("不改任何既有的查證、驗收、安全、證據副檔或拍板要求")' <<< "$1" >/dev/null
+}
+
 check_fire() {
   local label=$1
   local input=$2
@@ -29,7 +42,30 @@ check_fire() {
   local status
   output=$(printf '%s' "$input" | HOME="$FIX" CC_HOST=claude-code CC_VENDOR="$vendor" bash "$SCRIPT")
   status=$?
-  if [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e --arg event "$event" '.hookSpecificOutput.hookEventName == $event and (.hookSpecificOutput.additionalContext | contains("以下只適用於當前主模型為 GPT 的 session") and contains("沿既有工具與派工入口，完成原始要求") and contains("指出原始需求、具體故障或既有契約") and contains("確認既有框架是否已處理") and contains("自己新寫的測試、文件與票不能反過來證成需求") and contains("驗收與必要收尾達標後交付") and contains("重驗要有新改動、實際失敗或尚未解決的驗收缺口") and contains("自我 review 維持只修 P0／CRITICAL") and contains("已證實的核心功能、輸出或驗收缺陷") and contains("修後只驗受影響部分") and contains("其他改善回報一次") and contains("授權與安全確認沿用既有規則") and contains("SHARED_SSOT_TEST_MARKER") and contains("workflow bookkeeping") and contains("actual dependency version, content, configuration, or resolution result changed") and contains("command, input, result, and expectation") and contains("integrity hash, checksum, signature, or revision identity") and contains("task-notification") and contains("不要用 TaskOutput block=true 站著等結果") and contains("ListAgents") and contains("date／true／sleep") and contains("進度回報不是停點") and contains("本條不增加授權") and contains("不得用輪詢、空轉或重做已完成工作代替進展") and contains("不要因為一個小錯改走另一條執行路徑") and contains("有 LCU 或 iPhone 鏡像可操作的 GUI 由 agent 自行操作驗證、不推回使用者") and contains("對使用者的溝通寫法") and contains("直接回答使用者實際提出的問題") and contains("需要糾正時，指出對應原句；對比必須有真實對象") and contains("進度只報新增結果、必要阻塞與下一步") and contains("同一限制集中說一次，條件改變時才更新") and contains("用修正結果回應糾正") and contains("首次提機制，用白話說它做什麼") and contains("改變方向時交代原同意事項與新證據") and contains("不改任何既有的查證"))' >/dev/null 2>&1; then
+  if [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e --arg event "$event" '.hookSpecificOutput.hookEventName == $event and (.hookSpecificOutput.additionalContext | contains("以下只適用於當前主模型為 GPT 的 session") and contains("沿既有工具與派工入口，完成原始要求") and contains("指出原始需求、具體故障或既有契約") and contains("確認既有框架是否已處理") and contains("自己新寫的測試、文件與票不能反過來證成需求") and contains("驗收與必要收尾達標後交付") and contains("重驗要有新改動、實際失敗或尚未解決的驗收缺口") and contains("自我 review 維持只修 P0／CRITICAL") and contains("已證實的核心功能、輸出或驗收缺陷") and contains("修後只驗受影響部分") and contains("其他改善回報一次") and contains("授權與安全確認沿用既有規則") and contains("SHARED_SSOT_TEST_MARKER") and contains("workflow bookkeeping") and contains("actual dependency version, content, configuration, or resolution result changed") and contains("command, input, result, and expectation") and contains("integrity hash, checksum, signature, or revision identity") and contains("task-notification") and contains("不要用 TaskOutput block=true 站著等結果") and contains("ListAgents") and contains("date／true／sleep") and contains("進度回報不是停點") and contains("本條不增加授權") and contains("不得用輪詢、空轉或重做已完成工作代替進展") and contains("不要因為一個小錯改走另一條執行路徑") and contains("有 LCU 或 iPhone 鏡像可操作的 GUI 由 agent 自行操作驗證、不推回使用者") and contains("對使用者的溝通寫法") and contains("需要糾正時，指出對應原句；對比必須有真實對象") and contains("進度只報新增結果、必要阻塞與下一步") and contains("出錯時，簡述錯誤、修正與影響，接著處理問題") and contains("首次提機制，用白話說它做什麼") and contains("改變方向時交代原同意事項與新證據"))' >/dev/null 2>&1 && has_main_tone "$output"; then
+    printf 'PASS %s\n' "$label"
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL %s: %s\n' "$label" "$output"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+check_fire_astra() {
+  local label=$1
+  local input=$2
+  local event=$3
+  local vendor=${4:-}
+  local host=${5:-claude-code}
+  local output
+  local status
+  output=$(printf '%s' "$input" | HOME="$FIX" CC_HOST="$host" CC_VENDOR="$vendor" bash "$SCRIPT")
+  status=$?
+  local host_check='contains("task-notification") and contains("不要用 TaskOutput block=true 站著等結果") and contains("ListAgents") and contains("date／true／sleep")'
+  if [ "$host" = "codex" ]; then
+    host_check='contains("wait_agent") and contains("active turn") and (contains("直接結束這一輪，通知到了 harness 會自動叫醒你") | not)'
+  fi
+  if [ "$status" -eq 0 ] && printf '%s' "$output" | jq -e --arg event "$event" ".hookSpecificOutput.hookEventName == \$event and (.hookSpecificOutput.additionalContext | contains(\"以下只適用於當前主模型為 GPT 的 session\") and contains(\"沿既有工具與派工入口，完成原始要求\") and contains(\"自我 review 維持只修 P0／CRITICAL\") and (${host_check}) and contains(\"進度回報不是停點\") and contains(\"人類專屬點交還上限\") and contains(\"有 LCU 或 iPhone 鏡像可操作的 GUI 由 agent 自行操作驗證、不推回使用者\") and (contains(\"SHARED_SSOT_TEST_MARKER\") | not) and (contains(\"workflow bookkeeping\") | not) and (contains(\"不要因為一個小錯改走另一條執行路徑\") | not) and (contains(\"對使用者的溝通寫法\") | not))" >/dev/null 2>&1 && has_main_tone "$output"; then
     printf 'PASS %s\n' "$label"
     PASS=$((PASS + 1))
   else
@@ -123,7 +159,10 @@ check_fire session-resume-gpt '{"hook_event_name":"SessionStart","session_id":"g
 check_fire session-clear-gpt '{"hook_event_name":"SessionStart","session_id":"gpt-clear","model":"gpt-5.6-sol","source":"clear"}' SessionStart
 check_fire session-compact-gpt '{"hook_event_name":"SessionStart","session_id":"gpt-compact-start","model":"gpt-5.6-sol","source":"compact"}' SessionStart
 check_fire session-start-gpt-6-sol '{"hook_event_name":"SessionStart","session_id":"gpt-6-sol-start","model":"gpt-6-sol","source":"startup"}' SessionStart
-check_fire session-start-gpt-6-astra '{"hook_event_name":"SessionStart","session_id":"gpt-6-astra-start","model":"gpt-6-astra","source":"startup"}' SessionStart
+check_fire_astra session-start-gpt-6-astra '{"hook_event_name":"SessionStart","session_id":"gpt-6-astra-start","model":"gpt-6-astra","source":"startup"}' SessionStart
+check_fire_astra session-start-group-gpt-astra '{"hook_event_name":"SessionStart","session_id":"group-gpt-astra-start","model":"group/gpt-astra","source":"startup"}' SessionStart
+check_fire_astra session-start-gpt-6-3-astra '{"hook_event_name":"SessionStart","session_id":"gpt-6-3-astra-start","model":"gpt-6.3-astra","source":"startup"}' SessionStart
+check_fire_astra session-start-gpt-6-3-astra-codex '{"hook_event_name":"SessionStart","session_id":"gpt-6-3-astra-codex","model":"gpt-6.3-astra","source":"startup"}' SessionStart "" codex
 check_fire session-start-gpt-6-1-sol '{"hook_event_name":"SessionStart","session_id":"gpt-6-1-sol-start","model":"gpt-6.1-sol","source":"startup"}' SessionStart
 check_silent gemini-session-vendor-conflict '{"hook_event_name":"SessionStart","session_id":"gemini-vendor-conflict","model":"gemini-4-argon","source":"startup"}' gpt
 check_silent unsupported-event '{"hook_event_name":"PreToolUse","session_id":"gpt-tool-event","model":"gpt-6-astra","source":"startup"}' gpt
@@ -143,6 +182,9 @@ check_fire gpt-session-vendor-conflict '{"hook_event_name":"SessionStart","sessi
 check_silent missing-model '{"hook_event_name":"SessionStart","session_id":"unknown","source":"compact"}'
 check_silent subagent-gpt '{"hook_event_name":"SessionStart","session_id":"subagent","model":"gpt-5.6-sol","agent_type":"routed-impl","source":"startup"}'
 check_silent subagent-gpt-6 '{"hook_event_name":"SessionStart","session_id":"subagent-gpt-6","model":"gpt-6-sol","agent_type":"routed-impl","source":"startup"}'
+check_silent subagent-astra '{"hook_event_name":"SessionStart","model":"group/gpt-astra","agent_type":"routed-judge","source":"compact"}'
+check_fire_astra session-compact-astra '{"hook_event_name":"SessionStart","model":"group/gpt-astra","source":"compact"}' SessionStart
+check_fire session-resume-sol '{"hook_event_name":"SessionStart","model":"group/gpt-sol","source":"resume"}' SessionStart
 
 printf '%s\n' '{"type":"assistant","message":{"id":"resp_fixture","type":"message","role":"assistant","model":"gpt-5.6-sol"}}' > "$FIX/gpt.jsonl"
 check_fire session-compact-transcript "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"gpt-compact\",\"transcript_path\":\"$FIX/gpt.jsonl\",\"source\":\"compact\"}" SessionStart

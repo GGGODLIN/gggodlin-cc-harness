@@ -596,6 +596,13 @@ grep -F 'trials/closed/snapshot/before/dirs' "$TRIAL_OUT" >/dev/null
 ! grep -F 'trials/archive/closed/snapshot/before/dirs' "$TRIAL_OUT" >/dev/null
 grep -F 'trials/archive/closed/other-residue' "$TRIAL_OUT" >/dev/null
 ! grep -F 'active-trial' "$TRIAL_OUT" >/dev/null
+# 重跑的試用：目錄 factory-droid-2 對應帳本標題「factory-droid [run-2]」，非空也要視為進行中
+mkdir -p "$TRIAL_ROOT/Desktop/projects/.claude/trials/factory-droid-2/snapshot/before/dirs/old-copy"
+printf '%s\n' 'run-2 file' > "$TRIAL_ROOT/Desktop/projects/.claude/trials/factory-droid-2/snapshot/before/dirs/old-copy/file.txt"
+printf '%s\n' '## factory-droid [run-2] (2026-12-16)' >> "$TRIAL_ROOT/Desktop/projects/.claude/trials/active.md"
+bash "$SCRIPT" --root "$TRIAL_ROOT" --registry "$TRIAL_REGISTRY" --date 2026-08-23 --out "$TRIAL_OUT"
+if grep -F 'factory-droid-2' "$TRIAL_OUT" >/dev/null; then echo 'FAIL: run-N trial residue reported' >&2; exit 1; fi
+grep -F 'trials/closed/snapshot/before/dirs' "$TRIAL_OUT" >/dev/null
 rm -rf "$TRIAL_DIR"
 bash "$SCRIPT" --root "$TRIAL_ROOT" --registry "$TRIAL_REGISTRY" --date 2026-08-23 --out "$TRIAL_OUT"
 ! grep -F 'trials/archive/closed/snapshot/before/dirs' "$TRIAL_OUT" >/dev/null

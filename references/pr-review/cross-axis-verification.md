@@ -3,7 +3,7 @@
 Run existing CC `code-reviewer` fact-checking pass on every finding from selected non-CC cells (Grep + optional semantic-search MCP per Step 2.7; not a selectable initial seat).
 
 #### Scope
-- Verify **every non-strict-liability finding** from selected Codex (`[Codex-adversarial]` included) / `[Gemini-Pro]` / `[Gemini-Flash]` / `[web-Pro]` cells (unselected/cancelled/unavailable/needs-material produce no inputs).
+- Verify **every non-strict-liability finding** from selected Codex (`[Codex-adversarial]` included) / every selected Gemini cell (`[Gemini-*]`) / `[web-Pro]` cells (unselected/cancelled/unavailable/needs-material produce no inputs).
 - Skip strict-liability findings (`~/.claude/review-standards/must-report.md` direct-report tier, after checking conditions/exceptions) — stand without verification.
 - Consensus findings (flagged by both selected CC and selected non-CC) → skip authenticity check here, route to Step 4.3a lightweight baseline check.
 - `[Gemini-*-unstructured]` findings → skip verification, straight to「參考用」.

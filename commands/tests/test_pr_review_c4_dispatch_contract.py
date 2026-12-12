@@ -304,15 +304,15 @@ class PrReviewSelectionContractTest(unittest.TestCase):
       with self.subTest(gone=gone):
         self.assertNotIn(gone, self.command)
 
-  def test_comparison_range_reuses_the_base_and_trunk_derivation(self):
+  def test_comparison_range_reuses_step_255_fixed_provenance(self):
     for marker in (
-      "origin/$BASE_BRANCH...origin/$PR_BRANCH",
-      "PR 自己的 base，不是 trunk",
-      "Step 2.55",
-      "不另立規則",
+      "比較範圍：Step 2.55 記錄的固定 merge base 到 `$PR_HEAD`",
+      "逐檔歸因沿用該步結果",
+      "`未知` 照一般深度審查",
     ):
       with self.subTest(marker=marker):
         self.assertIn(marker, self.shared)
+    self.assertNotIn("比較範圍：`origin/", self.shared)
 
   def test_range_mode_and_multi_target_fill_the_scope_fields_per_target(self):
     for marker in (

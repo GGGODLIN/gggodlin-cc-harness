@@ -6,6 +6,8 @@
 
 派工前先查當前環境是否透過 vendor、proxy 或別名映射模型，並區分「要求的模型」與「這條路徑實際會呼叫的模型」。可用環境標記的存在性、非敏感映射設定與同路徑近期 runtime 紀錄查證；不讀取或輸出憑證。沒有映射標記也不單獨證明是原生模型。
 
+用 `cc-pick` 等啟動器開的 session 常把 `opus`／`sonnet`／`haiku`／`fable` 別名映到非 Claude 模型（例：`ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-6.2-sol`），這時 `routed-judge`、`model: opus` 的 subagent 與 workflow agent 實際都不是 Claude Opus；一般子任務走映射模型是使用者刻意的設定，照常派。真的要 Claude Opus（判官、比較基準、報告要寫「Opus 評的」）時，先跑 `env | grep '^ANTHROPIC_DEFAULT_OPUS_MODEL='`；有值且不是 Claude 模型，就改開 Herdr Claude Code worker（`start-worker.sh <name> <cwd> <brief> --harness claude --model 'claude-opus-5-5[1m]'`），開工前與交件時核對 worker 及其子 agent jsonl 的 `message.model` 全為 `claude-opus-5-5`。報告寫判官或執行模型一律以 jsonl 為準，不以派工時的別名為準。
+
 如果 main 有已驗證的 Herdr 身分（`HC_TERMINAL_ID`，或 `HERDR_PANE_ID` 與 `HERDR_WORKSPACE_ID` 齊全）且需要不同模型或 Codex／pi 外殼，就走 agent-dispatch 開 Herdr session；唯讀意見用它的唯讀單席模式，實作用它的實作 worker 模式，使用者不必點名 Herdr。同模型的搜尋或盤點照用 subagent；小改 main 自己做。只有 main 能開 Herdr session，subagent、workflow agent、受委派 worker 不開；workflow 例外與 pi-subtask 的現行路由保留。不要修改 ccp 或全域認證來湊模型。
 
 如果要選第二意見席位，就在開席前讀 `config/second-opinion-seats.json` 與 `skills/agent-dispatch/SKILL.md` 的「唯讀單席」；外部額度席未被使用者選定時不開。沒有 Herdr 身分或目錄沒有該席時回報不可用，不自行退回 headless 或換模型。顧問給的 `-p` 指令不照貼、不自寫啟動器，只有目錄明列的用途例外沿用原路。使用者當輪親口點名 headless 呼叫，或屬尚未遷移的呼叫端既有路徑時，照 `rules/common/terminal-backend-routing.md` 的例外處理。派出後仍核對 runtime 的實際模型與 effort；不符就如實標示，保留結果但不冒充原選席，也不重跑其他已成功席位。變更路由或回報跨模型執行／審查結果時，直接寫明實際執行的模型名稱與帳號／通道，不等使用者追問。同槽位換代與主模型／審查席不預設掛上一代舊模型作靜默降級備援（確需備援先問使用者；使用者已拍板的多級背景 fallback chain 如 `launcher_chain`、`mem-observer`、`audit-tail` 不在此限）。完成核對後再依下節選擇任務類型與 agent。
@@ -175,11 +177,7 @@ Trial 全程紀錄見 `~/Desktop/projects/.claude/trials/archived.md` `routed-ag
 
 sentinel 開啟時直接選 `routed-{impl,mech,judge,secure}`；只有 `routed-mech` 另須在 description 加 `<mech-ok>`。三項資格任一不確定就改派 `routed-judge`，不要猜填 marker。
 
-sentinel 關閉時，general-purpose 沿用 prompt 或 description 的分類 token：
-
-```
-<routed:實作>  / <routed:機械>  / <routed:判斷>
-```
+sentinel 關閉只回退 hook 白名單，`permissions.deny` 對 `general-purpose`／`claude` 的停用仍在，所以照樣選 `routed-*`；舊的 `<routed:實作|機械|判斷>` token 只剩 T2 hook 的相容分支，不是現行入口。
 
 T2-routing-gate hook 強制 enforce；互動式 `routed-mech` 即使 sentinel 關閉，仍只接受 description 的 `<mech-ok>`。
 
@@ -228,7 +226,7 @@ Workflow specific 細節（哪些 phase 算機械、專用搜尋／抓頁 agent 
 - 不需加 `<routed:>` token（E1 pass）；`routed-mech` 例外，description 必須有 `<mech-ok>`
 - 不需在 opts 指定 model（agent 預設處理）
 - 視情況可加 model override（如 `url-fetcher` 預設 haiku、main 想用 sonnet）
-- 如果派的是審查程式碼的 reviewer（code-reviewer、typescript-reviewer、python-reviewer、security-reviewer），就在派工前讀 `~/.claude/references/review-dispatch-principles.md`：範圍三欄、底線、兩層授權與未完成揭露。在 Claude 主模型下，日常派這四支 reviewer、`architecture-critic`（非 `/review-spec` Tier 3）與 `task-verifier` 優先依該檔單點走 `pi-subtask` 讀取 `gpt-models.env` 的 `GPT_SOL` 跨模型執行；退回同模型自審時只修 P0／CRITICAL 與必報項。
+- 如果派的是審查程式碼的 reviewer（code-reviewer、typescript-reviewer、python-reviewer、security-reviewer），就在派工前讀 `~/.claude/references/review-dispatch-principles.md`：範圍三欄、底線、兩層授權與未完成揭露。這四支 reviewer、`architecture-critic` 與 `task-verifier` 的跨模型分流（有 Herdr Core 身分開唯讀席、沒有才走 `pi-subtask`）與退回同模型自審時的處理，照該檔「跨模型審查與驗收」。
 
 ## 回報合約：輸出長度上限
 
@@ -246,7 +244,7 @@ subagent 回傳的內容整包進 main context；長回覆同時撐爆 main 的 
 - **計數 key = 子任務 × root cause**。子任務 = 同一個目標 + 同一組輸入（重新拆解後是新子任務、歸零）；root cause 變了也歸零（第一輪 timeout、第二輪查出真因是缺環境變數 → 新 key 重數）。
 - **計數單位 = 修正嘗試**。首次執行不算；之後每次「為同一 key 再試」都算一次——重派 subagent、main 自己重修、換一種修法、升級重派，全都算。
 - **上限 = 同一 key 修正嘗試 2 次**。第 2 次仍失敗 → 禁止第三次、走「額度用盡四選一」。與 `~/.claude/commands/goal-gen.md` Retry / unblock policy「同 root cause 最多 retry 2 次」同一口徑（那邊管 /goal 無人值守、這邊管 main session 派工）。
-- **邊界**：subagent 產出的瑕疵若 main 以 < 3 行 surgical edit 能修好 → 照 dispatch-and-verify.md「失敗 case 處理」直接修、不消耗修正嘗試額度。
+- **邊界**：subagent 產出的瑕疵若 main 以 < 3 行 surgical edit 能修好 → 直接修、不消耗修正嘗試額度。
 
 - 正例：sonnet 派工失敗（首次執行、不計）→ 修正嘗試 1（升 main 重派）失敗 → 修正嘗試 2 失敗 → 四選一。
 - 反例：三次都是同一個 assertion fail、每次換一種修法就當新的一輪（root cause 沒變、修法不同不歸零、額度第 2 次就用盡了）。
@@ -265,7 +263,7 @@ subagent 回傳的內容整包進 main context；長回覆同時撐爆 main 的 
 1. **換路**：回到問題定義重新拆解（子任務切法錯了、不是執行錯了；拆解後是新 key、額度重來）
 2. **升 effort**：main 自己做、prompt 加 ultrathink 或 `/effort` 升檔（見 `effort-controls.md`）
 3. **外部第二意見**：codex-rescue（可靠配方見 codex-rescue.md：單 job、禁開放式外查、前景跑）
-4. **停下問使用者**：判準見 dispatch-and-verify.md「停下問使用者 vs 自己決定」節
+4. **停下問使用者**：判準見 `references/dispatch-and-verify-examples.md`「停下問使用者 vs 自己決定 — 正反例」
 
 - 正例：兩次修正嘗試都卡同一個測試 → 明寫「選 1 換路：原拆法把 A、B 耦合的邏輯拆進兩個子任務、改成單一子任務處理」。
 - 反例：額度用盡後「再試最後一次」（prompt 改多少都是第三次嘗試）；或默默改成自己做、不說明前兩次為什麼失敗（自己重做也是修正嘗試、同樣受額度管）。

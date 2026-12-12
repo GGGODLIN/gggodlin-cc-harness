@@ -1,15 +1,15 @@
 ### Gemini Pro / Flash Review — selectable existing paths
 
-**Trigger**: only `status=selected` Gemini Pro (`pr-review-gemini-pro`) / Flash (`pr-review-gemini-flash`) cells launch (`$EXTRA_AXES` is a compatibility projection of selected Gemini cells only). Launch in parallel when both are selected; never launch unselected/cancelled/unavailable cells. Read `~/.claude/skills/agent-dispatch/SKILL.md`「唯讀單席」before launching.
+**Trigger**: only `status=selected` Gemini Pro (`pr-review-gemini-pro`) / Flash (`pr-review-gemini-flash`) / Ultra Pro (`pr-review-gemini-ultra-pro`) cells launch (`$EXTRA_AXES` is a compatibility projection of selected Gemini cells only). Launch in parallel when several are selected; never launch unselected/cancelled/unavailable cells. Read `~/.claude/skills/agent-dispatch/SKILL.md`「唯讀單席」before launching.
 
-**Prompt template**（寫進 `/tmp/gemini-{pro,flash}-prompt.txt` 作為 `BRIEF_FILE`）：
+**Prompt template**（寫進 `/tmp/gemini-{pro,flash,ultra-pro}-prompt.txt` 作為 `BRIEF_FILE`）：
 
 ```
-DO NOT ASK FOR CONFIRMATION. The PR scope below is ALREADY confirmed — begin code review immediately and produce the JSON output. Any text other than the final JSON array is forbidden.
+DO NOT ASK FOR CONFIRMATION. The PR scope below is ALREADY confirmed — begin code review immediately and produce the JSON output. The first line must be exactly 做完了; after it, any text other than the JSON array is forbidden.
 
 You are reviewing a PR at $REVIEW_ROOT (your working directory, or already in your workspace via --add-dir). Read the changed files at HEAD, compare against base branch origin/$BASE_BRANCH. Find bugs, regressions, security issues, missed edge cases.
 
-Output STRICT JSON only — start with [ and end with ], no prose, no markdown fence. Schema:
+After the first line, output STRICT JSON only — start with [ and end with ], no prose, no markdown fence. Schema:
 
 [
   {
@@ -42,20 +42,28 @@ PR context (use this for "out of scope" judgement):
      --log-dir "$SEAT_LOG_DIR" \
      > "$SEAT_LOG_DIR/receipt.json" 2> "$SEAT_LOG_DIR/open.err"
    ```
-2. 依「單席交接（新路）」等待：掛背景 `hc wait <terminal> --timeout 300 --json`，喚醒後跑 `python3 "$SEAT_SCRIPTS/worker-turns.py" --harness claude --session <session_id> --cwd "$REVIEW_ROOT" --turn 1 > "$SEAT_LOG_DIR/reply.json"` 收件，讀完無追問即 `hc kill <terminal>`＋`hc rm <terminal>`（唯讀白名單工具由開席指令啟動唯讀鎖強制，不涵蓋 Bash/MCP 所有副作用）。
-3. `delivered=true`（首行「做完了」）取 `.reply`，observed model 取自該 session 紀錄檔；main 寫 `/tmp/gemini-{pro,flash}-output.txt` 與 `-path.txt`（填席位 id）。Quota 行用目錄 `quota_source`，無成本／token 寫未取得。
+2. 依「單席交接（新路）」等待：掛背景 `hc wait <terminal> --timeout 1800 --json`（最多 30 分鐘），喚醒後跑 `python3 "$SEAT_SCRIPTS/worker-turns.py" --harness <收據 harness> --session <session_id> --cwd "$REVIEW_ROOT" --turn 1 > "$SEAT_LOG_DIR/reply.json"` 收件（Flash／Pro 是 `claude`，Ultra Pro 是 `pi`），讀完無追問即 `hc kill <terminal>`＋`hc rm <terminal>`（唯讀白名單工具由開席指令啟動唯讀鎖強制，不涵蓋 Bash/MCP 所有副作用）。
+3. `delivered=true`（首行「做完了」）取 `.reply`，observed model 取自該 session 紀錄檔；main 寫 `/tmp/gemini-{pro,flash,ultra-pro}-output.txt` 與 `-path.txt`（填席位 id）。Quota 行用目錄 `quota_source`，無成本／token 寫未取得。
 4. 如果席位開不起來、執行出錯、逾時或回件未交付，就保留原因並標該軸 `FAILED`，不自動重送、不改跑 `agy` 或其他無頭指令。
+5. **Ultra Pro 的差異**（只適用 `pr-review-gemini-ultra-pro`）：
+   - brief 把範本的 `compare against base branch origin/$BASE_BRANCH` 換成 `compare <BASE_SHA>..<HEAD_SHA>`（Step 2.5 已核對的兩個 SHA），因為沙盒副本移除了 `origin`；並加一行「Do not access the network, do not read files outside this repository copy, and review only the given diff range.」——它跑在 pi 沙盒 bash，不限制就會上網、翻副本外檔案而長跑燒試點額度。
+   - 收據的 `sandbox.fallback` 有值（副本沒建起來、退成唯讀）就直接記 `FAILED`，不採用沒跑過 git 的結果。
+   - 第 2 步等待不重掛（單次最多 30 分鐘）。30 分鐘到仍在工作時不直接關席（已燒的額度會白費）：互動時停下問使用者「續等／催它交卷／放棄」，等回覆再照辦；無人值守時用 `hc send --json <terminal> "[main] 停止查證，立刻用目前已確認的發現輸出：首行做完了，第二行起只放 JSON。"` 催交，再等一輪（最多 5 分鐘）以下一個 turn 收件，報告標「時間到催交，可能不完整」，仍未交件才關席記 `FAILED`。收席後跑 `python3 "$SEAT_SCRIPTS/seat_sandbox.py" cleanup --session <session_id>` 刪副本。
+   - 失敗時報告寫出原因：開席報 `cannot list models`＝pi 列不出清單，請使用者先跑 `pi auth check --provider google-ai-ultra`；`is not in ... list`＝這次的型號不在清單，檢查單次 `--model` 或 `ultra-models.env`；認證失敗＝可請使用者在自己的終端機重跑 `pi auth login google-ai-ultra`；429 且訊息提到月額度＝試點月額度用完。
+   - 互動時在同一輪問使用者要不要改選 Gemini Pro（Magpie）格補跑，等回覆才派，不自動改派；無人值守只記 `FAILED`。
 
 **Parse 與失敗處置**
 
 1. 去除首行「做完了」，解 fenced ` ```json ` 或 raw JSON array。
-2. **解析失敗時標示該席失敗並保留原文，不自動重送**：原文標 `[Gemini-{pro,flash}-unstructured]` 進 Step 5「參考用」、**不入 CC verification**；一席失敗時其他已有效的回件照常收。
+2. **解析失敗時標示該席失敗並保留原文，不自動重送**：原文標 `[Gemini-{pro,flash,ultra-pro}-unstructured]` 進 Step 5「參考用」、**不入 CC verification**；一席失敗時其他已有效的回件照常收。
 
-**標記** finding source：selected Pro 標 `[Gemini-Pro]`、selected Flash 標 `[Gemini-Flash]`（未選定／cancelled／unavailable 不產生欄；失敗於 footer 註 `FAILED`）。
+**標記** finding source：selected Pro 標 `[Gemini-Pro]`、selected Flash 標 `[Gemini-Flash]`、selected Ultra Pro 標 `[Gemini-Ultra-Pro]`（未選定／cancelled／unavailable 不產生欄；失敗於 footer 註 `FAILED`）。
 
 #### 多目標整組材料（Step 2.05 準備的多目標才跑；單輸入沿上方既有 Gemini 段）
 
 > **多目標留舊路原因（Gate 10）**：多目標 `--add-dir` 帶動態暫存目錄在新路會卡目錄信任確認視窗，維持 `open-seat.py --add-dir`／`finish-seat.py` 舊路。
+
+> **Ultra Pro 不走本段**：本試點尚未把 `pr-review-gemini-ultra-pro` 接上多目標與範圍模式的材料流程（pi 席目前也不接 `--add-dir`），所以多目標與範圍模式（含單 PR 範圍）時 Step 2.98 把該格標 `unavailable`，原因寫「Ultra Pro 尚未接範圍／多目標材料流程」。
 
 多目標時 Gemini 的**已選角度以一次執行取得整組**（不按 PR 或 repo 數量拆成多次完整審查）：`--add-dir` 重複列出**每一個目標**的 `review_root`（第一個為 cwd），prompt 保留逐目標 `target_identity`／head／head_ref／base／base_ref／`authored_diff_base`，只保留該 cell 的 selected 角色、requested model 與材料範圍（requested model 由席位目錄提供；不新增通道、不偷換模型）。
 

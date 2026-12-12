@@ -372,6 +372,50 @@ def main():
       out_piped = run_hook(piped_timeout, timeout_audit, '/bin/bash')
       check(bool(out_piped), 'missing gnu timeout after a single pipe denies')
       check('timeout' in json.loads(out_piped)['hookSpecificOutput']['permissionDecisionReason'], 'piped timeout reason names timeout')
+      # A retro run: the script body is written by a heredoc and run with bash, so the
+      # bare timeout sits in data the hook skips; all four mutation runs exited 127. Known gap, pinned so a fix flips it.
+      heredoc_script_timeout = (
+        "cat > /tmp/mut.sh <<'EOF'\n#!/bin/bash\nrun() {\n"
+        "  out=$(timeout 120 bun test test/policy.test.ts 2>&1); rc=$?\n  echo \"== $1 rc=$rc\"\n}\nrun fixed\nEOF\n"
+        "bash /tmp/mut.sh"
+      )
+      check(run_hook(heredoc_script_timeout, timeout_audit, '/bin/bash') == '',
+            'KNOWN GAP: timeout inside a heredoc-written script run by bash is not denied')
+      # Retro follow-up: timeout only as sed script text is allowed; anything the shell could run stays denied.
+      sed_allowed = [
+        # The real mis-block.
+        "sed -i '' \"s/out=\\$(timeout 120 bun test/out=\\$(perl -e 'alarm 150; exec @ARGV' bun test/\" /tmp/mut.sh"
+        " && command grep -n perl /tmp/mut.sh && bash /tmp/mut.sh",
+        "sed -E 's/(timeout 120 bun)/x/' file.sh",
+        "/usr/bin/sed -n '/(timeout 5 ls/p' notes.txt",
+      ]
+      for index, command in enumerate(sed_allowed):
+        check(run_hook(command, timeout_audit, '/bin/bash') == '', f'timeout only inside sed script is allowed {index + 1}')
+      sed_still_denied = [
+        "sed \"s/a/$(timeout 5 date)/\" file",
+        "sed 's/a/b/' file; timeout 5 ls",
+        "sed 's/a/b/' file | timeout 5 cat",
+        "bash -c \"sed 's/a/b/' f; timeout 5 ls\"",
+        "xargs sed 's/(timeout 5 x/y/' < list",
+        "LC_ALL=C sed 's/(timeout 5 x/y/' f",
+        "\"sed\" 's/(timeout 5 x/y/' f",
+        "sed 's/(timeout 5 x/y/' f <<'EOF'\nbody\nEOF",
+        "sed \"s/a/b\n$(timeout 5 x)/\" f",
+        "gsed 's/(timeout 5 x/y/' f",
+        "sed 's/a/b/' \"$(timeout 5 x)\"",
+        "sed 's/a/b/' f && (timeout 5 x)",
+        "sed \"s/a/b/;$(timeout 5 x)\" f",
+        "sed 's/x/y/' <(timeout 5 x)",
+        # Adversarial review (Codex seat): a multi-line single quote must keep the old deny, as the header states.
+        "sed 's/a/\n(timeout 5 x/' /dev/null",
+        "alias sed=sh\nsed -c '(timeout 5 x)'",
+        "sed() { bash -c \"$1\"; }; sed '(timeout 5 x)'",
+        "function sed { sh -c \"$1\"; }; sed '(timeout 5 x)'",
+      ]
+      for index, command in enumerate(sed_still_denied):
+        out = run_hook(command, timeout_audit, '/bin/bash')
+        check(bool(out) and json.loads(out)['hookSpecificOutput']['permissionDecision'] == 'deny',
+              f'timeout reachable by the shell near sed stays denied {index + 1}')
     finally:
       os.environ.pop('PIPESTATUS_TIMEOUT_PATH', None)
     fake_bin = temp_root / 'fake-bin'

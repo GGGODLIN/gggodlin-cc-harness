@@ -22,15 +22,19 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 
 1. **寫交代並開席**：依 `assets/seat-handoff-template.md` 分列任務／邊界／脈絡，逐字貼使用者原話、另列 main 判讀，要求回覆第一行只寫「做完了」或「卡住了：缺什麼」。跑 `python3 scripts/open-seat.py <seat-id> <brief-file> <cwd> --log-dir <目錄>`（僅使用者當次明講模型／effort 才加 `--model`/`--effort`，禁指定外殼）。失敗或 Herdr 未跑即停下回報，不改走原生 subagent 或 pi-subtask、不換模型、不拉起 Herdr。
 2. **核首則送達並記三識別**：記 `terminal`、`session_id` 與送出時 `turn`（首則 `1`）。僅 `first_message.sent` 與 `started` 皆 true 算接到，否則 `hc read <terminal>` 看畫面回報、不自動重送。
-3. **背景等待並收件**：背景 Bash 跑 `hc wait <terminal> --timeout 300 --json`（指名位址供 Stop 檢查辨歸屬）。
+3. **背景等待並收件**：背景 Bash 跑 `hc wait <terminal> --timeout 1800 --json`（最多等 30 分鐘）（指名位址供 Stop 檢查辨歸屬）。
    - 喚醒後跑 `python3 scripts/worker-turns.py --harness <harness> --session <session_id> --turn <turn>`（Claude Code 加 `--cwd <cwd>`）讀本輪回覆全文：首行「做完了」才算交件；「卡住了：…」、空白、舊答案或讀檔失敗算未交付並回報。
    - 逾時未回時 `hc read <terminal>` 看畫面回報未交付。
    - 如果 reply 是 `API Error: 4xx` 且表示請求內容被上游拒絕（如 `intention_rejected`），就在下一次 `hc send` 或 `--resume` 前讀 `references/herdr-notes.md`「子席被上游依內容拒絕」：被拒訊息留在紀錄裡，不先移除就重送會一直被拒。
-4. **追問、收起與叫回**：追問用 `hc send --json <terminal> "[main] ..."` 並 `turn + 1` 重複第 3 步；不再追問立刻 `hc kill <terminal>` → `hc rm <terminal>`（留席須寫原因）；需原脈絡用 `python3 scripts/open-seat.py <seat-id> <follow-up-brief> <cwd> --resume <session_id> --log-dir <目錄>` 叫回（保唯讀鎖與新路標記，`turn + 1` 收件）。收據有 `sandbox.dir`（`pi-sandbox-bash` 席位在一次性副本裡跑，收件時回覆路徑已自動換回原 repo）時，確定不再叫回才在 `hc rm` 後跑 `python3 scripts/seat_sandbox.py cleanup --session <session_id>` 刪副本；收據是 `sandbox.fallback`（cwd 不在 git repo 內，或副本建立失敗）表示該次已退回唯讀、沒有副本。
+4. **追問、收起與叫回**：追問用 `hc send --json <terminal> "[main] ..."` 並 `turn + 1` 重複第 3 步；需原脈絡用 `python3 scripts/open-seat.py <seat-id> <follow-up-brief> <cwd> --resume <session_id> --log-dir <目錄>` 叫回（保唯讀鎖與新路標記，`turn + 1` 收件）。不再追問就 `hc kill <terminal>` → `hc rm <terminal>`（留席須寫原因），再處理工作目錄：
+   - **清理前保留附件**：把評審或回件引用、會隨工作目錄刪除的附件複製到 main 的收據目錄（須在待清理目錄之外），並改寫回件與交給評審的連結指向副本。若取件已把 sandbox 路徑換回原 repo，依收據的 `sandbox.copy_root` 找實際附件；先開啟新連結，不可讀就先不刪工作目錄，回報缺口。
+   - **清理工作目錄**：收據有 `sandbox.dir` 時，確定不再叫回才跑 `python3 scripts/seat_sandbox.py cleanup --session <session_id>` 刪一次性副本；`sandbox.fallback` 表示該次退回唯讀、沒有副本可刪（cwd 不在 git repo 內，或副本建立失敗）。
+   - **清理後驗讀**：從改寫後的回件逐一開啟連結，確認附件仍可讀；有斷鏈就回報，不把它當成可用的評審證據。
+- **agy 席（`harness: "agy"`，如 `agy-copy`）**：零工具，材料必須整份寫進交代檔；任務在開席時就送進去，程式跑完一輪即結束，同一帳號一次只能開一席。第 3 步改成 `hc wait <terminal>` 等它結束後跑 `python3 scripts/worker-turns.py --harness agy --reply <收據的 reply_file>`；回覆失敗時讀收據的 `stderr_file`。追問不能 `hc send`，改用 `open-seat.py agy-copy <追問交代檔> <cwd> --resume <收件輸出的 session> --log-dir <目錄>`；收件後 `hc rm <terminal>`。
 - **不做**：不做通用格式驗證／自動重試重播／每席監看腳本／「接到了」握手回覆／完整收據檢查；格式需求寫進交代檔。
 - **唯讀鎖異動重測**：目錄席新建或換外殼／唯讀鎖後，正式用前必跑一次「請它寫檔」確認檔案未出現；`pi-sandbox-bash` 席位改確認檔案只出現在副本、原 repo 沒有。
 
-完成：已記 `terminal`/`session_id`/`turn`、經 `worker-turns.py --turn` 驗首行「做完了」或報未交付、無追問席已 `hc kill`/`hc rm`（到此結束，不接 Step 0–5）。
+完成：已記 `terminal`/`session_id`/`turn`、經 `worker-turns.py --turn` 驗首行「做完了」或報未交付、無追問席已 `hc kill`/`hc rm`；若刪了工作目錄，回件引用的附件已改連結並在清理後驗讀，讀不到就回報缺口（到此結束，不接 Step 0–5）。
 
 ## 唯讀單席
 
@@ -39,7 +43,7 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
    - 額外限制加 `--permission-mode zero-tools|codex-read-only|tool-allowlist`（白名單重複 `--allow-tool <規則>`，Codex 續接 `--resume <session-id>` 維持唯讀不帶 bypass）。
    - Codex 目錄席 `launch` 寫 `{"type":"codex","model":"GPT_ASTRA"}`、`model_sources` 存同 key，開席讀 `config/gpt-models.env` 解析進收據（缺 key 或表不建 terminal），收席核對 rollout 的 model／effort／read-only sandbox。
    - 零工具席由啟動參數＋零工具使用判定；session 無可用工具清單時不宣稱從紀錄驗出為空。
-3. 等 watcher 喚醒；僅 timeout check-in 且仍在工作時回報仍在跑、不判敗不重送不關席，並在背景重掛等待（Herdr Core：`hc wait <pane_id> --timeout 300 --json`；舊 Herdr：`herdr agent wait <pane_id> --until idle --until blocked --until done`）。不把喚醒當完成證明（限制見 `references/session-routing.md`）。
+3. 等 watcher 喚醒；僅 timeout check-in 且仍在工作時回報仍在跑、不判敗不重送不關席，並在背景重掛等待（Herdr Core：`hc wait <pane_id> --timeout 1800 --json`；舊 Herdr：`herdr agent wait <pane_id> --until idle --until blocked --until done`）。不把喚醒當完成證明（限制見 `references/session-routing.md`）。
 4. 喚醒後跑 `python3 scripts/finish-seat.py <receipt.json>` 取完整答案並核對回合結束、方法組、實際模型與寫入工具，預設關閉該席（失敗亦關；僅舊路收據走此步，目錄標 `dispatch: "v2"` 的新路收據無舊 `seat` 欄，一律走上方「單席交接（新路）」）。要保留或只看狀態加 `--keep-open`（下次不帶再關）；回 `still_running`（exit 3）未關席則回報並照 `rewait` 欄背景重等；`seat_activity` 為 `blocked` 時 `hc read <pane_id>` 回報卡點由人決；使用者放棄才 `--force-close` 記敗。
 5. 任一檢查失敗保留答案並標不可當該席意見（模型失敗標模型未核對），不冒充、不自動重送或換模型；寫入檢查不含 Bash／MCP 副作用；報告檔由 main 寫。
 
@@ -47,9 +51,9 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 
 ## Step 0：取得當次派工同意
 
-啟動或續派實作／唯讀掃描 worker 前，先讀 `~/.claude/rules/common/dispatch-and-verify.md`〈終端派工只由 main 管理〉（狀態與併發掃描 worker 另於提問前讀 `~/.claude/references/state-machine-scan-brief-template.md`，於既有 repo 目錄啟動不開 worktree）。`HERDR_*`/`HC_TERMINAL_ID` 與 brief 不代替 main 邊界。
+啟動或續派實作／唯讀掃描 worker 前，先讀 `~/.claude/rules/common/dispatch-and-verify.md`〈終端派工只由 main 管理〉（狀態與併發掃描 worker 另於提問前讀 `~/.claude/references/state-machine-scan-brief-template.md`，於既有 repo 目錄啟動不開 worktree），並先用確定性指令查詢同專案或 Herdr 活躍 session（如 `hc ls --json`、`git worktree list` 與專案認領帳本），確認不與進行中任務撞題重疊。`HERDR_*`/`HC_TERMINAL_ID` 與 brief 不代替 main 邊界。
 
-一般實作授權不等於 agent-dispatch 派工授權。建立 worktree、寫 brief、建立收據目錄或啟動 worker 之前，先確認使用者是否已明確同意這一次派工。使用者明說「派 worker」或「用 agent-dispatch」且指向本次任務才算同意（「可以實作」「照做」「繼續」或同意 plan 皆不算）。呈現派工資訊前讀 `references/harness-recommendations.md`：模型在表上即附推薦外殼、理由、證據強度並標「未拍板」（表上無則不推薦；使用者指定外殼照辦）。
+一般實作授權不等於 agent-dispatch 派工授權。建立 worktree、寫 brief、建立收據目錄或啟動 worker 之前，先確認使用者是否已明確同意這一次派工。使用者明說「派 worker」或「用 agent-dispatch」且指向本次任務才算同意（「可以實作」「照做」「繼續」或同意 plan 皆不算）；自動模式開啟且派工停點有標註推薦開啟 Herdr 實作 worker 時，依 ADR 0012 經 `decision.py` 回 `allow-auto` 處理並寫入自決紀錄（推薦外殼標「未拍板」、壓低動作與一般模式照舊）。呈現派工資訊前讀 `references/harness-recommendations.md`：模型在表上即附推薦外殼、理由、證據強度並標「未拍板」（表上無則不推薦；使用者指定外殼照辦）。
 
 只有 ccroute Router main 可將使用者這次直接要求的任務與 repo 視為這次派 Herdr pi worker 的同意：同時最多 4 個，在回覆中一行公告數量、repo 與工作（非 repo 寫目標目錄）。超出範圍仍先問，不取代高風險動作的本人確認。符合例外就不另問，依 ccroute Router 的派工規則準備 cwd，接 Step 2。
 

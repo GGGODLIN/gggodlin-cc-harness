@@ -40,7 +40,7 @@ Where a gate must confirm that a dispatched call equals what the command prepare
 
 ### Requirement: Receipts, manifests and envelopes carry no digest fields
 
-Every receipt, manifest or envelope written by harness tooling (archify-safe, plannotator-review, secret-provisioning, skillevaluator-trial, bootstrap-manifest, local-analysis samples, daily-topic writeback, pi-subtask runner, config-sync, memory-ripple, social-info evidence-level receipts, watchdogs freeze manifests) SHALL NOT contain digest, checksum or `*_sha256` fields. Where an existing consumer reads freshness or version today, it SHALL use mtime and size, or path and time, instead; no new required field SHALL be added merely to replace a removed digest. Consumers that previously verified such fields MUST stop verifying them.
+Every receipt, manifest or envelope written by harness tooling (plannotator-review, secret-provisioning, skillevaluator-trial, bootstrap-manifest, local-analysis samples, daily-topic writeback, pi-subtask runner, config-sync, memory-ripple, social-info evidence-level receipts, watchdogs freeze manifests) SHALL NOT contain digest, checksum or `*_sha256` fields. Where an existing consumer reads freshness or version today, it SHALL use mtime and size, or path and time, instead; no new required field SHALL be added merely to replace a removed digest. Consumers that previously verified such fields MUST stop verifying them.
 
 #### Scenario: Receipt written after a run
 - **WHEN** a tool finishes and writes its receipt

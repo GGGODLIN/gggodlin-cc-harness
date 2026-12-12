@@ -13,6 +13,7 @@
 - 只有直接承接使用者需求的 main 可用 Herdr 啟動、接續、轉派 agent；subagent／受委派 terminal worker 不向下開 agent，繼承終端身分變數不授權。
 - 需要另一 agent 或真實 agent 測試，受委派者回報任務、repo、模型／effort、backend、必要操作，由 main 核對授權後親自啟動、派工、收結果、清理。brief 要求測試不等於准許再派工。
 - 不得以 `pane run`、shell wrapper、其他 CLI 或 probe／preflight／測試名義繞過。原授權內的唯讀狀態查詢、一般 shell、不啟動真 agent 的測試及既有 routing 允許的原生 subagent 派工照常。
+- 唯一點名例外：每日話題 workflow（`workflows/daily-topic-analysis*.js`）的抽主題、寫日報兩步，workflow agent 可照派工 prompt 執行 `~/.claude/scripts/agy-digest/stage.py` 啟動本機 agy；不延伸到其他 workflow、其他 script 或其他 agent CLI。
 
 ## Verify — Show expected, ask if matches
 

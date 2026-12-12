@@ -35,6 +35,7 @@ const DAILY_CHANNELS = [
   'skill-changes',
   'failure-mode',
   'hash-reflow',
+  'harness-ripple',
 ]
 const INTERVAL_CHANNEL = 'evidence-level'
 const WEEKLY_SAT_CHANNELS = ['session-audit-consume']
@@ -376,6 +377,16 @@ const spoofedIdentityRun = await runWorkflow(
 const forceRun = await runWorkflow({ date: '2026-07-29', weekday: 3, force_shell: true })
 const memoryConflictFailureRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-conflict-check': { ok: false, reason: 'prepare-failed' } })
 const memoryConflictThrowRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-conflict-check': new Error('child boom') })
+const failureCredentialCanary = 'synthetic-opaque-credential-42'
+const channelFailureMessage = `HTTP 502: ${failureCredentialCanary} ${'長'.repeat(400)}`
+const channelFailureDetailsRun = await runWorkflow(
+  { date: '2026-07-29', weekday: 6, only_channels: ['session-audit-consume', 'memory-conflict', 'memory', 'evidence-level'] },
+  {
+    'workflow:session-audit-consume': { ok: false, reason: 'read-batches-incomplete' },
+    'workflow:memory-conflict-check': new Error(channelFailureMessage),
+    'evidence-level-due': new Error(`timeout: ${failureCredentialCanary}`),
+  }
+)
 const memoryRippleSilentRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-ripple-check': { ok: true, silent: true, summary: '', report_markdown: '__SILENT__', deferred_writeback: '' } })
 const memoryRippleFailureRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-ripple-check': { ok: false } })
 const memoryRippleThrowRun = await runWorkflow({ date: '2026-07-29', weekday: 3 }, { 'workflow:memory-ripple-check': new Error('ripple boom') })
@@ -814,7 +825,7 @@ const checks = [
   ['report path 綁定 workflow 設定', bumblebeeChannel.report_path === '~/code/social-info/reports/local-analysis/2026-07-29-bumblebee.md'],
   ['shell channel 標記 needs_read', bumblebeeChannel.needs_read === true],
   ['一般 shell 走完整性 runner', normalShellCall.prompt.includes('run-shell-channel.sh') && normalShellCall.prompt.includes('2026-07-29 false')],
-  ['shell channel 走 group/gemini-flash:high、未指定 model 的 llm channel 維持 sonnet high', silentRun.calls.filter((call) => call.options.schema?.properties?.silent).length > 0 && silentRun.calls.filter((call) => call.options.schema?.properties?.silent).every((call) => call.options.model === 'group/gemini-flash:high' && !Object.hasOwn(call.options, 'effort')) && silentRun.calls.find((call) => call.options.label === 'wiki-lint')?.options.model === 'sonnet' && silentRun.calls.find((call) => call.options.label === 'wiki-lint')?.options.effort === 'high'],
+  ['shell channel 走 group/swe21-shell、未指定 model 的 llm channel 維持 sonnet high', silentRun.calls.filter((call) => call.options.schema?.properties?.silent).length > 0 && silentRun.calls.filter((call) => call.options.schema?.properties?.silent).every((call) => call.options.model === 'group/swe21-shell' && !Object.hasOwn(call.options, 'effort')) && silentRun.calls.find((call) => call.options.label === 'wiki-lint')?.options.model === 'sonnet' && silentRun.calls.find((call) => call.options.label === 'wiki-lint')?.options.effort === 'high'],
   ['force_shell 傳入 runner',forceShellCall.prompt.includes('run-shell-channel.sh') && forceShellCall.prompt.includes('2026-07-29 true')],
   ['beads shell 指向正確 wrapper 與報告', beadsShellCall.prompt.includes('bash ~/code/social-info/scripts/local-analysis/run-shell-channel.sh ~/code/social-info/scripts/local-analysis/beads-aging-weekly.sh ~/code/social-info/reports/local-analysis/2026-07-29-beads-aging.md 2026-07-29 true') && beadsChannel.report_path === '~/code/social-info/reports/local-analysis/2026-07-29-beads-aging.md'],
   ['beads 同日重跑強制刷新', beadsShellCall.prompt.includes('2026-07-29 true')],
@@ -885,6 +896,18 @@ const checks = [
   })()],
   ['memory-conflict 子 workflow 回 ok=false 或丟例外都進 failed、不進 pending_reports', [memoryConflictFailureRun, memoryConflictThrowRun].every((r) => r.result.failed.includes('memory-conflict') && !r.result.pending_reports.some((c) => c.key === 'memory-conflict'))
     && memoryConflictThrowRun.logs.some((l) => l.includes('memory-conflict failed: child boom'))],
+  ['failed_details 保留 channel 與階段、只回傳安全摘要，成功 channel 不列入', (() => {
+    const { failed, failed_details: details, pending_reports: reports } = channelFailureDetailsRun.result
+    return JSON.stringify(failed) === JSON.stringify(['evidence-level', 'memory-conflict', 'session-audit-consume'])
+      && JSON.stringify(details) === JSON.stringify([
+        { key: 'evidence-level', stage: 'preflight', error: 'timeout', log_hint: 'evidence-level-due' },
+        { key: 'memory-conflict', stage: 'workflow', error: 'HTTP 502', log_hint: 'memory-conflict-check' },
+        { key: 'session-audit-consume', stage: 'read-batches-incomplete', error: 'unknown', log_hint: 'session-audit-consume' },
+      ])
+      && reports.some((report) => report.key === 'memory')
+      && channelFailureMessage.includes(failureCredentialCanary)
+      && !JSON.stringify(channelFailureDetailsRun.result).includes(failureCredentialCanary)
+  })()],
   ['memory-ripple 每天以子 workflow 跑增量波及檢查，有結果進 pending_reports、0 件時靜默', (() => {
     const call = silentRun.workflowCalls.find((c) => c.name === 'memory-ripple-check')
     const report = silentRun.result.pending_reports.find((c) => c.key === 'memory-ripple')

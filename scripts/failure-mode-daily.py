@@ -193,8 +193,12 @@ def _parse_decisions_section(lines: list[str], today: date | None, out: Parsed) 
       out.decisions.append(dec)
 
 
+PROBE_DEF_RE = re.compile(r"^\s*-\s*\[(F[1-6]\.[1-9]\d*)\]", re.M)
+
+
 def parse(text: str, today: date | None = None) -> Parsed:
   out = Parsed()
+  defined_probes = set(PROBE_DEF_RE.findall(text))
   lines = text.splitlines()
   _parse_decisions_section(_section_lines(lines, DECISION_HEADING), today, out)
   reg_lines = _section_lines(lines, REGISTRY_HEADING)
@@ -230,8 +234,12 @@ def parse(text: str, today: date | None = None) -> Parsed:
     if parts[1] == "Acceptance-miss" and fn == "—":
       fn = "-"
     if fn not in CLASSES and not (fn == "-" and parts[1] == "Acceptance-miss"):
-      out.bad.append(stripped)
-      continue
+      # 第 3 欄若填細項探針編號（如 F5.2），僅拆出大類計數；細項累犯口徑維持只認審後 [reviewed ... probe=...] suffix。
+      if parts[1] == "Failure-miss" and PROBE_ID_RE.match(fn) and (not defined_probes or fn in defined_probes):
+        fn = fn.split(".", 1)[0]
+      else:
+        out.bad.append(stripped)
+        continue
     out.rows.append(Row(day, parts[1], fn, parts[3], parts[4], parts[5], parts[6], stripped, reviewed, probe))
   return out
 

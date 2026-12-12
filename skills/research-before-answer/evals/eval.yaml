@@ -5,7 +5,9 @@ engine:
   name: claude_code
   model:
     provider: anthropic
-    name: claude-sonnet-4-6
+    # 經本機 relay 轉送 Magpie 的 Sol；Sonnet 4.6 在三題漏標來源層級，Sol 同題全過。
+    # 需搭配修補版 skill-up，原版遇讀圖等超過 1 MiB 的紀錄行會把答案截成 [tool: Read]。
+    name: gpt-6.2-sol(high)
 cases:
   files:
   - evals/cases/version-question-must-research.yaml

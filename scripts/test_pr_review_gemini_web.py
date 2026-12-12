@@ -349,7 +349,7 @@ class PrReviewGeminiWebTest(unittest.TestCase):
     self.assertEqual(result["status"], "OK")
     self.assertEqual(len(result["executions"]), 1)
     execution = result["executions"][0]
-    self.assertEqual(execution["command"], "web-cli")
+    self.assertEqual(execution["command"], "opencli")
     self.assertFalse(execution["local_paths_available"])
     prompt = execution["prompt"]
     for target in self.prepared["targets"]:
@@ -675,7 +675,7 @@ class PrReviewGeminiWebTest(unittest.TestCase):
     })
     result = run_cli(SCRIPT, "materials", self.channel_payload(
       "web-gpt", preparation_path=finalized["preparation_path"], confirmation=True, interface={
-        "web-cli_chatgpt_ask": False,
+        "opencli_chatgpt_ask": False,
       }))
     self.assertEqual(result["status"], "INCOMPATIBLE_INTERFACE")
     self.assertEqual(result["executions"], [])

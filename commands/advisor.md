@@ -73,6 +73,7 @@ jq -r '[.data.limits[]? | select(.kind == "weekly_scoped") | .percent] | max // 
 | 3／`advisor-codex` | 該席 `display_name` | 讀檔＋跑唯讀指令（機制層強制） | 實作層＋方法層（可核對證據） | 該席 `quota_source` 原文 |
 | `third-party-fable` | 該席 `display_name` | 讀檔查本機（啟動唯讀鎖強制） | 原生 Fable 第三方額度路徑 | 該席 `quota_source` 原文 |
 | `ccp-gemini` | 該席 `display_name` | 能查本機（啟動唯讀鎖強制） | 另一個模型家族；對 Fable／Codex 的互補性尚未驗證 | 該席 `quota_source` 原文 |
+| `ultra-gemini-pro` | 該席 `display_name` | 只能讀檔與搜尋（pi 唯讀工具由啟動參數強制），不能跑指令 | Google AI Ultra 試點的 Gemini；短問題正常，長任務已兩次跑 20 分鐘以上未收尾 | 該席 `quota_source` 原文 |
 
 無 Herdr 身分（`HC_TERMINAL_ID` 或成對 `HERDR_PANE_ID`＋`HERDR_WORKSPACE_ID`）時，目錄席位標「當下不可用（無 Herdr 身分）」，不退 headless 或他模；外部額度席皆須明選。
 
@@ -84,7 +85,7 @@ jq -r '[.data.limits[]? | select(.kind == "weekly_scoped") | .percent] | max // 
 
 1. 使用者明選第三方 Fable、Gemini 或 Codex 後，讀 `~/.claude/skills/agent-dispatch/SKILL.md`「單席交接（新路）」與 `~/.claude/skills/agent-dispatch/references/session-routing.md`，不另問派工同意。無 Herdr 身分或開不起來即標該席失敗並寫原因，不換路。
 2. Step 4 四段寫入 600 權限 brief（首行只寫「做完了」或「卡住了：缺什麼」），跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py <seat-id> <brief-file> <cwd> --log-dir <收據目錄>`（啟動唯讀鎖），記 `terminal`、`session_id`、`turn` 並驗 `first_message.sent` 與 `started` 為 true。
-3. 掛 `hc wait <terminal> --timeout 300 --json`，喚醒後跑 `python3 ~/.claude/skills/agent-dispatch/scripts/worker-turns.py --harness <harness> --session <session_id> --turn <turn>`（CC 外殼加 `--cwd <cwd>`）收件，無追問即 `hc kill <terminal>`＋`hc rm <terminal>`。僅確認本席本輪且首行「做完了」交 Step 5；空白、缺首行、卡住、逾時或開席失敗一律標失敗、不當成該席意見、不重送、不換模型。落檔由 main 寫。
+3. 背景掛 `hc wait <terminal> --timeout 1800 --json`（最多等 30 分鐘；xhigh 逐條核對常超過 5 分鐘），喚醒後跑 `python3 ~/.claude/skills/agent-dispatch/scripts/worker-turns.py --harness <harness> --session <session_id> --turn <turn>`（CC 外殼加 `--cwd <cwd>`）收件，無追問即 `hc kill <terminal>`＋`hc rm <terminal>`。僅確認本席本輪且首行「做完了」交 Step 5；空白、缺首行、卡住或開席失敗一律標失敗、不當成該席意見、不重送、不換模型。30 分鐘到時 `hc wait` 回 `reason=timeout` 且 `status=working`（各席皆同）不直接關席，停下問使用者「續等或放棄」，等回覆再處理（本條優先於新路第 3 步的逾時回報）；其餘逾時照上句標失敗。落檔由 main 寫。
 
 ### 第三方 Fable 路徑
 
@@ -92,7 +93,8 @@ jq -r '[.data.limits[]? | select(.kind == "weekly_scoped") | .percent] | max // 
 
 ### Gemini 顧問席
 
-引用目錄席位 id `ccp-gemini`，選定後接「目錄席位的唯讀單席入口」：另一個模型家族（Pro 主控、可派唯讀 Flash 子席，能查本機、啟動唯讀鎖強制、吃 Magpie Gemini 額度，選單逐字讀 `quota_source`）；對 Fable／Codex 的互補性尚未驗證。
+引用目錄席位 id `ccp-gemini`，選定後接「目錄席位的唯讀單席入口」：另一個模型家族（Pro 主控、可派唯讀 Flash 子席，能查本機、啟動唯讀鎖強制、吃使用者自己的 Gemini 訂閱（經 Magpie agy 群組），選單逐字讀 `quota_source`）；對 Fable／Codex 的互補性尚未驗證。
+
 ### Codex Desktop Fable 路徑
 
 選項 1 且環境是 Codex Desktop 時，不用 `spawn_agent`（無 Fable）；在 Step 2 確認額度充足或使用者明知仍指定後，用獨立本機 Claude CLI 跑實際 Anthropic Fable：
@@ -169,7 +171,7 @@ printf '%s' "$FABLE_RECEIPT" | jq -e '
 **完成條件**：表格列數等於顧問條目數，每條均有合規依據、零靜默略過，接「顧問回來之後」。
 ## 資料流向
 
-依所選路徑揭露：原生 Fable → Anthropic（含 Codex Desktop Fable CLI）；第三方 Fable → 使用者自備第三方端點（見 WIRING.md）；Gemini → Magpie Gemini 群組；ChatGPT → OpenAI；Codex → OpenAI（目錄席模型與額度來源以當次目錄為準；不另加派工同意，外部席仍守 Step 3 明選）。
+依所選路徑揭露：原生 Fable → Anthropic（含 Codex Desktop Fable CLI）；第三方 Fable → 使用者自備第三方端點（見 WIRING.md）；Gemini → Magpie Gemini 群組；Ultra 試點 Gemini（`ultra-gemini-pro`）→ Google（Gemini API 免費服務條款，資料可能用於改進模型）；ChatGPT → OpenAI；Codex → OpenAI（目錄席模型與額度來源以當次目錄為準；不另加派工同意，外部席仍守 Step 3 明選）。
 
 ## 顧問回來之後
 

@@ -6,6 +6,7 @@
 # 4. 掃描測試／型別檢查／建置／具名驗收命令後段以分號直接接輸出指令或 eslint／prettier，讓後段狀態覆蓋前段退出碼的寫法並 deny（`else` 分支內亦同）；換行分隔只在測試失敗後仍會往下執行時算（該行已接 `||`、`&&` 或續行就不算）；第一句是 `set -e` 且測試段沒有 `||` 時放行。
 # 5. 掃描測試命令（不含 lint／格式化／建置／打包腳本）直接接 `|| true`（或 `|| :`）把失敗改成成功的寫法並 deny；管線末端接 `|| true` 仍由第 3 條處理。
 # 只豁免可辨認的獨立查用法／查版本旗標（`|| true` 只豁免查版本），以及明確由 cat、tee、Python、Node 消費的 quoted heredoc 內文；寫出檔案後段出現任何 shell 執行入口，或 heredoc 包在群組／子 shell／命令替換內時，照常掃描。抓取與發布類命令（git push、curl）的退出碼契約另計。
+# 第 6 條（缺 GNU timeout 時擋裸 `timeout N cmd`）只另豁免一種：`timeout` 落在 `sed`（或 /usr/bin/sed、/bin/sed）呼叫的引號參數內，且該雙引號段在它之前沒有未跳脫的 `$(` 或反引號；整段指令含 `<<`、引號跨行、同段重新定義 sed（alias／函式）或指令字不是裸 sed 時照舊 deny。本機 sed 為 BSD 版（無 GNU `e` 旗標）；若日後 PATH 換成 GNU sed，`…/e` 旗標會執行替換結果，本豁免不檢查。heredoc 寫出後交給 bash 執行的腳本內文，舊版就會整段略過，本次不補（封頂只減不加）。
 # 明文不保證防止刻意規避或完整解析 shell；寫出的檔案交給 Python／Node 執行時，不追蹤它內部再呼叫 shell。查用法豁免以真實工具收到 --help／-h 只印用法為前提，自製腳本收到旗標仍跑測試則不保證。遇到不明的 heredoc 語法則沿用原判定，仍可能攔到範例文字，也保留舊版已放行的寫法（含部分交給 shell 的 heredoc）。範例資料也可用 Write/Edit 落檔。
 # Surface table: Locked = 本 gate 與測試檔；Editable = 待檢 Bash 指令；Append-only = 審計 JSONL；Human-controlled = settings.json hooks 註冊。
 # Locked lifecycle: bootstrap 由 settings.json 掛載；update 直接編輯本檔並跑 pipestatus-zsh-gate.test.py；recovery 從 settings.json 移除或改用落檔執行。
@@ -601,14 +602,58 @@ def find_test_or_true(command):
   return None
 
 
+SED_COMMAND_WORD = re.compile(r'(?:/usr/bin/|/bin/)?sed')
+# An alias or function named sed in the same command can turn the quoted "script" into shell input.
+SED_REDEFINED = re.compile(r'(?:^|[;&|\s])(?:alias\s+sed=|function\s+sed\b|sed\s*\(\s*\))')
+
+
+def _timeout_inside_sed_script(command, pos):
+  # Retro follow-up (one narrowing reset of a capped gate): a sed substitution that only
+  # mentions `$(timeout …` was denied. Exempt only text the shell will not run; anything unclear keeps the old deny.
+  if '<<' in command or SED_REDEFINED.search(command):
+    return False
+  quote, seg_start, i = None, 0, 0
+  while i < pos:
+    ch = command[i]
+    if quote == "'":
+      if ch == "'":
+        quote = None
+      elif ch == '\n':
+        return False
+    elif quote == '"':
+      if ch == '\\':
+        i += 2
+        continue
+      if ch == '"':
+        quote = None
+      elif ch == '`' or (ch == '$' and command[i + 1:i + 2] == '('):
+        return False
+      elif ch == '\n':
+        return False
+    else:
+      if ch == '\\':
+        i += 2
+        continue
+      if ch in '\'"':
+        quote = ch
+      elif ch in ';&|()\n`':
+        seg_start = i + 1
+    i += 1
+  if quote is None:
+    return False
+  words = command[seg_start:pos].split()
+  return bool(words) and SED_COMMAND_WORD.fullmatch(words[0]) is not None
+
+
 def find_missing_bare_timeout(command):
   search_path = os.environ.get('PIPESTATUS_TIMEOUT_PATH', os.environ.get('PATH', ''))
   if shutil.which('timeout', path=search_path) is not None:
     return None
-  match = BARE_TIMEOUT_PREFIX.search(command)
-  if not match:
-    return None
-  return match.group('cmd').strip()
+  # Every hit the old single search found is still a candidate; exemptions only remove hits (new deny ⊆ old deny).
+  for match in BARE_TIMEOUT_PREFIX.finditer(command):
+    if not _timeout_inside_sed_script(command, match.start('cmd')):
+      return match.group('cmd').strip()
+  return None
 
 
 def main():

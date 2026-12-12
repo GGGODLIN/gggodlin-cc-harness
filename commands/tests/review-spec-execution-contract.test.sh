@@ -3,7 +3,7 @@ set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMMAND="${REVIEW_SPEC_COMMAND_PATH:-$ROOT/commands/review-spec.md}"
-MODEL_ROUTING="${MODEL_ROUTING_PATH:-$ROOT/model-routing.env}"
+SEAT_CATALOG="$ROOT/config/second-opinion-seats.json"
 SSOT_REFERENCE="${SSOT_REFERENCE_PATH:-$ROOT/references/review-spec-ssot.md}"
 PASS=0
 FAIL=0
@@ -27,17 +27,6 @@ assert_not_grep() {
   else
     printf 'PASS: %s\n' "$label"
     PASS=$((PASS + 1))
-  fi
-}
-
-assert_routing_grep() {
-  local label=$1 pattern=$2
-  if grep -qE "$pattern" "$MODEL_ROUTING"; then
-    printf 'PASS: %s\n' "$label"
-    PASS=$((PASS + 1))
-  else
-    printf 'FAIL: %s\n' "$label"
-    FAIL=$((FAIL + 1))
   fi
 }
 
@@ -173,7 +162,7 @@ assert_grep "Tier 3 legacy shortcut still needs user selection" 'top-level user.
 assert_grep "Tier 3 legacy shortcut still needs reference Read" 'legacy shortcut.*reference＋完整 Read'
 assert_grep "Tier 3 stops unstarted seats after capacity rejection" '容量拒絕.*停止尚未派出的席位'
 assert_grep "Tier 4 uses detached rollout polling" 'subshell \+ nohup detach \+ rollout jsonl poll'
-assert_not_grep "Tier 4 no longer uses current-conversation read" 'web-cli chatgpt read'
+assert_not_grep "Tier 4 no longer uses current-conversation read" 'opencli chatgpt read'
 assert_not_grep "Tier 4 no longer forces foreground Codex" 'main session 前景跑|task --fresh.*不加.*--background'
 assert_not_grep "review-spec never sources routing data as shell" 'source .*model-routing\.env'
 assert_t4_grep "Flash maps selection to a catalog seat" 'b\. Gemini Flash.*review-spec-gemini-flash'
@@ -187,7 +176,19 @@ assert_t4_gemini_grep "Tier 4 Gemini marks launch, execution, and read failures 
 assert_t4_gemini_grep "Tier 4 Gemini preserves both report labels" '\[agy-Flash\]`／`\[agy-Pro\]'
 assert_section_not_grep "Tier 4 Gemini has no headless fallback or fallback model lookup" '^### Gemini 開席與收席' '^## ' 'agy (--|-p)|agy_fallback_model|既有 `agy` 一次|GEMINI_(PRO|FLASH)_MODEL|ccp-gemini-(pro|flash) -p'
 assert_not_grep "review-spec drops legacy Gemini 3.1 Pro" 'Gemini 3\.1 Pro'
-assert_routing_grep "shared routing pins Magpie Flash role group" '^GEMINI_FLASH_MAGPIE_MODEL=group/gemini-flash:high$'
+assert_t4_grep "Tier 4 lists Gemini Ultra Pro as option d" 'd\. Gemini Ultra Pro（`review-spec-gemini-ultra-pro`）'
+assert_t4_gemini_grep "Tier 4 Ultra Pro failure asks before switching" 'Ultra Pro 失敗.*等回覆才派'
+assert_t4_gemini_grep "Tier 4 Ultra Pro failure never auto-dispatches and AFK records FAILED" 'Ultra Pro 失敗.*不自動改派.*AFK 只記 `FAILED`'
+if jq -e '
+  [.seats[] | select(.id | startswith("review-spec-gemini-")) | [.id, .status]]
+  | sort == [["review-spec-gemini-flash", "active"], ["review-spec-gemini-pro", "active"], ["review-spec-gemini-ultra-pro", "active"]]
+' "$SEAT_CATALOG" > /dev/null; then
+  printf 'PASS: Tier 4 Gemini Pro, Flash and Ultra Pro seats are active in the seat catalog\n'
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL: Tier 4 Gemini Pro, Flash and Ultra Pro seats are active in the seat catalog\n'
+  FAIL=$((FAIL + 1))
+fi
 assert_grep "Tier 3 binds vendor Opus and Fable mappings" 'ANTHROPIC_DEFAULT_OPUS_MODEL.*ANTHROPIC_DEFAULT_FABLE_MODEL'
 assert_grep "Tier 3 rejects identical vendor role mappings" '兩者必須非空且不同'
 assert_not_grep "Tier 3 no longer rejects every vendor session" '非空值直接停止'
@@ -206,8 +207,6 @@ assert_grep "intent nudge keys on boundary changes" 'boundary.*cross-boundary ed
 assert_grep "routine UI or API surface changes and skip recommendations stay quiet" '單純新增、修改或刪除畫面、互動流程、API、資料欄位.*或你判斷不需要生成.*不問'
 assert_grep "plan JSON requires per-change reason and previous value" '`change`（`added`／`changed`／`removed`）、`item`、`why`，`changed` 另須 `before`'
 assert_grep "plan JSON carries open questions and bounded diagrams" '`questions\[\]`.*`diagrams\[\]` 放 1–4 張 SeeCode 規格.*`architecture-delta` 與 `swimlane`'
-# 產圖端已改為 SeeCode；移除舊指令避免 agent 退回舊路徑。
-assert_not_grep "intent no longer routes through the Archify wrapper" 'archify-safe\.mjs intent'
 assert_grep "intent skip or silence does not block implementation" '選 b 或不回答.*不阻塞'
 assert_grep "pre-generation skip invokes neither gate" '0 次產圖.*0 次 Plannotator'
 assert_grep "intent launch requires receipt validation" '只有.*wrapper.*成功.*receipt validation.*才.*plannotator-review\.mjs intent'
