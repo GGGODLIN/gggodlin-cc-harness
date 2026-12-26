@@ -13,7 +13,29 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for d in ~/.local/state/mem-guard/notices/*/; do [ -d \"$d\" ] && exec /usr/bin/python3 -I ~/.claude/hooks/mem-guard-notice.py; done; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for d in ~/.local/state/mem-guard/notices/*/; do [ -d \"$d\" ] && exec /usr/bin/python3 -I ~/.claude/hooks/mem-guard-notice.py; done; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
       {
         "matcher": "Skill",
         "hooks": [
@@ -474,6 +496,15 @@
       }
     ],
     "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for d in ~/.local/state/mem-guard/notices/*/; do [ -d \"$d\" ] && exec /usr/bin/python3 -I ~/.claude/hooks/mem-guard-notice.py; done; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
       {
         "hooks": [
           {

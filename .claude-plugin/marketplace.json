@@ -80,6 +80,10 @@
       "source": "./plugins/sharpen"
     },
     {
+      "name": "reframe",
+      "source": "./plugins/reframe"
+    },
+    {
       "name": "grill-me",
       "source": "./plugins/grill-me"
     },

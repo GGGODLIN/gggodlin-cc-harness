@@ -2,6 +2,19 @@
 
 公開版 harness 的變更紀錄。每一節對應一次發布；「Unreleased」是已整備、尚未推上公開 repo 的候選。只記對讀者有意義的變動，不逐檔列 diff。
 
+## 2026-12-26.3
+
+### 新增
+- **`library/mem-guard/`（試用中，只支援 macOS）**：agent 開的程式失控、快把記憶體吃光時，通知開它的那個 agent，並要求它不要原樣重跑。看門狗預設只通知，切到 `kill` 模式才會終止程式。附 launchd 安裝與移除腳本、通知 hook 與測試。演練與測試都通過，但還沒有抓到過真實的失控事件。
+- **`memcap`（隨 `mem-guard` 附上）**：包住單次指令，超過 4 GB 或 300 秒就連同它開出來的子孫程序一起終止。只設逾時停不掉子孫程序。
+- **Plugin `reframe`**：說得出感覺、講不出行話時，補齊專業術語並把需求重寫成 agent 聽得準的說法。只能手動啟動，全程不改檔。改編自 [cursor/plugins pstack](https://github.com/cursor/plugins/tree/9e278fe4d4ecd8bfe98b1b79bf4be662efb338cc/pstack/skills/reframe)（MIT）。
+
+### 變更
+- **`library/settings.json`**：新增三條 `mem-guard-notice.py` 註冊。沒有安裝看門狗時不會有任何輸出。
+
+### 修正
+- **`THIRD_PARTY_NOTICES.md`**：補上路徑基準（相對於 `library/`），並修好 `to-questionnaire` 授權書的連結。
+
 ## 2026-12-26.2
 
 ### 新增

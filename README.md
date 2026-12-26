@@ -5,14 +5,14 @@ https://github.com/user-attachments/assets/0421df31-50ee-447b-a314-a471e8e156a3
 這座 repo 將一套個人 Claude Code 治理系統分成兩個清楚入口：
 
 - **[`plugins/`](/plugins/) — 可單獨安裝的 Claude Code Plugin 市集**：挑一個想解決的問題，一行指令直接安裝獨立的 hook、skill 或 command，不需整包複製，也各自獨立管理版本與開關。
-- **[`library/`](/library/) — 完整參考與自行接線資料庫**：保留常駐規則（`CLAUDE.md`、`rules/`）、需要自備外部模型／終端後端的進階工作流（`pr-review`、`agent-dispatch`、`daily-local` 等）、四大制度範例與獨立 CLI 工具（`cc-session-index`、`compact-guard`、`check-upgrade.py`）。
+- **[`library/`](/library/) — 完整參考與自行接線資料庫**：保留常駐規則（`CLAUDE.md`、`rules/`）、需要自備外部模型／終端後端的進階工作流（`pr-review`、`agent-dispatch`、`daily-local` 等）、四大制度範例與獨立 CLI 工具（`cc-session-index`、`compact-guard`、`mem-guard`、`check-upgrade.py`）。
 
 ## English summary
 
 This repository publishes the governance half of one person's Claude Code harness in two top-level surfaces:
 
 - **`plugins/` (installable Claude Code plugin marketplace)**: standalone safety hooks, discipline gates, workflow skills, and commands that you can install individually via `/plugin install <name> --marketplace GGGODLIN/gggodlin-cc-harness` without copying the whole repository.
-- **`library/` (reference & bring-your-own-wiring library)**: always-on rules (`CLAUDE.md`, `rules/`), workflows that require your own external model/terminal/browser wiring (marked in place and listed in `WIRING.md`), format examples (`examples/`), `cc-session-index` (`ccsi`), and `compact-guard`.
+- **`library/` (reference & bring-your-own-wiring library)**: always-on rules (`CLAUDE.md`, `rules/`), workflows that require your own external model/terminal/browser wiring (marked in place and listed in `WIRING.md`), format examples (`examples/`), `cc-session-index` (`ccsi`), `compact-guard`, and `mem-guard` (macOS, on trial).
 
 **Notes before using `library/` components:** Do not install or upgrade `compact-guard` from this copy (the public version uses separate checkpoint IDs and cannot resume older checkpoints; see [offline checks and rollback](/library/install/compact-guard/bin/compact-guard.mjs.md)). Do not enable the full `daily-local` workflow yet (see [local analysis guide](/library/install/workflows/local-analysis.js.md)). Personal customisation (status line, personal tools, blog pipeline, account and browser setup) is not included.
 
@@ -22,7 +22,7 @@ Rules and skills are written in Traditional Chinese and are not translated. Issu
 
 每個 plugin 都是獨立可開關的單元，帶齊必要程式碼、測試與授權檔，各自獨立追蹤版本（有異動才遞增版號，方便 `claude plugin update` 增量更新）。
 
-共 **35 個可獨立安裝的 Claude Code Plugin**（15 支 Hook、20 個 Skill），全部通過 `claude plugin validate --strict`，不需要複製整座 repo。
+共 **36 個可獨立安裝的 Claude Code Plugin**（15 支 Hook、21 個 Skill），全部通過 `claude plugin validate --strict`，不需要複製整座 repo。
 
 ```sh
 # 方式 A：在 Claude Code 對話中單行直接安裝任一功能（2.1.275+）
@@ -62,7 +62,7 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 | 寫入實作計畫檔時提醒檢視跨檔影響半徑與高風險改動面 | [`sem-plan-blast-radius`](/plugins/sem-plan-blast-radius/README.md) | Hook | Bash | `0.1.0` |
 | Session 開場注入先收斂再動手、不無止盡發散的工作提醒 | [`gpt-convergence-reminder`](/plugins/gpt-convergence-reminder/README.md) | Hook | Bash、jq | `0.1.0` |
 
-### 規劃、對齊與規格設計（Skill）（8）
+### 規劃、對齊與規格設計（Skill）（9）
 
 動手寫碼前先發想、對齊理解、追問邊界、領域建模、做原型並收斂為規格。
 
@@ -71,6 +71,7 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 | 對尚未定形的方向做結構化探索與收斂，決定值不值得投入 | [`brainstorm`](/plugins/brainstorm/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 動手前先回讀原話並把推測與確認分開，避免誤解需求就開工 | [`align-intent`](/plugins/align-intent/README.md) | Skill | 無額外依賴 | `0.1.0` |
 | 先唯讀查第一手檔案與證據再回來對齊，把簡短需求加深而不改大 | [`sharpen`](/plugins/sharpen/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 說得出感覺、講不出行話時，補齊專業術語並把需求重寫成 agent 聽得準的說法 | [`reframe`](/plugins/reframe/README.md) | Skill | 可上網查證的工具 | `0.1.0` |
 | 逐分支壓力測試計畫或設計稿，把模糊決策在開工前一次問透 | [`grill-me`](/plugins/grill-me/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 把超大且跨多輪的迷霧需求畫成可逐一解決的決策地圖 | [`wayfinder`](/plugins/wayfinder/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 釘定模糊的領域詞彙、狀態邊界與架構決策紀錄 | [`domain-modeling`](/plugins/domain-modeling/README.md) | Skill | 無額外依賴 | `0.1.1` |
@@ -136,6 +137,7 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 | AI 說做完了，其實沒做完，或結果是編的 | [為什麼我不再相信 Explore Agent 說他做完了](https://blog.gggodlin.com/blog/exit-0-illusion/) | [`dispatch-and-verify.md` 完成驗證](/library/rules/common/dispatch-and-verify.md#verify--show-expected-ask-if-matches)、[`library/agents/task-verifier.md`](/library/agents/task-verifier.md) |
 | 審過了，還是一直漏同一類問題 | [一個模型不夠：五軸交叉審的 code review 工作流](https://blog.gggodlin.com/blog/one-model-not-enough/) | [`library/commands/pr-review.overview.md`](/library/commands/pr-review.overview.md) |
 | AI 說查過文件，卻拿不出原文依據 | [AI 說它查過官方文件，但它沒有](https://blog.gggodlin.com/blog/websearch-misses-official-docs/) | [`library/skills/research-before-answer/`](/library/skills/research-before-answer/README.md) |
+| agent 開的測試失控，逾時停不掉子程序，整台 Mac 被吃到當機 | 試用中：通知開它的 agent，並用 `memcap` 限制單次指令 | [`library/mem-guard/README.md`](/library/mem-guard/README.md) |
 | 對話一壓縮，先前的關鍵結論又忘了 | [最危險的不是 AI 忘了，是你不知道它忘了](https://blog.gggodlin.com/blog/compact-guard/) | [Compact Guard 資料位置與離線檢查](/library/install/compact-guard/bin/compact-guard.mjs.md) |
 | 上次才解過的問題，換個對話又從頭重查 | [「我記得上次解過這個問題」](https://blog.gggodlin.com/blog/cc-session-index/) | [`library/cc-session-index/README.zh-TW.md`](/library/cc-session-index/README.zh-TW.md) |
 
@@ -247,5 +249,5 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 - [`README.md`](README.md)
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 - [`WIRING.md`](WIRING.md)
-- [`library/`](library/) — 871 個檔案；內含 `CLAUDE.md`、`agents/`、`cc-session-index/`、`cc-skill-doctor/`、`commands/`、`compact-guard/`、`config/`、`examples/`…（共 22 項）
-- [`plugins/`](plugins/) — 249 個檔案；內含 `agent-qa/`、`align-intent/`、`always-on-size-gate/`、`api-error-auto-continue/`、`auto-choice/`、`brainstorm/`、`code-search-root-gate/`、`debugging/`…（共 35 項）
+- [`library/`](library/) — 881 個檔案；內含 `CLAUDE.md`、`agents/`、`cc-session-index/`、`cc-skill-doctor/`、`commands/`、`compact-guard/`、`config/`、`examples/`…（共 23 項）
+- [`plugins/`](plugins/) — 254 個檔案；內含 `agent-qa/`、`align-intent/`、`always-on-size-gate/`、`api-error-auto-continue/`、`auto-choice/`、`brainstorm/`、`code-search-root-gate/`、`debugging/`…（共 36 項）

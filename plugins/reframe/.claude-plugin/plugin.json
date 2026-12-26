@@ -1,0 +1,9 @@
+{
+  "name": "reframe",
+  "version": "0.1.0",
+  "description": "把使用者講得出來感覺或痛點、但叫不出業界行話的需求，轉換成精準專業詞彙與重寫後的需求（不動手實作）。Use when 使用者手動輸入 /reframe，或明確要求把卡詞的需求翻成業界與鄰近領域術語再重寫。Do not use for：題目還沒定形（brainstorm）、已有明確方向與關鍵詞要深查原碼或文件（sharpen）、統一自家專案內部詞彙表（domain-modeling）、只核對聽懂沒（align-intent）、拷問成形方案（grill-me），或未獲手動叫用的自動觸發。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

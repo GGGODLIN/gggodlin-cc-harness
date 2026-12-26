@@ -1,6 +1,6 @@
 # Third-party notices
 
-Unless listed below, the contents of this repository are licensed under the MIT License (see [LICENSE](LICENSE)). The paths below are derived from upstream works and keep the licenses of those works.
+Unless listed below, the contents of this repository are licensed under the MIT License (see [LICENSE](LICENSE)). The paths below are derived from upstream works and keep the licenses of those works. Paths are relative to `library/`. A work that is also shipped as a plugin carries its license text again at `plugins/<name>/LICENSE`.
 
 ## Not covered by the MIT license
 
@@ -8,7 +8,7 @@ Unless listed below, the contents of this repository are licensed under the MIT 
 
 ## Shared upstream terms
 
-For to-questionnaire, see the [local copy of the mattpocock/skills MIT license](/skills/to-questionnaire/LICENSE). The upstream entry below lists the other copies.
+For to-questionnaire, see the [local copy of the mattpocock/skills MIT license](/library/skills/to-questionnaire/LICENSE). The upstream entry below lists the other copies.
 
 ## Upstream items
 
@@ -104,6 +104,15 @@ For to-questionnaire, see the [local copy of the mattpocock/skills MIT license](
 - Modified: yes
 - Paths: `skills/sharpen`
 - License text: `skills/sharpen/LICENSE`
+
+### cursor/plugins pstack reframe
+
+- Source: https://github.com/cursor/plugins/tree/9e278fe4d4ecd8bfe98b1b79bf4be662efb338cc/pstack/skills/reframe
+- License: MIT
+- Copyright holder: Lauren Tan
+- Modified: yes
+- Paths: `skills/reframe`
+- License text: `skills/reframe/LICENSE`
 
 ### dzhng/skills
 

@@ -18,7 +18,7 @@
 
 ## Global skills (`~/.claude/skills/`)
 
-> 本版未附：`ui-diff`、`afk`、`move-37`、`retro-workflow (command)`、`humanizer-zh`、`auto-on`、`auto-off`、`auto-grant`、`reframe`、`magpie-usage-diagnose`、`diagram-route`、`seecode`、`diagram-design`、`gws-shared`、`collie-walky-talky`、`hf-model-preflight`。保留原維護欄位；列入清單不代表已安裝。
+> 本版未附：`ui-diff`、`afk`、`move-37`、`retro-workflow (command)`、`humanizer-zh`、`auto-on`、`auto-off`、`auto-grant`、`magpie-usage-diagnose`、`diagram-route`、`seecode`、`diagram-design`、`gws-shared`、`collie-walky-talky`、`hf-model-preflight`。保留原維護欄位；列入清單不代表已安裝。
 
 | Skill                       | Origin                                | Audit         | Source URL                          | 安裝日     | 更新方式       | 備註                                                                                                                                                 |
 | --------------------------- | ------------------------------------- | ------------- | ----------------------------------- | ---------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
