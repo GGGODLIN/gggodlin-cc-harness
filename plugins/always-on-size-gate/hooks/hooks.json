@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/always-on-size-gate.py\"",
+            "timeout": 5,
+            "statusMessage": "檢查常駐規則淨增體積上限..."
+          }
+        ]
+      }
+    ]
+  }
+}

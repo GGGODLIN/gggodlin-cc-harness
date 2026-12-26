@@ -1,0 +1,151 @@
+{
+  "name": "claude-harness",
+  "owner": {
+    "name": "Harness maintainers"
+  },
+  "metadata": {
+    "description": "Modular Claude Code governance plugins — install individual safety hooks and battle-tested workflow skills without cloning the entire harness."
+  },
+  "plugins": [
+    {
+      "name": "worktree-remove-gate",
+      "source": "./plugins/worktree-remove-gate"
+    },
+    {
+      "name": "dotenv-read-gate",
+      "source": "./plugins/dotenv-read-gate"
+    },
+    {
+      "name": "code-search-root-gate",
+      "source": "./plugins/code-search-root-gate"
+    },
+    {
+      "name": "pipestatus-zsh-gate",
+      "source": "./plugins/pipestatus-zsh-gate"
+    },
+    {
+      "name": "tool-upgrade-guard",
+      "source": "./plugins/tool-upgrade-guard"
+    },
+    {
+      "name": "semble-root-block",
+      "source": "./plugins/semble-root-block"
+    },
+    {
+      "name": "skill-install-scan",
+      "source": "./plugins/skill-install-scan"
+    },
+    {
+      "name": "read-image-shrink",
+      "source": "./plugins/read-image-shrink"
+    },
+    {
+      "name": "always-on-size-gate",
+      "source": "./plugins/always-on-size-gate"
+    },
+    {
+      "name": "repeat-verify-reminder",
+      "source": "./plugins/repeat-verify-reminder"
+    },
+    {
+      "name": "api-error-auto-continue",
+      "source": "./plugins/api-error-auto-continue"
+    },
+    {
+      "name": "skill-verify-once-gate",
+      "source": "./plugins/skill-verify-once-gate"
+    },
+    {
+      "name": "skill-description-gate",
+      "source": "./plugins/skill-description-gate"
+    },
+    {
+      "name": "sem-plan-blast-radius",
+      "source": "./plugins/sem-plan-blast-radius"
+    },
+    {
+      "name": "gpt-convergence-reminder",
+      "source": "./plugins/gpt-convergence-reminder"
+    },
+    {
+      "name": "brainstorm",
+      "source": "./plugins/brainstorm"
+    },
+    {
+      "name": "align-intent",
+      "source": "./plugins/align-intent"
+    },
+    {
+      "name": "sharpen",
+      "source": "./plugins/sharpen"
+    },
+    {
+      "name": "grill-me",
+      "source": "./plugins/grill-me"
+    },
+    {
+      "name": "wayfinder",
+      "source": "./plugins/wayfinder"
+    },
+    {
+      "name": "domain-modeling",
+      "source": "./plugins/domain-modeling"
+    },
+    {
+      "name": "prototype",
+      "source": "./plugins/prototype"
+    },
+    {
+      "name": "to-spec",
+      "source": "./plugins/to-spec"
+    },
+    {
+      "name": "debugging",
+      "source": "./plugins/debugging"
+    },
+    {
+      "name": "tdd",
+      "source": "./plugins/tdd"
+    },
+    {
+      "name": "receiving-code-review",
+      "source": "./plugins/receiving-code-review"
+    },
+    {
+      "name": "auto-choice",
+      "source": "./plugins/auto-choice"
+    },
+    {
+      "name": "review-implement",
+      "source": "./plugins/review-implement"
+    },
+    {
+      "name": "repo-guard",
+      "source": "./plugins/repo-guard"
+    },
+    {
+      "name": "resolving-merge-conflicts",
+      "source": "./plugins/resolving-merge-conflicts"
+    },
+    {
+      "name": "write-pr-description",
+      "source": "./plugins/write-pr-description"
+    },
+    {
+      "name": "agent-qa",
+      "source": "./plugins/agent-qa"
+    },
+    {
+      "name": "e2e-contract",
+      "source": "./plugins/e2e-contract"
+    },
+    {
+      "name": "deep-check",
+      "source": "./plugins/deep-check"
+    },
+    {
+      "name": "hillclimb",
+      "source": "./plugins/hillclimb"
+    }
+  ]
+}

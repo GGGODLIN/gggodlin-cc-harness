@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/tool-upgrade-guard.py\"",
+            "timeout": 10,
+            "statusMessage": "檢查工具升級注意事項與釘版 SHA..."
+          }
+        ]
+      }
+    ]
+  }
+}

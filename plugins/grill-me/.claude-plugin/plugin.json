@@ -1,0 +1,9 @@
+{
+  "name": "grill-me",
+  "version": "0.1.0",
+  "description": "Relentlessly interview the user on a plan or design to resolve every decision-tree branch. Use when asked to grill/stress-test a design, or proactively when pre-spec requirements stay fuzzy (to-spec step 0). Do not use for confirmed plans in execution, throwaway scripts, or non-interactive spec review (/review-spec).",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

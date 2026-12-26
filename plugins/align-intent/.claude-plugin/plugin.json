@@ -1,0 +1,9 @@
+{
+  "name": "align-intent",
+  "version": "0.1.0",
+  "description": "Use when 使用者要求確認對需求、目標或範圍的理解（「先對齊理解」「不是這個意思」），或既有機制呼叫處理影響下一步的理解分歧。Do not use for 聽不懂解釋（wait-what）、未定形探索（brainstorm）、設計訪談（grill-me）或先查證加深需求（sharpen）。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

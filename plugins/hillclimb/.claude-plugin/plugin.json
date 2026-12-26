@@ -1,0 +1,9 @@
+{
+  "name": "hillclimb",
+  "version": "0.1.0",
+  "description": "Use when running sustained multi-round iterative optimization of a measurable metric (latency, memory, accuracy, score) toward a target（/hillclimb／爬山優化／多輪調優）. Do not use for one-off bug fixes (debugging), feature builds (implement), or single-pass N-candidate bakeoffs (best-of-n-implement).",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

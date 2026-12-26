@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/repeat-verify-reminder.sh\"",
+            "timeout": 10,
+            "statusMessage": "repeat-verify 失敗重跑檢查..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/repeat-verify-reminder.sh\"",
+            "timeout": 10,
+            "statusMessage": "repeat-verify 重跑檢查..."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "debugging",
+  "version": "0.1.0",
+  "description": "Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes. Do not use for planning a feature before its spec is settled or reviewing an existing spec (review-spec).",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

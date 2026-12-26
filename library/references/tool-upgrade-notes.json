@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "skillevaluator": {
+      "aliases": [
+        "skillevaluator"
+      ],
+      "mode": "pinned",
+      "source_url": "https://github.com/NVIDIA/SkillEvaluator.git",
+      "pin_file": "~/.claude/scripts/skillevaluator-trial.py",
+      "pin_pattern": "^EXPECTED_COMMIT\\s*=\\s*[\"']([0-9a-f]{40})[\"']",
+      "report_note": "⚠️ trial 釘版：升級要一起改 EXPECTED_COMMIT、用完整 40 碼 SHA 重裝、跑 skillevaluator-trial.test.py",
+      "verify_command": "python3 ~/.claude/scripts/skillevaluator-trial.test.py"
+    },
+    "chrome-devtools": {
+      "aliases": [
+        "chrome-devtools",
+        "chrome-devtools-mcp"
+      ],
+      "mode": "pinned",
+      "pin_type": "npm",
+      "package": "chrome-devtools-mcp",
+      "server": "chrome-devtools",
+      "pin_files": [
+        "~/.claude.json"
+      ],
+      "report_note": "⚠️ 保留 ~/.claude.json 的 chrome-devtools 釘版；升級前核對現役診斷 MCP 設定與 pageId 契約。一般網頁與 vendor fetcher 已走 LCU，不以舊版多環境設定或 vendor 讀頁流程作驗收。"
+    }
+  }
+}

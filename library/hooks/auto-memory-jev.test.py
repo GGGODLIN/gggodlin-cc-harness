@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Offline contracts; temporary HOME, mocked provider, no production memory/log writes."""
+import contextlib
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import memory_reminder_common as common
+import kura_model
+
+spec = importlib.util.spec_from_file_location('auto_memory_jev', HERE / 'auto-memory-jev.py')
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+_SYNTHETIC_RULE = (
+  '# Memory maintenance fixture\n\n'
+  '## Tier 1: write checklist\n- check existing memory before writing\n\n'
+  '## Tier 3: details\n- archive details\n'
+)
+REAL_RULE = _SYNTHETIC_RULE
+
+
+def user(text, uid='human-1', **extra):
+  return {'type': 'user', 'uuid': uid, 'message': {'content': text}, **extra}
+
+
+def assistant(text, uid='assistant-1', blocks=None):
+  return {'type': 'assistant', 'uuid': uid, 'message': {'id': uid,
+          'content': blocks if blocks is not None else [{'type': 'text', 'text': text}], 'stop_reason': 'end_turn'}}
+
+
+class ReminderTests(unittest.TestCase):
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory(prefix='jev-memory-test-')
+    self.home = Path(self.tmp.name).resolve()
+    self.environment = patch.dict(os.environ, {'HOME': str(self.home), 'JEV_MEMORY_DISABLE': '',
+      'CLAUDE_CODE_CHILD_SESSION': '', 'CC_VENDOR': '', 'GIT_CLOSEOUT_DISABLE': '1'})
+    self.environment.start()
+    self.addCleanup(self.environment.stop)
+    self.addCleanup(self.tmp.cleanup)
+    self.cwd = self.home / 'Desktop/projects/demo'
+    self.cwd.mkdir(parents=True)
+    self.transcript = self.home / '.claude/projects/personal/session.jsonl'
+    self.transcript.parent.mkdir(parents=True)
+    common.rule_file().parent.mkdir(parents=True)
+    common.rule_file().write_text(REAL_RULE)
+    self.final = 'Understood. I will use concise Traditional Chinese in future sessions.'
+    self.entries = [user('For future sessions, I prefer concise Traditional Chinese.'), assistant(self.final)]
+    self.flush()
+    self.payload = {'session_id': 'session-1', 'cwd': str(self.cwd), 'transcript_path': str(self.transcript),
+                    'hook_event_name': 'Stop', 'last_assistant_message': self.final, 'stop_hook_active': False}
+    self.response = {'model': 'fixture', 'result': {'score': 0.7}, 'usage': {'cost': 0.0}}
+    self.calls = []
+    os.environ.update(KURA_MODEL_COMMAND=sys.executable, KURA_MODEL_ID='fixture', KURA_MODEL_TASKS='memory-reminder')
+    self.reader_patch = patch.object(kura_model, 'request', side_effect=self.fake_reader)
+    self.reader_patch.start()
+    self.addCleanup(self.reader_patch.stop)
+
+  def flush(self):
+    self.transcript.write_text(''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in self.entries))
+
+  def fake_reader(self, route, body, timeout):
+    self.assertEqual(route[2], 'memory-reminder')
+    self.assertTrue(0 < timeout <= 9.2)
+    self.calls.append(json.loads(body)['input'])
+    return self.response
+
+  def invoke(self, mode='stop', **overrides):
+    payload = {**self.payload, 'hook_event_name': 'Stop' if mode == 'stop' else 'UserPromptSubmit', **overrides}
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+      hook.main(payload, mode)
+    return output.getvalue()
+
+  def deliver(self, prompt='Continue the original task.'):
+    return self.invoke('deliver', prompt=prompt)
+
+  def journal(self):
+    return hook.automatic_dir() / ('session-' + hook.sha('session-1')[:24] + '.json')
+
+  def next_turn(self, text='A new standing preference.', final=None):
+    n = sum(e['type'] == 'user' for e in self.entries) + 1
+    self.entries += [user(text, 'human-' + str(n)), assistant(final or self.final, 'assistant-' + str(n))]
+    self.flush()
+    self.payload['last_assistant_message'] = final or self.final
+
+  def test_positive_pending_then_full_delivery_no_manual_sentinels(self):
+    original = common.rule_file().read_bytes()
+    self.assertEqual(self.invoke(), '')
+    self.assertEqual(len(self.calls), 1)
+    self.assertFalse((common.state_directory() / 'long_injected_session-1').exists())
+    result = json.loads(self.deliver())
+    self.assertEqual(set(result), {'hookSpecificOutput'})
+    self.assertEqual(result['hookSpecificOutput']['hookEventName'], 'UserPromptSubmit')
+    text = result['hookSpecificOutput']['additionalContext']
+    self.assertIn('[auto-memory:jev:short]', text)
+    self.assertIn('feedback_memory_cluster_maintenance.md 的 Tier 1', text)
+    self.assertNotIn('## Tier 1:', text)
+    self.assertIn('先查既有 memory／index', text)
+    self.assertNotIn('Git closeout', text)
+    self.assertIn('本輪使用者要求優先', text)
+    self.assertNotIn('只回 "skip"', text)
+    self.assertFalse((common.state_directory() / 'long_injected_session-1').exists())
+    for prefix in ('checkpoint_', 'trigger_'):
+      self.assertFalse((common.state_directory() / (prefix + 'session-1')).exists())
+    self.assertEqual(common.rule_file().read_bytes(), original)
+    self.assertEqual(self.deliver(), '')
+
+  def test_negative_is_quiet(self):
+    self.response['result']['score'] = 0.49
+    self.invoke()
+    self.assertEqual(self.deliver(), '')
+    self.assertNotIn('pending', json.loads(self.journal().read_text()))
+
+  def test_threshold_boundary(self):
+    self.response['result']['score'] = 0.5
+    self.invoke()
+    self.assertIn('[auto-memory:jev:short]', self.deliver())
+
+  def test_turn_dedup_and_stop_reentry(self):
+    self.invoke()
+    self.invoke()
+    self.invoke(stop_hook_active=True)
+    self.assertEqual(len(self.calls), 1)
+
+  def test_current_manual_request_drops_pending_not_manual_trigger(self):
+    self.invoke()
+    self.assertEqual(self.deliver('好，那就結案'), '')
+    self.assertNotIn('pending', json.loads(self.journal().read_text()))
+    self.assertFalse((common.state_directory() / 'trigger_session-1').exists())
+    self.assertEqual(len(self.calls), 1)
+
+  def test_manual_then_auto_share_short_record(self):
+    self.entries = [user('好，那就結案')]
+    self.flush()
+    out = subprocess.run(['bash', str(HERE / 'checkpoint-judge.sh')], input=json.dumps(self.payload),
+                         capture_output=True, text=True, timeout=5, check=True)
+    self.assertIn('[checkpoint:trigger:long]', out.stdout)
+    self.next_turn()
+    self.invoke()
+    text = self.deliver()
+    self.assertIn('[auto-memory:jev:short]', text)
+    self.assertNotIn('## Tier 1:', text)
+
+  def test_auto_then_manual_still_blocks_and_is_short(self):
+    self.invoke()
+    self.deliver()
+    self.next_turn('好，那就結案')
+    out = subprocess.run(['bash', str(HERE / 'checkpoint-judge.sh')], input=json.dumps(self.payload),
+                         capture_output=True, text=True, timeout=5, check=True)
+    result = json.loads(out.stdout)
+    self.assertNotIn('decision', result)
+    text = result['hookSpecificOutput']['additionalContext']
+    self.assertEqual(result['hookSpecificOutput']['hookEventName'], 'Stop')
+    self.assertIn('[checkpoint:trigger:long]', text)
+    self.assertNotIn('Git 狀態（read-only）', text)
+    self.assertNotIn('Git closeout unavailable', text)
+    self.assertNotIn('## Tier 1:', text)
+
+  def test_refresh_boundary_and_compaction(self):
+    common.mark_long('session-1', 1)
+    self.entries = [user('temporary task', 'human-' + str(i)) for i in range(1, 52)]
+    self.entries += [assistant(self.final)]
+    self.flush()
+    self.invoke()
+    first_short = self.deliver()
+    self.assertIn('[auto-memory:jev:short]', first_short)
+    self.assertIn('完整規範上次送出 @ turn 1', first_short)
+    self.next_turn()
+    self.invoke()
+    self.assertIn('[auto-memory:jev:short]', self.deliver())
+    newer = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    self.entries += [{'type': 'system', 'subtype': 'compact_boundary', 'uuid': 'compact-1', 'timestamp': newer}]
+    self.next_turn('Another new reusable preference.')
+    self.invoke()
+    post_compact = self.deliver()
+    self.assertIn('[auto-memory:jev:short]', post_compact)
+    self.assertIn('尚無有效完整版注入紀錄；寫前先讀 feedback_memory_cluster_maintenance.md 的 Tier 1', post_compact)
+
+  def test_rule_change_invalidates_shared_marker(self):
+    common.mark_long('session-1', 1)
+    marker = common.state_directory() / 'long_injected_session-1'
+    os.utime(marker, (common.rule_file().stat().st_mtime-1,) * 2)
+    self.assertEqual(common.last_long('session-1', 1, str(self.transcript)), 0)
+
+  def test_missing_rule_does_not_claim_full_injection(self):
+    common.rule_file().unlink()
+    self.invoke()
+    self.assertIn('尚無有效完整版', self.deliver())
+    self.assertFalse((common.state_directory() / 'long_injected_session-1').exists())
+    self.assertFalse(common.mark_long('session-1', 1))
+    self.assertIn('Tier 1 段抽不到', common.reminder('long', '[test]'))
+    self.assertIn('尚無有效完整版', common.reminder('short', '[test]'))
+
+  def test_packet_repeat_dedup(self):
+    self.invoke()
+    self.deliver()
+    self.next_turn('For future sessions, I prefer concise Traditional Chinese.')
+    with self.assertRaisesRegex(ValueError, 'packet_repeat'):
+      self.invoke()
+    self.assertEqual(len(self.calls), 1)
+
+  def test_late_final_payload_is_authoritative(self):
+    self.entries = [user('A reusable preference.')]
+    self.flush()
+    self.invoke()
+    self.assertEqual(self.calls[0]['state']['assistant'], self.final)
+
+  def test_new_human_during_judge_is_stale(self):
+    def response(*args, **kwargs):
+      data = self.fake_reader(*args, **kwargs)
+      if args[0][2] == 'memory-reminder':
+        self.next_turn('Next task started.')
+      return data
+    self.reader_patch.stop()
+    with patch.object(kura_model, 'request', side_effect=response), self.assertRaisesRegex(ValueError, 'stale_turn'):
+      self.invoke()
+    self.assertNotIn('pending', json.loads(self.journal().read_text()))
+
+  def test_changed_reply_during_judge_is_stale(self):
+    def response(*args, **kwargs):
+      data = self.fake_reader(*args, **kwargs)
+      if args[0][2] == 'memory-reminder':
+        self.entries[-1] = assistant('That proposal remains unaccepted.')
+        self.flush()
+      return data
+    self.reader_patch.stop()
+    with patch.object(kura_model, 'request', side_effect=response), self.assertRaisesRegex(ValueError, 'stale_reply'):
+      self.invoke()
+
+  def test_memory_write_after_judge_skips_delivery(self):
+    self.invoke()
+    self.entries += [assistant('', 'write-memory', [{'type': 'tool_use', 'name': 'Write',
+                    'input': {'file_path': str(common.rule_file())}}])]
+    self.flush()
+    self.assertEqual(self.deliver(), '')
+
+  def test_compaction_after_judge_skips_delivery(self):
+    self.invoke()
+    self.entries += [{'type': 'system', 'subtype': 'compact_boundary', 'uuid': 'compact-1',
+                      'timestamp': datetime.now(timezone.utc).isoformat()}]
+    self.flush()
+    self.assertEqual(self.deliver(), '')
+
+  def test_current_prompt_already_in_transcript(self):
+    self.invoke()
+    self.entries += [user('Continue the original task.', 'human-2')]
+    self.flush()
+    self.assertIn('[auto-memory:jev:short]', self.deliver())
+
+  def test_notifications_do_not_consume_pending(self):
+    self.invoke()
+    for extra in ({'prompt': '<task-notification>done</task-notification>'},
+                  {'prompt': '[該知道] 請對照本場原始要求核實以下提醒。'},
+                  {'prompt': '[結案查漏｜example-model｜唯讀沙盒] 結案查漏結果。'},
+                  {'prompt': 'peer report', 'origin': {'kind': 'peer'}},
+                  {'prompt': 'meta', 'isMeta': True}, {'prompt': 'unknown', 'promptSource': 'unknown'}):
+      self.assertEqual(self.invoke('deliver', **extra), '')
+      self.assertIn('pending', json.loads(self.journal().read_text()))
+    self.assertFalse(hook.human(user('[該知道] 系統交回核實')))
+    self.assertFalse(hook.human(user('[結案查漏｜model｜唯讀沙盒] 結果')))
+    self.assertIn('[auto-memory:jev:short]', self.deliver())
+
+  def test_human_sdk_source_pairs(self):
+    for extra in ({}, {'origin': {'kind': 'human'}, 'turnOrigin': 'human', 'promptSource': 'typed'},
+                  {'origin': {'kind': 'sdk'}, 'turnOrigin': 'sdk', 'promptSource': 'sdk'}):
+      self.assertTrue(hook.human(user('real input', **extra)))
+    for extra in ({'origin': {'kind': 'task-notification'}}, {'origin': {'kind': 'peer'}},
+                  {'turnOrigin': 'task_notification'}, {'promptSource': 'unknown'}, {'isMeta': True}):
+      self.assertFalse(hook.human(user('not a human prompt', **extra)))
+    self.assertFalse(hook.human(user([{'type': 'tool_result', 'content': 'done'}])))
+
+  def test_nonhuman_stop_and_subagent_skipped(self):
+    self.entries += [user('peer report', 'notice', origin={'kind': 'peer'})]
+    self.flush()
+    self.invoke()
+    self.assertEqual(len(self.calls), 0)
+    self.invoke(agent_type='routed-impl')
+    self.assertEqual(len(self.calls), 0)
+
+  def test_main_sdk_child_environment_is_not_a_subagent(self):
+    # Native 2.1.289 sets this flag on a root streaming-SDK session with no agent_id.
+    with patch.dict(os.environ, {'CLAUDE_CODE_CHILD_SESSION': '1'}):
+      self.invoke()
+      self.assertIn('[auto-memory:jev:short]', self.deliver())
+    self.assertEqual(len(self.calls), 1)
+
+  def test_secret_and_private_rejected_before_clipping(self):
+    for message in ('do not save this preference',
+                    'sk-' + 'a' * 32, 'vck_' + 'c' * 32,
+                    'safe beginning' + 'x'*10000 + ' gsk_' + 'b'*32 + 'x'*10000,
+                    '{"password":"abcdefghijklmnopqrstuvwx"}'):
+      context = hook.snapshot(str(self.transcript))
+      context['records'][-1]['user'] = message
+      with self.assertRaises(ValueError):
+        hook.packet(context, self.final)
+    # 上一輪說「不要記」時，下一輪的 packet 不得把上一輪的 user/assistant 帶進 previous_* 外送
+    self.entries = [user('別記這件事：內部臨時測試數字 9527', 'human-1'),
+                    assistant('好的，這筆不會記。', 'assistant-1'),
+                    user('For future sessions, always run lint before commit.', 'human-2'),
+                    assistant(self.final, 'assistant-2')]
+    self.flush()
+    state = hook.packet(hook.snapshot(str(self.transcript)), self.final)
+    self.assertEqual((state['previous_user'], state['previous_assistant']), ('', ''))
+    self.assertEqual(len(self.calls), 0)
+
+  def test_manual_and_memory_write_exclusion(self):
+    for text in ('記一下這個', '好，那就結案'):
+      context = hook.snapshot(str(self.transcript))
+      context['records'][-1]['user'] = text
+      with self.assertRaisesRegex(ValueError, 'already_handled'):
+        hook.packet(context, self.final)
+    context = hook.snapshot(str(self.transcript))
+    context['records'][-1]['saved'] = True
+    with self.assertRaisesRegex(ValueError, 'already_handled'):
+      hook.packet(context, self.final)
+
+  def test_whole_machine_cwd_allowed_and_subagent_or_invalid_session_skipped(self):
+    # 2026-10-19 KEEP 結案後放寬整機：工作目錄與公司字樣不再擋，僅攔非法 session_id 與 subagents 路徑
+    work_cwd = self.home / 'Desktop/work/company'
+    work_cwd.mkdir(parents=True)
+    self.entries = [user('For company acme repos, always run schema checks before migration.'), assistant(self.final)]
+    self.flush()
+    self.assertEqual(self.invoke(cwd=str(work_cwd)), '')
+    self.assertEqual(len(self.calls), 1)
+    self.assertIn('[auto-memory:jev:short]', self.invoke('deliver', cwd=str(work_cwd), prompt='Next work task in acme.'))
+    subagent_tx = self.home / '.claude/projects/personal/subagents/agent-1.jsonl'
+    subagent_tx.parent.mkdir(parents=True)
+    subagent_tx.write_text(self.transcript.read_text())
+    self.assertEqual(self.invoke(transcript_path=str(subagent_tx)), '')
+    self.assertEqual(self.invoke(session_id='../escape'), '')
+    self.assertEqual(len(self.calls), 1)
+
+  def test_kill_switch_bootstrap_update_recovery(self):
+    with patch.dict(os.environ, {'JEV_MEMORY_DISABLE': '1'}):
+      self.assertEqual(self.invoke(), '')
+    common.state_directory().mkdir(parents=True, exist_ok=True)
+    marker = common.state_directory() / 'auto-memory-jev.disabled'
+    marker.touch()
+    self.assertEqual(self.invoke(), '')
+    marker.unlink()
+    self.invoke()
+    self.assertEqual(len(self.calls), 1)
+    self.deliver()
+    self.next_turn()
+    self.invoke()
+    self.assertEqual(len(self.calls), 2)
+
+  def test_bad_probabilities_rejected(self):
+    for score in (True, '0.7', -0.1, 1.1, float('nan')):
+      self.response['result']['score'] = score
+      self.next_turn('Another preference ' + str(score))
+      with self.assertRaisesRegex(ValueError, 'invalid_probability'):
+        self.invoke()
+
+  def test_failure_does_not_retry_or_create_pending(self):
+    self.reader_patch.stop()
+    with patch.object(kura_model, 'request', side_effect=RuntimeError('timeout')) as reader:
+      with self.assertRaisesRegex(RuntimeError, 'timeout'):
+        self.invoke()
+      self.assertEqual(reader.call_count, 1)
+    self.assertNotIn('pending', json.loads(self.journal().read_text()))
+
+  def test_daily_and_hourly_budget_reserve(self):
+    with common.SafeDirectory(hook.automatic_dir()) as directory:
+      hook.reserve(directory, 1000)
+      budget = json.loads(directory.read('budget.json'))
+      self.assertEqual(budget['daily_calls'], 1)
+      budget['hourly_calls'] = 250
+      directory.write('budget.json', hook.dump(budget))
+      with self.assertRaisesRegex(ValueError, 'hourly_budget'):
+        hook.reserve(directory, 1)
+      budget['hourly_calls'] = 1
+      budget['daily_bytes'] = 4000000
+      directory.write('budget.json', hook.dump(budget))
+      with self.assertRaisesRegex(ValueError, 'daily_budget'):
+        hook.reserve(directory, 1)
+
+  def audit_rows(self):
+    return [json.loads(line) for line in (self.home / '.claude/logs/auto-memory-jev.jsonl').read_text().splitlines()]
+
+  def test_pending_state_and_audit_carry_no_question_digest(self):
+    self.assertEqual(self.invoke(), '')
+    pending = json.loads(self.journal().read_text())['pending']
+    self.assertNotIn('question_sha', pending)
+    self.assertEqual(self.audit_rows()[-1]['status'], 'pending')
+    self.assertNotIn('question_sha', self.audit_rows()[-1])
+
+  def test_no_credentials_or_content_in_audit(self):
+    self.invoke()
+    self.deliver()
+    text = (self.home / '.claude/logs/auto-memory-jev.jsonl').read_text()
+    self.assertNotIn('test-only', text)
+    self.assertNotIn(self.final, text)
+    self.assertNotIn('concise Traditional Chinese', text)
+    self.assertIn('"cost":0.0', text)
+
+  def test_control_and_bidi_sanitization_nonempty(self):
+    original = common.tier1()
+    common.rule_file().write_text(REAL_RULE.replace('## Tier 1:', '## Tier 1:\x1b\u202e'))
+    clean = common.tier1()
+    self.assertGreater(len(clean), len(original)*0.9)
+    self.assertNotIn('\x1b', clean)
+    self.assertNotIn('\u202e', clean)
+
+  def test_log_pathologies_do_not_write_elsewhere(self):
+    parent = self.home / '.claude/logs'
+    parent.mkdir(parents=True)
+    target = self.home / 'innocent'
+    target.write_text('unchanged')
+    path = parent / 'auto-memory-jev.jsonl'
+    for kind in ('symlink', 'hardlink', 'fifo'):
+      if kind == 'symlink':
+        path.symlink_to(target)
+      elif kind == 'hardlink':
+        os.link(target, path)
+      else:
+        os.mkfifo(path)
+      with self.assertRaises((OSError, ValueError)):
+        self.invoke()
+      self.assertEqual(target.read_text(), 'unchanged')
+      self.assertEqual(len(self.calls), 0)
+      path.unlink()
+
+  def test_state_and_marker_pathologies(self):
+    self.invoke()
+    journal = self.journal()
+    original = journal.read_bytes()
+    target = self.home / 'innocent'
+    target.write_text('unchanged')
+    for kind in ('symlink', 'hardlink', 'fifo'):
+      journal.unlink()
+      if kind == 'symlink':
+        journal.symlink_to(target)
+      elif kind == 'hardlink':
+        os.link(target, journal)
+      else:
+        os.mkfifo(journal)
+      with self.assertRaises((OSError, ValueError)):
+        self.deliver()
+      self.assertEqual(target.read_text(), 'unchanged')
+      journal.unlink()
+      journal.write_bytes(original)
+    marker = common.state_directory() / 'long_injected_session-1'
+    for kind in ('symlink', 'hardlink', 'fifo'):
+      self.journal().write_bytes(original)
+      if kind == 'symlink':
+        marker.symlink_to(target)
+      elif kind == 'hardlink':
+        os.link(target, marker)
+      else:
+        os.mkfifo(marker)
+      with self.assertRaises((OSError, ValueError)):
+        common.mark_long('session-1', 1)
+      self.assertIn('[auto-memory:jev:short]', self.deliver())
+      self.assertEqual(target.read_text(), 'unchanged')
+      marker.unlink()
+
+  def test_bad_cli_input_and_disabled_exit_zero(self):
+    for raw in ('bad-json', '{"session_id":"../escape"}'):
+      result = subprocess.run([sys.executable, str(HERE / 'auto-memory-jev.py'), 'stop'], input=raw,
+                              capture_output=True, text=True, timeout=3)
+      self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+
+  def test_helper_missing_cli_fails_open(self):
+    script = self.home / 'isolated/auto-memory-jev.py'
+    script.parent.mkdir()
+    shutil.copyfile(HERE / 'auto-memory-jev.py', script)
+    result = subprocess.run([sys.executable, str(script), 'stop'], input=json.dumps(self.payload),
+                            capture_output=True, text=True, timeout=3)
+    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+
+  def test_large_transcript_reads_tail_and_matches_full_scan(self):
+    # 10-26 前超過 64MB 一律 unsafe_transcript；截圖多的 session 因此整份沒有提醒
+    shot = {'type': 'user', 'uuid': 'shot', 'message': {'content': [
+      {'type': 'tool_result', 'tool_use_id': 't', 'content': [{'type': 'image', 'source': {'data': 'x' * 400}}]}]}}
+    self.entries = [user('First standing preference.', 'human-1'), assistant('Noted one.', 'assistant-1'),
+                    {'type': 'system', 'subtype': 'compact_boundary', 'uuid': 'compact-1'},
+                    user('<unii-view>old copy</unii-view>', 'meta-view')]
+    self.entries += [dict(shot, uuid='shot-a' + str(i)) for i in range(20)]
+    self.entries += [user('Second preference.', 'human-2'),
+                     assistant('', 'assistant-2', [{'type': 'tool_use', 'id': 't', 'name': 'Write',
+                                                    'input': {'file_path': '~/.claude/memory/x.md'}}])]
+    self.entries += [dict(shot, uuid='shot-b' + str(i)) for i in range(20)]
+    self.entries += [user('For future sessions, I prefer concise Traditional Chinese.', 'human-3'),
+                     assistant(self.final, 'assistant-3')]
+    self.flush()
+    size = self.transcript.stat().st_size
+    with open(self.transcript, 'rb') as source:
+      full = hook.scan(source)
+    shape = lambda c: (c['turns'], c['compact'], c['owner'],
+                       [(r['turn'], r['assistant'], r['saved'], sorted(r['tools'])) for r in c['records']])
+    with patch.object(hook, 'TAIL_FROM_BYTES', size - 1), patch.object(hook, 'TAIL_START_BYTES', 300):
+      self.assertEqual(shape(hook.snapshot(str(self.transcript))), shape(full))
+      self.invoke()
+    self.assertEqual(len(self.calls), 1)
+    self.assertEqual((full['turns'], full['compact'], len(full['records'])), (4, 'compact-1', 2))
+    with patch.object(hook, 'TAIL_FROM_BYTES', size), patch.object(hook, 'scan', side_effect=hook.scan) as whole:
+      hook.snapshot(str(self.transcript))
+    self.assertEqual(whole.call_count, 1)
+    fifo = self.home / 'fifo.jsonl'
+    os.mkfifo(fifo)
+    with self.assertRaisesRegex(ValueError, 'unsafe_transcript'):
+      hook.snapshot(str(fifo))
+
+if __name__ == '__main__':
+  suite = unittest.defaultTestLoader.loadTestsFromTestCase(ReminderTests)
+  result = unittest.TextTestRunner(verbosity=2).run(suite)
+  if result.wasSuccessful():
+    print('AUTO_MEMORY_JEV_CONTRACTS_OK')
+  sys.exit(0 if result.wasSuccessful() else 1)

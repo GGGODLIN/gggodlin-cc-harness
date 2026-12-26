@@ -1,0 +1,9 @@
+{
+  "name": "repo-guard",
+  "version": "0.1.0",
+  "description": "把單一產品 repo 重複發生的寫碼錯誤固化成結構約束或自動化 lint／檢查。Use when /repo-guard、要求把同類錯鎖進 repo 檢查，或 retro／implement／debugging 收尾發現重複寫碼錯。Do not use for CC hook/gate（gate-authoring）、偶發 bug（debugging）或純寫單測（tdd）。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/skill-install-scan.sh\"",
+            "timeout": 10,
+            "statusMessage": "檢查 skill 軟注入 / 危險內容..."
+          }
+        ]
+      }
+    ]
+  }
+}

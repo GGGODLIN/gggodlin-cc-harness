@@ -2,6 +2,20 @@
 
 公開版 harness 的變更紀錄。每一節對應一次發布；「Unreleased」是已整備、尚未推上公開 repo 的候選。只記對讀者有意義的變動，不逐檔列 diff。
 
+## 2026-12-26
+
+### 新增
+- **模組化 Claude Code Plugin 市集（35 個主力獨立安裝包）**：依近 90 天真實使用紀錄篩選，於 `.claude-plugin/marketplace.json`（市集名 `claude-harness`）與 `plugins/` 提供 **15 支獨立 Hook**（`worktree-remove-gate`、`dotenv-read-gate`、`code-search-root-gate`、`pipestatus-zsh-gate`、`tool-upgrade-guard`、`semble-root-block`、`skill-install-scan`、`read-image-shrink`、`always-on-size-gate`、`repeat-verify-reminder`、`api-error-auto-continue`、`skill-verify-once-gate`、`skill-description-gate`、`sem-plan-blast-radius`、`gpt-convergence-reminder`）與 **20 個高頻獨立 Skill**（`brainstorm`、`align-intent`、`sharpen`、`grill-me`、`wayfinder`、`domain-modeling`、`prototype`、`to-spec`、`debugging`、`tdd`、`receiving-code-review`、`auto-choice`、`review-implement`、`repo-guard`、`resolving-merge-conflicts`、`write-pr-description`、`agent-qa`、`e2e-contract`、`deep-check`、`hillclimb`）。全部通過 `claude plugin validate --strict`，各包獨立追蹤語意化版本號（`0.1.0` 起跳，後續週更有異動才自動遞增）。
+- **頂層雙入口結構（`plugins/` ＋ `library/`）與問題導向首頁**：頂層收斂為 8 個清楚項目；`plugins/` 供讀者逐項單裝，`library/` 保留原有 `~/.claude` 相對結構作為常駐規則、自備接線進階工作流與獨立 CLI 資料庫。
+- **通用唯讀升級檢查工具**：`library/scripts/check-upgrade.py` 支援核對全部 15 支單／多事件 Hook Plugin 與舊版手動 `settings.json` 的註冊衝突（唯讀不改讀者環境）。
+- **新公開技能、角色與治理參考**：納入 `library/skills/agent-qa`、`library/skills/chaos-loop`、`library/review-standards/typescript-react-rules.md`、四個通用查證角色與 `library/folder-level/.claude/hooks/trial-writeback.py`。
+
+### 變更
+- **讀者安全預設**：`library/rules/common/git-workflow.md` 與 `library/commands/git-closeout.md` 預設只列計畫，提交／推送／合併各自獨立授權；`library/commands/session-monitor.md` 改用 `TaskStop` 移除 `pkill`；`library/skills/check-my-stack/SKILL.md` 試裝前須先同意並驗證 `safe-trial` 快照；`library/social-info/scripts/local-analysis/cc-tool-updates-daily.sh` 區分查詢失敗與無更新；修正 `library/review-standards/pr-review-baseline-failure-modes.md` 檔案大小敘述漂移。
+
+### 移除
+- **私人專用與退役項目**：自公開版移除 `skills/hackathon`、`skills/model-onboard`、舊版 `model-routing.*`、`pr-review-gemini-web.*` 與 `monid-opt-in.md`，所有需讀者自備的接線集中於 `WIRING.md`。
+
 ## 2026-12-12
 
 ### 新增
@@ -10,7 +24,7 @@
 
 ### 變更
 - **多模型發想加第六席**：`skills/multi-ai-ideate/` 加入 Muse Wonder 零工具席（effort 鉗制為 `high`），評分改由官方配分導出高重量領域。
-- **研究備援路線**：`skills/research-before-answer/` 新增 Monid 免費層路線，處理 TikTok 與 YouTube／Reddit 抓取失敗。
+- **研究備援路線**：`skills/research-before-answer/` 補充 TikTok 的查證方式，以及 YouTube 和 Reddit 抓取失敗時的補查條件。
 - **審查與派工規則**：`commands/advisor.md` 目錄席最長等 30 分鐘；`commands/pr-review.md` 建立審查 worktree 前先不帶 `--force` 移除；`references/review-dispatch-principles.md` 補上游 PR 送出前的雙層把關與顧問順序。
 - **hook 修補**：`repeat-verify-reminder` 擴及失敗後原樣重跑、`pipestatus-zsh-gate` 放行只當 sed 腳本文字的 timeout、`code-search-root-gate`／`lcu-browser-routing-gate` 補回歸測例。
 - **其他**：Astra 槽位改 `gpt-6.3-astra`；`skill-creator` 擋空白 name／description；`multi-qa` 斷點角色成對測試。
@@ -131,7 +145,7 @@
 ### 新增
 - 接線點「全機文件定位」：不知道東西在哪個 repo／目錄時用描述找原始檔。公開版只定義介面並推薦 DigUp，不是強依賴；規則其餘路由不靠它。見 WIRING.md。
 - `skills/implement`：派工材料接點（`references/material-preparation.md`＋`scripts/compose-materials.mjs`，試用中）：同任務會多次派工時用 `materials.json` 組材料區，只交付一次時沿原路。
-- `skills/research-before-answer`：Monid 當次選用流程（`references/monid-opt-in.md`）：補查社群評價時先問一次、查價後才確認本次支出上限，不當自動 fallback。
+- `skills/research-before-answer`：補查社群評價前先確認使用意願，查價後再確認支出上限，不自動改用付費服務。
 - `rules/common/fact-check.md` 第 17 條：最新外部事實直接查外部來源，本機 memory、wiki、session 紀錄不作探索入口，也不作搜尋失敗的替代。
 - `hooks/T1-evidence-level-detect.sh`：判官鏈加第三順位備援（Drex），Jev 與 Groq 都失敗時補判；端點可由 `T1_EV_*` 環境變數覆寫，API key 從 Keychain 讀、項目名寫在檔頭。
 

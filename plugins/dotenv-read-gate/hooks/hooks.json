@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/dotenv-read-gate.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

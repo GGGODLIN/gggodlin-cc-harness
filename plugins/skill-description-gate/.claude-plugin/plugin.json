@@ -1,0 +1,9 @@
+{
+  "name": "skill-description-gate",
+  "version": "0.1.0",
+  "description": "SKILL.md 的 description 寫得太空泛，skill 就不會在該觸發時觸發；這支 hook 在寫入 SKILL.md 後檢查 description 的品質。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

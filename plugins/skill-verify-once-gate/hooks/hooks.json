@@ -1,0 +1,43 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/skill-verify-once-gate.py\" post-agent",
+            "timeout": 660,
+            "statusMessage": "登記 Self-Verify auditor 身分...",
+            "async": true,
+            "asyncRewake": true
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/skill-verify-once-gate.py\" pre-agent || exit 2",
+            "timeout": 10,
+            "statusMessage": "檢查 Self-Verify 稽查額度..."
+          }
+        ]
+      },
+      {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/skill-verify-once-gate.py\" pre-sendmessage || exit 2",
+            "timeout": 10,
+            "statusMessage": "檢查是否續問 Self-Verify auditor..."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,108 +1,182 @@
-# claude-harness（治理部分的公開版）
+# claude-harness（模組化 Claude Code 治理 Plugin 市集與資料庫）
 
 https://github.com/user-attachments/assets/0421df31-50ee-447b-a314-a471e8e156a3
 
+這座 repo 將一套個人 Claude Code 治理系統分成兩個清楚入口：
+
+- **[`plugins/`](/plugins/) — 可單獨安裝的 Claude Code Plugin 市集**：挑一個想解決的問題，一行指令直接安裝獨立的 hook、skill 或 command，不需整包複製，也各自獨立管理版本與開關。
+- **[`library/`](/library/) — 完整參考與自行接線資料庫**：保留常駐規則（`CLAUDE.md`、`rules/`）、需要自備外部模型／終端後端的進階工作流（`pr-review`、`agent-dispatch`、`daily-local` 等）、四大制度範例與獨立 CLI 工具（`cc-session-index`、`compact-guard`、`check-upgrade.py`）。
+
 ## English summary
 
-This repository is the governance part of one person's Claude Code harness: always-on rules (`CLAUDE.md`, `rules/`), hooks that enforce some of those rules mechanically, the skills, commands and agents that the workflow depends on, and the systems around them — a memory system, a trial (observation period) ledger, a friction log, a daily local analysis report, `cc-session-index` (`ccsi`, an FTS5 trigram session transcript indexer), and `compact-guard`, which keeps evidence across context compaction. Personal customisation (status line, personal tools, blog pipeline, account and browser setup) is not included.
+This repository publishes the governance half of one person's Claude Code harness in two top-level surfaces:
 
-The rules are written in Traditional Chinese and are not translated. If you want them in another language or in your own style, ask Claude to translate or rewrite the files you pick.
+- **`plugins/` (installable Claude Code plugin marketplace)**: standalone safety hooks, discipline gates, workflow skills, and commands that you can install individually via `/plugin install <name> --marketplace GGGODLIN/gggodlin-cc-harness` without copying the whole repository.
+- **`library/` (reference & bring-your-own-wiring library)**: always-on rules (`CLAUDE.md`, `rules/`), workflows that require your own external model/terminal/browser wiring (marked in place and listed in `WIRING.md`), format examples (`examples/`), `cc-session-index` (`ccsi`), and `compact-guard`.
 
-It is a reference, not a product. You can install single pieces, but nothing guarantees the whole set runs on your machine. Places where the owner's private wiring was removed are marked in place and listed in `WIRING.md`. Issues are welcome, with no promise of a response. Pull requests are not accepted: this repository is regenerated from a private source on every publish, so a merged pull request would be overwritten by the next export. If you have an improvement, open an issue that describes it.
+**Notes before using `library/` components:** Do not install or upgrade `compact-guard` from this copy (the public version uses separate checkpoint IDs and cannot resume older checkpoints; see [offline checks and rollback](/library/install/compact-guard/bin/compact-guard.mjs.md)). Do not enable the full `daily-local` workflow yet (see [local analysis guide](/library/install/workflows/local-analysis.js.md)). Personal customisation (status line, personal tools, blog pipeline, account and browser setup) is not included.
 
-## 這是什麼
+Rules and skills are written in Traditional Chinese and are not translated. Issues are welcome, with no promise of a response. Pull requests are not accepted because this repository is regenerated from a private source on every publish; open an issue to suggest changes.
 
-一份個人 Claude Code 設定裡「治理」那一半的公開版。包含：
+## 一分鐘單裝：獨立 Claude Code Plugin 市集（`plugins/`）
 
-- 常駐規則：`CLAUDE.md`、`rules/`、`output-styles/`，以及規則引用的 `references/`。
-- hook：把部分規則從「靠模型自律」改成機械檢查，註冊寫在 `settings.json`。
-- skill、command、agent 與審查標準：規劃、實作、審查、查證這條工作流用到的部分，以及按變更條件載入的 34 份審查標準（`review-standards/`）。
-- 四套制度：memory（跨 session 記憶）、wiki（收斂後的知識條目）、trial（新工具與新機制的觀察期帳本）、摩擦紀錄（卡住、繞路、規則沒被遵守的事件）。四套都只公開機制，內容換成 `examples/` 裡的虛構範例。
-- daily-local：每天跑一次的本機分析報告，掃規則用量、摩擦、壞掉的路徑等，程式在 `social-info/` 與 `cc-skill-doctor/`。
-- cc-session-index（`ccsi`）：對 Claude Code、Codex 與 Pi 的 `.jsonl` 對話紀錄建 SQLite FTS5 `trigram` 全文索引與正規化事件流，在 `cc-session-index/`（獨立 repo 見 [`GGGODLIN/cc-session-index`](https://github.com/GGGODLIN/cc-session-index)）。
-- compact-guard：context 壓縮前存一份可稽核的 checkpoint，壓縮後把原始對話證據注回來，含 Codex 支援，在 `compact-guard/`。
+每個 plugin 都是獨立可開關的單元，帶齊必要程式碼、測試與授權檔，各自獨立追蹤版本（有異動才遞增版號，方便 `claude plugin update` 增量更新）。
 
-不包含：個人客製化（statusline、個人工具串接、部落格產線、帳號與瀏覽器的具體接法）、公司相關的治理、能力型 skill（畫圖、簡報之類），以及 memory、wiki、trial、摩擦紀錄的實際內容。
+共 **35 個可獨立安裝的 Claude Code Plugin**（15 支 Hook、20 個 Skill），全部通過 `claude plugin validate --strict`，不需要複製整座 repo。
 
-## 從哪裡開始
+```sh
+# 方式 A：在 Claude Code 對話中單行直接安裝任一功能（2.1.275+）
+/plugin install worktree-remove-gate --marketplace GGGODLIN/gggodlin-cc-harness
 
-| 你想做的事 | 先看 |
-|---|---|
-| 已經遇到具體狀況，例如 AI 做太多、審不完、還沒點頭就定案 | 下一段「[遇到這些狀況，先看這裡](#遇到這些狀況先看這裡)」 |
-| 已經有自己的 Claude Code 設定，想讓 agent 守紀律 | [`skills/gate-authoring/SKILL.md`](/skills/gate-authoring/SKILL.md)、[`rules/common/dispatch-and-verify.md`](/rules/common/dispatch-and-verify.md)、[`friction/PROTOCOL.md`](/friction/PROTOCOL.md) 與 [`examples/trials/`](/examples/trials/) |
-| 想挑一個完整的工具來試 | [`cc-session-index/README.md`](/cc-session-index/README.md)（單一 Python 檔對話索引）或 [`compact-guard/README.md`](/compact-guard/README.md)：有完整程式與測試，可以單獨安裝 |
-| 想看大型機制與工作流怎麼咬合（附寬版 SVG 架構圖） | 下方「核心機制與大型 Skill 圖解導覽」表格，點進各機制的圖解檔即可看完整三階段流程 |
-| 想研究 agent 治理、人工授權與出錯後怎麼恢復 | 下面的「設計原則」「已知風險」，以及 [`rules/common/git-workflow.md`](/rules/common/git-workflow.md) |
-| 想幾分鐘內裝好整套 | 目前做不到：路徑寫死、接線要自己補。單一元件看 [`install/`](/install/) 與下方「怎麼讓你的 Claude Code 幫你挑選與改裝」 |
+# 方式 B：在終端機先註冊一次市集，再挑要用的功能單裝
+claude plugin marketplace add GGGODLIN/gggodlin-cc-harness
+claude plugin install worktree-remove-gate@claude-harness --scope user
+```
+
+### 安全與防呆防護（Hook）（7）
+
+每次工具呼叫自動把關，防誤刪工作樹、誤讀敏感檔、誤跑無界搜尋與掩蓋測試失敗。
+
+| 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
+|---|---|---|---|---|
+| 防止 AI 刪掉尚有未提交或未進主線變更的 git worktree | [`worktree-remove-gate`](/plugins/worktree-remove-gate/README.md) | Hook | Git、Python 3 | `0.1.0` |
+| 攔截透過 Read 或 Bash 直接讀取 `.env` 等本機秘密檔 | [`dotenv-read-gate`](/plugins/dotenv-read-gate/README.md) | Hook | Python 3（`/usr/bin/python3`） | `0.1.0` |
+| 擋下在 `/`、`~`、`~/.claude` 等過大目錄跑無界 `grep`/`rg`/`find` 造成卡死 | [`code-search-root-gate`](/plugins/code-search-root-gate/README.md) | Hook | Python 3 | `0.1.0` |
+| 攔截會吃掉測試退出碼的管線寫法（`cmd | tail`）與 zsh 下誤用 `$PIPESTATUS` | [`pipestatus-zsh-gate`](/plugins/pipestatus-zsh-gate/README.md) | Hook | Python 3 | `0.1.0` |
+| 執行系統或套件升級指令前檢查版本注意事項與固定 SHA 防誤升 | [`tool-upgrade-guard`](/plugins/tool-upgrade-guard/README.md) | Hook | Python 3 | `0.1.0` |
+| 阻擋程式碼搜尋 MCP 直接對家目錄或多 repo 聚合根目錄掃描 | [`semble-root-block`](/plugins/semble-root-block/README.md) | Hook | Python 3（`/usr/bin/python3`） | `0.1.0` |
+| 寫入或修改 skill／command 檔後掃描軟注入與危險外送指示 | [`skill-install-scan`](/plugins/skill-install-scan/README.md) | Hook | Bash、jq | `0.1.0` |
+
+### 紀律與效能把關（Hook）（8）
+
+控制常駐規則體積、大圖自動縮圖、失敗後提醒重跑、API 錯誤自動續接與稽核額度控管。
+
+| 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
+|---|---|---|---|---|
+| 在 macOS 上讀取大圖前自動轉成 1568px JPEG 縮圖，減少 token 消耗且不動原圖 | [`read-image-shrink`](/plugins/read-image-shrink/README.md) | Hook | macOS、`/opt/homebrew/bin/python3`、`/usr/bin/sips` | `0.1.0` |
+| 限制常駐規則檔（`CLAUDE.md` 與 `rules/`）的淨增體積，防 context 越長越肥 | [`always-on-size-gate`](/plugins/always-on-size-gate/README.md) | Hook | Python 3 | `0.1.0` |
+| 指令失敗或連續重跑同一驗證時提醒先查根因、換角度驗證，不原地盲重跑 | [`repeat-verify-reminder`](/plugins/repeat-verify-reminder/README.md) | Hook | Bash、Python 3 | `0.1.0` |
+| 遇暫時性 API 錯誤中斷回合時自動觸發有限次數的安全續接 | [`api-error-auto-continue`](/plugins/api-error-auto-continue/README.md) | Hook | Python 3 | `0.1.0` |
+| 強制每個 skill 的 Self-Verify 稽查每回合只派一次、禁反覆重派洗到過關 | [`skill-verify-once-gate`](/plugins/skill-verify-once-gate/README.md) | Hook | Python 3 | `0.1.0` |
+| 編輯 `SKILL.md` 後檢查 description 是否誤寫流程摘要或違反漸進揭露規則 | [`skill-description-gate`](/plugins/skill-description-gate/README.md) | Hook | Bash、Python 3 | `0.1.0` |
+| 寫入實作計畫檔時提醒檢視跨檔影響半徑與高風險改動面 | [`sem-plan-blast-radius`](/plugins/sem-plan-blast-radius/README.md) | Hook | Bash | `0.1.0` |
+| Session 開場注入先收斂再動手、不無止盡發散的工作提醒 | [`gpt-convergence-reminder`](/plugins/gpt-convergence-reminder/README.md) | Hook | Bash、jq | `0.1.0` |
+
+### 規劃、對齊與規格設計（Skill）（8）
+
+動手寫碼前先發想、對齊理解、追問邊界、領域建模、做原型並收斂為規格。
+
+| 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
+|---|---|---|---|---|
+| 對尚未定形的方向做結構化探索與收斂，決定值不值得投入 | [`brainstorm`](/plugins/brainstorm/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 動手前先回讀原話並把推測與確認分開，避免誤解需求就開工 | [`align-intent`](/plugins/align-intent/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 先唯讀查第一手檔案與證據再回來對齊，把簡短需求加深而不改大 | [`sharpen`](/plugins/sharpen/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 逐分支壓力測試計畫或設計稿，把模糊決策在開工前一次問透 | [`grill-me`](/plugins/grill-me/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 把超大且跨多輪的迷霧需求畫成可逐一解決的決策地圖 | [`wayfinder`](/plugins/wayfinder/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 釘定模糊的領域詞彙、狀態邊界與架構決策紀錄 | [`domain-modeling`](/plugins/domain-modeling/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 設計未定前快速做可拋棄式 HTML 原型驗證互動與狀態模型 | [`prototype`](/plugins/prototype/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 把已收斂的討論整理成具備驗收條件與測試決策的正式規格書 | [`to-spec`](/plugins/to-spec/README.md) | Skill | 無額外依賴 | `0.1.0` |
+
+### 開發、除錯與審查交付（Skill）（8）
+
+系統化除錯、紅綠 TDD、審查接收、自決帳本、衝突解決、PR 撰寫、範圍審查與規則固化。
+
+| 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
+|---|---|---|---|---|
+| 遇 bug 或測試失敗時依四階段收斂根因、去框架假設驗證與補寫會紅測試 | [`debugging`](/plugins/debugging/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 在約定公開接縫上先寫會紅的測試再做最小實作，避開空殼斷言反模式 | [`tdd`](/plugins/tdd/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 收到 code review 回饋時逐條核對實碼、反駁誤報並依序修復，不盲從照改 | [`receiving-code-review`](/plugins/receiving-code-review/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 實作完成或合併前，列出 AI 在規格留白處替你拍板的全部自決帳本 | [`auto-choice`](/plugins/auto-choice/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 實作收尾前審查範圍漂移與過度工程（Scope／YAGNI） | [`review-implement`](/plugins/review-implement/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 把單一專案裡反覆出現的寫碼錯固化成結構約束或自動 lint 檢查 | [`repo-guard`](/plugins/repo-guard/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 處理進行中的 git merge／rebase 衝突，依兩邊意圖安全整合並驗證 | [`resolving-merge-conflicts`](/plugins/resolving-merge-conflicts/README.md) | Skill | Git | `0.1.0` |
+| 依實際 diff 與 commit 寫出有重點、不灌水的 PR 標題與內文草稿 | [`write-pr-description`](/plugins/write-pr-description/README.md) | Skill | 無額外依賴 | `0.1.0` |
+
+### 驗收、健檢與調優（Skill）（4）
+
+獨立探索式 QA、E2E 行為契約測試、全庫設計健檢與多輪指標爬山調優。
+
+| 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
+|---|---|---|---|---|
+| 交付前按需啟動獨立探索式 QA，從真實使用角度驗收前端、後端或背景任務 | [`agent-qa`](/plugins/agent-qa/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 以行為契約形式管理與重跑既有 E2E 測試回歸，不綁死單一框架 | [`e2e-contract`](/plugins/e2e-contract/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 對全 repo 做深度設計健檢、單模組隱含狀態機掃描與重複結構清查 | [`deep-check`](/plugins/deep-check/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 針對可量測單一指標（延遲、記憶體、準確率）跑多輪先預測再驗證的爬山調優 | [`hillclimb`](/plugins/hillclimb/README.md) | Skill | 無額外依賴 | `0.1.0` |
+
+### 推薦搭配指南（按情境自由組合）
+
+必要配套已經收在各自 plugin 裡；下面只列出「搭在一起用特別順手」的建議組合，全部都可個別停用或移除：
+
+- **剛想防 AI 亂搞本機環境**：`worktree-remove-gate` ＋ `dotenv-read-gate` ＋ `code-search-root-gate` ＋ `pipestatus-zsh-gate`
+- **省 token 兼控管規則與重跑紀律（macOS）**：`read-image-shrink` ＋ `always-on-size-gate` ＋ `repeat-verify-reminder`
+- **動手寫程式前先把需求想透並落成規格**：`brainstorm` ＋ `align-intent` ＋ `sharpen` ＋ `grill-me` ＋ `to-spec`
+- **系統除錯、紅綠 TDD 與交付前審查**：`debugging` ＋ `tdd` ＋ `receiving-code-review` ＋ `auto-choice` ＋ `review-implement` ＋ `write-pr-description`
+
+> **舊版手動設定升級**：如果你以前手動複製過 `settings.json` 裡的 hook 註冊，先用唯讀檢查工具 [`library/scripts/check-upgrade.py`](/library/scripts/check-upgrade.py) 比對衝突位置，再依各包 `README.md` 移除舊註冊、避免觸發兩次。
+
+## 進階資料庫與自備接線（`library/`）
+
+`library/` 保留原作者完整的治理參考庫與需自行接線的進階套件（內部維持與 `~/.claude` 相同的相對結構，方便對照移植）：
+
+| 類別 | 適合誰 | 位置與說明 |
+|---|---|---|
+| **常駐治理規則與制度範例** | 想讀懂常駐規則、觀察期與記憶制度設計 | [`library/CLAUDE.md`](/library/CLAUDE.md)、[`library/rules/`](/library/rules/)、[`library/output-styles/`](/library/output-styles/)、[`library/examples/`](/library/examples/)、[`library/friction/`](/library/friction/) |
+| **需自行接線的進階工作流** | 願自備外部模型、終端或瀏覽器後端者 | [`WIRING.md`](/WIRING.md) 總表＋[`library/commands/pr-review.overview.md`](/library/commands/pr-review.overview.md)、[`library/skills/agent-dispatch/`](/library/skills/agent-dispatch/README.md)、[`library/skills/implement/`](/library/skills/implement/README.md)、[`library/skills/multi-ai-ideate/`](/library/skills/multi-ai-ideate/SKILL.md)、[`library/social-info/`](/library/social-info/) |
+| **獨立 CLI 與升級工具** | 要離線查歷史對話、壓縮保護或核對舊手動設定 | [`library/cc-session-index/`](/library/cc-session-index/README.zh-TW.md)、[`library/compact-guard/`](/library/compact-guard/README.md)、[`library/scripts/check-upgrade.py`](/library/scripts/check-upgrade.py)、[`library/install/`](/library/install/) |
 
 ## 遇到這些狀況，先看這裡
 
-挑一列最像你遇到的狀況。中間的文章講來龍去脈，右邊是這座 repo 裡的做法。
+挑一列最像你遇到的狀況。中間的文章講來龍去脈，右邊直接指向可單裝的 plugin 或 `library/` 參考入口。
 
 | 你遇到的狀況 | 案例與做法 | 實作入口 |
 |---|---|---|
-| 只想做一個功能，最後卻多了一大套要維護的東西 | [GPT-5.6 Sol 沒做錯，卻做了 7,700 行我不需要的東西](https://blog.gggodlin.com/blog/sol-overimplementation/) | [`commands/review-spec.md`](/commands/review-spec.md)（YAGNI 審查）、[`dispatch-and-verify.md` 範圍差額](/rules/common/dispatch-and-verify.md#main-scope-差額檢查) |
-| 審查一輪接一輪，總在修根本碰不到的邊角 | [多輪 AI 審查為什麼停不下來](https://blog.gggodlin.com/blog/review-materiality-gate/) | [`references/final-gate-materiality.md`](/references/final-gate-materiality.md) |
-| 只是討論一個選項，AI 就把它寫成已定案 | [我還沒點頭，AI 就寫進文件當結論](https://blog.gggodlin.com/blog/consent-provenance/) | [`skills/review-implement/`](/skills/review-implement/SKILL.md)、[`skills/auto-choice/`](/skills/auto-choice/SKILL.md) |
-| AI 說做完了，其實沒做完，或結果是編的 | [為什麼我不再相信 Explore Agent 說他做完了](https://blog.gggodlin.com/blog/exit-0-illusion/) | [`dispatch-and-verify.md` 完成驗證](/rules/common/dispatch-and-verify.md#verify--show-expected-ask-if-matches)、[`agents/task-verifier.md`](/agents/task-verifier.md) |
-| 審過了，還是一直漏同一類問題 | [一個模型不夠：五軸交叉審的 code review 工作流](https://blog.gggodlin.com/blog/one-model-not-enough/) | [`commands/pr-review.overview.md`](/commands/pr-review.overview.md) |
-| AI 說查過文件，卻拿不出原文依據 | [AI 說它查過官方文件，但它沒有](https://blog.gggodlin.com/blog/websearch-misses-official-docs/) | [`skills/research-before-answer/`](/skills/research-before-answer/README.md) |
-| 對話一壓縮，先前的關鍵結論又忘了 | [最危險的不是 AI 忘了，是你不知道它忘了](https://blog.gggodlin.com/blog/compact-guard/) | [`compact-guard/README.md`](/compact-guard/README.md) |
-| 上次才解過的問題，換個對話又從頭重查 | [「我記得上次解過這個問題」](https://blog.gggodlin.com/blog/cc-session-index/) | [`cc-session-index/README.zh-TW.md`](/cc-session-index/README.zh-TW.md) |
+| 只想做一個功能，最後卻多了一大套要維護的東西 | [GPT-5.6 Sol 沒做錯，卻做了 7,700 行我不需要的東西](https://blog.gggodlin.com/blog/sol-overimplementation/) | [`library/commands/review-spec.md`](/library/commands/review-spec.md)（YAGNI 審查）、[`dispatch-and-verify.md` 範圍差額](/library/rules/common/dispatch-and-verify.md#main-scope-差額檢查) |
+| 審查一輪接一輪，總在修根本碰不到的邊角 | [多輪 AI 審查為什麼停不下來](https://blog.gggodlin.com/blog/review-materiality-gate/) | [`library/references/final-gate-materiality.md`](/library/references/final-gate-materiality.md) |
+| 只是討論一個選項，AI 就把它寫成已定案 | [我還沒點頭，AI 就寫進文件當結論](https://blog.gggodlin.com/blog/consent-provenance/) | Plugin [`review-implement`](/plugins/review-implement/README.md)、Plugin [`auto-choice`](/plugins/auto-choice/README.md) |
+| AI 說做完了，其實沒做完，或結果是編的 | [為什麼我不再相信 Explore Agent 說他做完了](https://blog.gggodlin.com/blog/exit-0-illusion/) | [`dispatch-and-verify.md` 完成驗證](/library/rules/common/dispatch-and-verify.md#verify--show-expected-ask-if-matches)、[`library/agents/task-verifier.md`](/library/agents/task-verifier.md) |
+| 審過了，還是一直漏同一類問題 | [一個模型不夠：五軸交叉審的 code review 工作流](https://blog.gggodlin.com/blog/one-model-not-enough/) | [`library/commands/pr-review.overview.md`](/library/commands/pr-review.overview.md) |
+| AI 說查過文件，卻拿不出原文依據 | [AI 說它查過官方文件，但它沒有](https://blog.gggodlin.com/blog/websearch-misses-official-docs/) | [`library/skills/research-before-answer/`](/library/skills/research-before-answer/README.md) |
+| 對話一壓縮，先前的關鍵結論又忘了 | [最危險的不是 AI 忘了，是你不知道它忘了](https://blog.gggodlin.com/blog/compact-guard/) | [Compact Guard 資料位置與離線檢查](/library/install/compact-guard/bin/compact-guard.mjs.md) |
+| 上次才解過的問題，換個對話又從頭重查 | [「我記得上次解過這個問題」](https://blog.gggodlin.com/blog/cc-session-index/) | [`library/cc-session-index/README.zh-TW.md`](/library/cc-session-index/README.zh-TW.md) |
 
-## 核心機制與大型 Skill 圖解導覽
+### 什麼時候值得請第二個模型看？
 
-這座 repo 最複雜的 10 個機制都附有同層的寬版 SVG 運作流程圖、摺疊 Mermaid 結構原始碼與隨附元件對照表（Skill 直接放在該目錄的 `README.md`，點進資料夾就會在 GitHub 網頁下方自動展開；Command 放在同層的 `.overview.md`）：
+[顧問審查的判斷規則與問法](/library/references/advisor-checkpoint.md)列出兩個時機：一次決定多項修改後、動手前；以及改完後仍有沒審過的新風險時。它只提醒你做決定，不會自行送審。若要請 GPT 顧問，先看 [`/advisor` 的 `advisor-codex` 選項](/library/commands/advisor.md#codex-顧問席)和[接線限制](/library/commands/advisor.overview.md)，確認哪些材料可交給對方及用量成本。
+
+## 核心機制與大型 Skill 圖解導覽（`library/`）
+
+下表列出附有流程圖與元件對照表的大型機制。Skill 的圖解放在該目錄的 `README.md`，Command 的圖解放在同層的 `.overview.md`：
 
 | 機制／Skill | 解決什麼問題 | 圖解導覽（含 SVG 流程圖） | 規範正本 |
 |---|---|---|---|
-| **`/pr-review`** | 多目標／分支隔離 worktree、自動選 Claude 側審查席、雙閘門守衛（派工授權＋報告寫入）與跨模型比較報告 | [`commands/pr-review.overview.md`](/commands/pr-review.overview.md) | [`commands/pr-review.md`](/commands/pr-review.md) |
-| **`implement`** | 按依賴圖逐批跑完票券、強制對齊 TDD 決策清單（`matt-tdd-gate`），收尾串起全套測試、跨軸審查與架構視覺核對 | [`skills/implement/README.md`](/skills/implement/README.md) | [`skills/implement/SKILL.md`](/skills/implement/SKILL.md) |
-| **`agent-dispatch`** | 經 Herdr 在隔離 worktree 啟動完整終端 worker（Claude Code／Codex CLI／pi），由主 session 負責同意門檻、背景監看與收工對帳 | [`skills/agent-dispatch/README.md`](/skills/agent-dispatch/README.md) | [`skills/agent-dispatch/SKILL.md`](/skills/agent-dispatch/SKILL.md) |
-| **`research-before-answer`** | 回答前先分流最新外部事實與個人歷史，強制雙軌搜尋與第一手查證，並在交付前通過 R1–R3 自查 | [`skills/research-before-answer/README.md`](/skills/research-before-answer/README.md) | [`skills/research-before-answer/SKILL.md`](/skills/research-before-answer/SKILL.md) |
-| **`skill-creator`** | 撰寫與修改 skill／command 的單一規範來源：三層漸進揭露設計，加上新鮮 subagent 的 `RED → GREEN → REFACTOR` 行為實測 | [`skills/skill-creator/README.md`](/skills/skill-creator/README.md) | [`skills/skill-creator/SKILL.md`](/skills/skill-creator/SKILL.md) |
-| **`model-onboard`** | 把第三方模型接進本機模型池，用五階段（WIRE → SMOKE 三態 → BENCH → LIVE → 回歸關卡）分離環境限流與模型能力 | [`skills/model-onboard/README.md`](/skills/model-onboard/README.md) | [`skills/model-onboard/SKILL.md`](/skills/model-onboard/SKILL.md) |
-| **`/review-spec`** | 規格進入實作前的第 1–4 級對抗式審查與 YAGNI（砍過度設計）需求定價，強制隔離作者辯護理由並一次收斂拍板表 | [`commands/review-spec.overview.md`](/commands/review-spec.overview.md) | [`commands/review-spec.md`](/commands/review-spec.md) |
-| **`/advisor`** | 不切換主 session 模型，把單次架構取捨或盲審打包交給 Fable、網頁版 GPT Pro 或 Codex CLI，收回獨立意見與差異對照 | [`commands/advisor.overview.md`](/commands/advisor.overview.md) | [`commands/advisor.md`](/commands/advisor.md) |
-| **`/trial-review`** | 統一盤點 7 天觀察期到期的工具／hook 與累積達門檻的摩擦帳本，用真實行為證據與事件歸因封包決定留、改或撤 | [`folder-level/.claude/commands/trial-review.overview.md`](/folder-level/.claude/commands/trial-review.overview.md) | [`folder-level/.claude/commands/trial-review.md`](/folder-level/.claude/commands/trial-review.md) |
-| **`local-analysis`（`/daily-local`）** | 每日與每週自動掃描 35 個治理頻道（規則退化、摩擦、記憶審計、證據層級抽樣），對帳後產出優先度 Digest | [`install/workflows/local-analysis.js.md`](/install/workflows/local-analysis.js.md) | [`workflows/local-analysis.js`](/workflows/local-analysis.js) |
+| **`/pr-review`** | 需自行接線。初審只派你明選的席位，Claude 也一樣。若 Claude 有待複查的發現，後續仍可能用到 Codex 額度。圖解附離線試跑範例 | [`library/commands/pr-review.overview.md`](/library/commands/pr-review.overview.md) | [`library/commands/pr-review.md`](/library/commands/pr-review.md) |
+| **`implement`** | 按依賴圖逐批跑完票券、強制對齊 TDD 決策清單（`matt-tdd-gate`），收尾串起全套測試、跨軸審查與架構視覺核對 | [`library/skills/implement/README.md`](/library/skills/implement/README.md) | [`library/skills/implement/SKILL.md`](/library/skills/implement/SKILL.md) |
+| **`agent-dispatch`** | 用 Herdr 分派終端工作。公開版的開席與收件有缺件，圖解附兩個檔案就能試的一次性副本範例 | [`library/skills/agent-dispatch/README.md`](/library/skills/agent-dispatch/README.md) | [`library/skills/agent-dispatch/SKILL.md`](/library/skills/agent-dispatch/SKILL.md) |
+| **`research-before-answer`** | 回答前先分流最新外部事實與個人歷史，強制雙軌搜尋與第一手查證，並在交付前通過 R1–R3 自查 | [`library/skills/research-before-answer/README.md`](/library/skills/research-before-answer/README.md) | [`library/skills/research-before-answer/SKILL.md`](/library/skills/research-before-answer/SKILL.md) |
+| **`skill-creator`** | 撰寫與修改 skill／command 的單一規範來源：三層漸進揭露設計，加上新鮮 subagent 的 `RED → GREEN → REFACTOR` 行為實測 | [`library/skills/skill-creator/README.md`](/library/skills/skill-creator/README.md) | [`library/skills/skill-creator/SKILL.md`](/library/skills/skill-creator/SKILL.md) |
+| **`/review-spec`** | 先用第 1 級問題檢查規格。外部審查要自備接線，跨事件順序檢查缺配套，文字測試仍有失敗 | [`library/commands/review-spec.overview.md`](/library/commands/review-spec.overview.md) | [`library/commands/review-spec.md`](/library/commands/review-spec.md) |
+| **`/advisor`** | 把一個取捨交給另一席判斷。可先讀提問格式，實際派工與收件缺配套。送出前先核對材料和讀取權限 | [`library/commands/advisor.overview.md`](/library/commands/advisor.overview.md) | [`library/commands/advisor.md`](/library/commands/advisor.md) |
+| **`/trial-review`** | 查看到期試用與累積的卡關紀錄。可用虛構帳本離線試提醒與寫回。正式延期、結案會改自己的總表，需先確認；指定 GitHub repo 的結案另需自備[本機專案紀錄](/WIRING.md#試用結案的專案紀錄) | [`library/folder-level/.claude/commands/trial-review.overview.md`](/library/folder-level/.claude/commands/trial-review.overview.md) | [`library/folder-level/.claude/commands/trial-review.md`](/library/folder-level/.claude/commands/trial-review.md) |
+| **`local-analysis`（`/daily-local`）** | 部分頻道缺程式，先用離線測試看分派。控制列每週回顧需自備事件與回饋資料。 | [`library/install/workflows/local-analysis.js.md`](/library/install/workflows/local-analysis.js.md) | [`library/workflows/local-analysis.js`](/library/workflows/local-analysis.js) |
 
-## 元件分類地圖（依採用門檻挑選）
+### 離線試跑：多模型發想會交給哪些模型？
 
-如果你想挑單一機制裝進自己的 `~/.claude`，建議按下面的依賴門檻由淺入深挑選（每個 hook 的具體安裝步驟與必備隨附檔案都在 [`install/`](/install/)）：
+[`multi-ai-ideate`](/library/skills/multi-ai-ideate/SKILL.md) 可以把同一份 prompt 交給多個模型，也可以讓各席各讀一份。只想看預設分工，從 repo 根目錄執行下面這段（需 Bash、[發想腳本](/library/skills/multi-ai-ideate/scripts/run-ideation-fanout.sh)與[模型表](/library/config/gpt-models.env)；腳本會載入模型表當 shell 指令，請先看過內容）：
 
-1. **零外部依賴、單純擋誤操作或補提醒的入門 Hook**（只需 Bash／Python 3，不需本地模型池或特殊服務）：
-   - 防止 `cd && git ...` 污染後續工作目錄：[`install/hooks/cd-cwd-persistence-nudge.sh.md`](/install/hooks/cd-cwd-persistence-nudge.sh.md)
-   - 攔截 zsh 下誤用 `$PIPESTATUS`：[`install/hooks/pipestatus-zsh-gate.py.md`](/install/hooks/pipestatus-zsh-gate.py.md)
-   - 讀超大截圖前自動縮圖省圖片 token：[`install/hooks/read-image-shrink.py.md`](/install/hooks/read-image-shrink.py.md)
-   - 防止常駐規則檔越寫越肥：[`install/hooks/always-on-size-gate.py.md`](/install/hooks/always-on-size-gate.py.md)
-   - 改受控檔與提交前強制核對契約測試三件套：[`install/hooks/contract-test-preflight-gate.sh.md`](/install/hooks/contract-test-preflight-gate.sh.md)、[`install/hooks/contract-test-receipt-gate.sh.md`](/install/hooks/contract-test-receipt-gate.sh.md)、[`install/hooks/agent-contract-validator-gate.sh.md`](/install/hooks/agent-contract-validator-gate.sh.md)
-   - 人控「自動模式」開關保護與啟用規則注入：[`install/hooks/auto-mode-write-guard.py.md`](/install/hooks/auto-mode-write-guard.py.md)、[`install/hooks/auto-mode-inject.py.md`](/install/hooks/auto-mode-inject.py.md)
-   - 背景通知喚醒後維持繁中提醒與連續重跑提醒：[`install/hooks/opus-chinese-nudge.py.md`](/install/hooks/opus-chinese-nudge.py.md)、[`install/hooks/repeat-verify-reminder.sh.md`](/install/hooks/repeat-verify-reminder.sh.md)
-   - 修改規則或新增 hook 時提醒對齊治理規範：[`install/hooks/gate-authoring-nudge.sh.md`](/install/hooks/gate-authoring-nudge.sh.md)、[`install/hooks/skill-description-gate.sh.md`](/install/hooks/skill-description-gate.sh.md)
-2. **規劃 → 實作 → 審查與獨立進階工作流組**（適合整組借鑑或單挑流程）：
-   - 釐清模糊意圖與探索邊界：[`skills/align-intent/`](/skills/align-intent/SKILL.md) → [`skills/grill-me/`](/skills/grill-me/SKILL.md) → [`skills/wayfinder/`](/skills/wayfinder/SKILL.md)
-   - 規格撰寫、審查與拆票：[`skills/to-spec/`](/skills/to-spec/SKILL.md) → [`commands/review-spec.md`](/commands/review-spec.md) → [`skills/to-tickets/`](/skills/to-tickets/SKILL.md)
-   - 實作、TDD 守門與收尾審查：[`skills/implement/`](/skills/implement/README.md) ＋ [`install/hooks/matt-tdd-gate.sh.md`](/install/hooks/matt-tdd-gate.sh.md) → [`skills/review-implement/`](/skills/review-implement/SKILL.md) → [`commands/pr-review.md`](/commands/pr-review.md)（搭配 [`review-standards/`](/review-standards/catalog.md)）
-   - 三套可獨立採用的進階工作流：全專案深度健檢 [`skills/deep-check/`](/skills/deep-check/SKILL.md)、單指標多輪爬山調優 [`skills/hillclimb/`](/skills/hillclimb/SKILL.md)、無人值守軟體工廠設計 [`skills/software-factory/`](/skills/software-factory/SKILL.md)
-3. **宣稱證據、多代理派工與模型路由守門組**（部分需接 [`WIRING.md`](/WIRING.md) 的跨模型後端或判官 API）：
-   - Subagent 路由、高單價模型與多代理收尾守門：[`references/subagent-routing.md`](/references/subagent-routing.md)、[`install/hooks/T2-routing-gate.sh.md`](/install/hooks/T2-routing-gate.sh.md)、[`install/hooks/fable-gate.sh.md`](/install/hooks/fable-gate.sh.md)、[`install/hooks/herdr-worker-stop-gate.sh.md`](/install/hooks/herdr-worker-stop-gate.sh.md)（Herdr 環境配套）
-4. **四大回饋帳本與跨壓縮守衛**：
-   - 跨 session 兩層記憶提醒（背景小模型判官＋手動收尾檢查點）：[`install/hooks/auto-memory-jev.py.md`](/install/hooks/auto-memory-jev.py.md)、[`install/hooks/checkpoint-judge.sh.md`](/install/hooks/checkpoint-judge.sh.md)、[`examples/memory/`](/examples/memory/)
-   - 跨 session 歷史對話全文檢索與正規化事件流：[`cc-session-index/README.zh-TW.md`](/cc-session-index/README.zh-TW.md)（可獨立安裝）
-   - 壓縮前後保留原始證據：[`compact-guard/README.md`](/compact-guard/README.md)（可獨立安裝）
-   - 觀察期帳本、摩擦協議與失敗模式分類表：[`examples/trials/`](/examples/trials/)、[`friction/PROTOCOL.md`](/friction/PROTOCOL.md)、[`references/failure-mode-taxonomy.md`](/references/failure-mode-taxonomy.md)、[`install/hooks/ledger-bootstrap.sh.md`](/install/hooks/ledger-bootstrap.sh.md)
+```bash
+(
+  set -eu
+  demo=$(mktemp -d "${TMPDIR:-$HOME}/ideation.XXXXXXXX")
+  mkdir "$demo/.claude" "$demo/.claude/config"
+  cp library/config/gpt-models.env "$demo/.claude/config/"
+  printf '%s\n' '列出三種整理讀書筆記的方法' > "$demo/example.md"
+  HOME="$demo" bash library/skills/multi-ai-ideate/scripts/run-ideation-fanout.sh \
+    --prompt-file "$demo/example.md" --out-dir "$demo/results" --dry-run
+  printf '試跑目錄：%s\n' "$demo"
+)
+```
 
-## 怎麼讓你的 Claude Code 幫你挑選與改裝
-
-因為這座 repo 的路徑與接線是照原作者環境寫的，最省力的方式是 clone 下來後，請你自己的 Claude Code 照下面順序幫你評估與移植：
-
-1. **先讓 agent 讀導覽與風險邊界**：請它先讀本檔（[`README.md`](/README.md)）的「遇到這些狀況，先看這裡」「已知風險」「元件分類地圖」與 [`WIRING.md`](/WIRING.md)。
-2. **挑定單一元件後，必讀對應的 `install/` 說明**：例如想裝某支 hook，請 agent 先讀 `install/hooks/<名稱>.md`，確認列出的「隨附檔案」（設定 JSON、helper 腳本、契約測試）有哪些，連同隨附檔案一起複製，不要只抄單一 `.sh` 或 `.py`。
-3. **請 agent 檢查並替換三類環境綁定**：
-   - **寫死的目錄結構**：例如 `~/Desktop/work/`（公司 repo）與 `~/Desktop/projects/`（個人 repo）、`~/code/social-info` 等路徑，請 agent 改成你機器上的實際路徑。
-   - **🔌 接線點替身**：凡是檔案內標有 `🔌` 或執行時報出 `WIRING.md` 的段落，請 agent 對照 [`WIRING.md`](/WIRING.md) 裡的「需提供的介面」，換成你自己的 CLI／MCP 工具，或把該選用分支裁掉。
-   - **跑隨附契約測試確認移植結果**：多數 hook、script 與 skill 在同目錄或 `commands/tests/`、`skills/*/scripts/tests/` 附有 `.test.sh`／`.test.py`／`.test.mjs`，改完後直接跑對應測試確認沒有漏拷檔案。
+預期印出 6 行 `SEAT_RESULT`，每席狀態都是 `dry_run`，包含 Wonder，不會外送 prompt 或消耗額度；想只用原本五席可加 `--seats opus,fable,astra,sol,grok`。正式發想請先照 [WIRING.md 的跨模型後端](/WIRING.md) 設定 `MODEL_LAUNCHER_BIN` 與金鑰檔（`KURA_PROBE_KEY_FILE`），並逐席確認 `completed`／`skipped_probe`／`failed` 狀態。
 
 ## 設計原則
 
@@ -112,91 +186,66 @@ It is a reference, not a product. You can install single pieces, but nothing gua
 - **先查再問，問就一次問完。** 查得到的事實自己查；只有會改變範圍、權威、對外行為或風險的事才停下來問。
 - **新東西先進觀察期。** 新工具、新 hook 先登記 trial 並排 review 日，到期用真實使用紀錄決定留或撤；摩擦事件先記下來，累積到門檻再一起處理。
 
-這些原則是大部分規則的「為什麼」，所以規則本身不逐條補理由。
+## 採用前要知道的與已知風險
 
-## 採用前要知道的
+- **不保證 `library/` 整套直接能跑**：想單用請優先從上方 `plugins/` 安裝；移植 `library/` 內元件時先讀對應的 [`library/install/`](/library/install/)，勿用整份 `library/settings.json` 覆蓋自己的設定。
+- **授權**：自寫內容用 MIT（見 [`LICENSE`](/LICENSE)）；第三方檔案保留原授權與署名，列在 [`THIRD_PARTY_NOTICES.md`](/THIRD_PARTY_NOTICES.md)。`library/skills/mutation-testing` 含 Business Source License 1.1 的內容，不屬 MIT（刻意不列入 MIT plugin 市集）。
+- **本版特殊狀態**：
+  - `compact-guard`：**暫勿安裝或升級**，見[資料位置與離線檢查](/library/install/compact-guard/bin/compact-guard.mjs.md)。
+  - `daily-local`：**暫勿整套啟用**，部分頻道與對話回顧缺配套，見[缺件與離線測試](/library/install/workflows/local-analysis.js.md)。
+  - [審查目錄](/library/review-standards/catalog.md)含公開版[六類 React 審查規則](/library/review-standards/typescript-react-rules.md)；使用前先[檢查共用審查檔](/library/commands/pr-review.overview.md#先確認共用審查檔)。
+  - [多角色畫面驗收](/library/skills/multi-qa/SKILL.md)：自備 Playwright，`--setup-module` 會執行本機程式，非本機目標預設限制寫入。
 
-- 不保證整套能跑：裡面的路徑、工具與排程是照原作者的機器寫的，被拿掉的接線要自己接。
-- issue 歡迎開，但不保證回應或修正。
-- 不收 pull request。公開版每次發布都由私人版整份重建，直接改這裡的檔案會在下次匯出時被蓋掉；想貢獻改法，請開 issue 描述。
-- 授權：自寫內容用 MIT（見 `LICENSE`）；來自上游的檔案保留原授權與署名，列在 `THIRD_PARTY_NOTICES.md`。`skills/mutation-testing` 含 Business Source License 1.1 的內容，不屬 MIT。
+### 已知風險：移植 `library/` 前先讀
 
-## 已知風險：照抄前先讀
-
-下面幾個檔案在原作者的環境裡這樣運作，換到別人的機器上可能出事。照用之前先讀過原檔。
-
-- `commands/pr-review.md`：審查時暫時改 `~/.codex/config.toml`，用固定名稱的 `.pr-review-bak` 備份，結束時整份還原。中途被打斷，或之後又跑一次，這段期間你自己加進該設定檔的內容會被舊備份蓋掉。
-- `commands/pr-review.md`：建立新的審查 worktree 前，先不帶 `--force` 移除舊的，失敗就停下；但審查結束清理時，一般移除失敗會改用 `git worktree remove --force`，那個 worktree 裡尚未 commit 或未追蹤的檔案會一併刪掉。
-- `commands/pr-review.md`：變更含 JSX／TSX 時，在審查席位確認之前就先跑 `npx -y react-doctor@latest`。就算你沒選那個角度，也會下載並執行第三方套件。
-- `skills/model-onboard/references/regress-gate.md`：用前後各一次 `ls -A ~` 的差異判斷「家目錄多出的新檔」並清掉。這段期間別人（或別的程式）在家目錄建立的檔案，可能被一起刪掉。
-- `commands/self-closeout.md`：靠資料夾位置判斷是公司 repo 還是個人 repo，位置規則是照原作者的目錄配置寫的；個人 repo 會自動 commit 並 push，push 被拒時還會合併後重試。目錄配置不同的人，可能把公司 repo 推出去。
-- `commands/session-monitor.md`：用 `pkill -f session-limit-watch.sh` 停掉監看程序，同一台機器上其他 session 的監看程序也會一起被殺。
-- `commands/workflow-monitor.md`：同一個 runId 暫停兩次時，journal 與 transcript 的 GOLDEN 備份可能來自不同次暫停；失敗還原時會把較新的 journal 配上較舊的 transcript。
-- `skills/check-my-stack/SKILL.md`：把「有安裝指令、也有本機輸入」的工具判成 `Runnable now`，並照指示直接安裝、執行（先做安裝前快照），沒有另外徵求同意。評估一個工具的過程可能因此執行第三方程式。
-- `social-info/scripts/local-analysis/recap-daily.sh`：內嵌的分析提示要 agent 用 `xargs -I{} sh -c 'cd {} && pwd -P'` 掃描各個 repo 目錄。目錄名稱會被直接拼進 shell 指令；掃描範圍內如果有名稱含 `$()` 或反引號的資料夾，就會執行其中的指令。只在你信任的目錄樹上跑。
-- `social-info/scripts/local-analysis/agnix-daily.sh`：以 `npm_config_ignore_scripts=false npx -y "agnix@$AGNIX_VERSION"` 執行，會蓋掉你自己設定的 `ignore-scripts`，讓該套件的安裝腳本照跑。如果你刻意關掉 npm 的安裝腳本，這支排程會繞過那個保護。
-- `social-info/scripts/local-analysis/skill-trigger-health.py`：讀登記檔失敗（檔案讀不到或 JSON 壞掉）時當成空登記檔處理，接著把結果寫回原路徑。你手動標過 `decided: true` 的項目會因此被重設。跑之前先備份登記檔。
-- `social-info/scripts/local-analysis/rules-size-weekly.sh`：「零使用規則候選」那一段要呼叫同目錄的 `session-audit.py`，這支沒有公開。少了它，週報只會多一行「零使用清單產生失敗」，其他段落照常產生；要這段功能就得自己接一支輸出同樣格式的程式。
-
-## 目錄怎麼對應
-
-目錄的排法對應原作者的 `~/.claude`：`hooks/`、`rules/`、`skills/` 等目錄放進 `~/.claude` 底下就是原本的位置，`settings.json` 裡的 hook 指令也照這個位置寫。例外：
-
-- `folder-level/` 是放在「專案資料夾根目錄」那一層的設定（原作者的是 `~/Desktop/projects/`），trial 帳本與摩擦機制的 hook 在這裡。
-- `social-info/` 與 `cc-skill-doctor/` 是 daily-local 的程式；原作者把它們放在 `~/code/social-info` 與 `~/Desktop/projects/cc-skill-doctor`，程式裡的路徑照那樣寫，換位置時要一起改。
-- `cc-session-index/` 的 `ccsi` 執行檔建議連到 `~/.local/bin/ccsi`（見 [`install/cc-session-index/ccsi.md`](/install/cc-session-index/ccsi.md)）。
-- `compact-guard/` 照 `~/.claude/compact-guard` 的位置寫進 hook 註冊。
-- `install/` 是各機制的安裝說明。
-- `examples/` 是 memory、wiki、trial 帳本、摩擦紀錄的虛構範例，只示範格式。
+- `/pr-review`：初審選席不授權[第 4.2 步](/library/references/pr-review/cross-axis-verification.md)的額外外送。先核對本批材料、接收方、模型和額度，再另取同意。每個 Codex 入口都要用[讀者自備的隔離設定](/library/references/pr-review/codex-dispatch.md)，無法確認隔離就不派。未複查的發現保留並標明未驗。
+- [審查收尾](/library/commands/pr-review.md)：一般移除失敗就保留 worktree 並報告位置，讀者可能需要自行保存檔案及清理。
+- JSX／TSX 掃描只用你信任的本機 react-doctor。下載前須另外確認來源和版本，缺件標示未掃描。已合併的範圍模式不跑這一步。
+- [Git 收尾](/library/rules/common/git-workflow.md)：預設只列計畫。先指定 repo、檔案及提交權；另准推送時列出遠端、唯一推送位置和分支。路徑不代表同意。拒絕後停止，合併或改目標要另行確認。移植時請連同[共用程式](/library/scripts/lib/closeout_repos.py)一起複製並調整 `WORK_PARENTS`。
+- [對話額度監看](/library/commands/session-monitor.md)：停止監看改以 `TaskStop` 處理本 session 記錄的背景任務 ID，不使用 `pkill`。辨識不到所屬任務 ID 時會保留該程序並提醒使用者自行處理，避免誤停其他 session 的監看；讀者仍可能需要手動清理孤立的背景程序。
+- [暫停與續跑](/library/commands/workflow-monitor.md)：每次暫停另存一組進度和對話紀錄。缺件或無法確認配對時要保留失敗現場，不自行拼湊。備份會占用空間，也含對話內容，請限制存取。
+- [工具評估與試裝](/library/skills/check-my-stack/SKILL.md)：需安裝或執行陌生套件時，會先列出套件、來源、版本、完整指令與 `safe-trial` 快照計畫等待明確同意；取得同意後須先完成並驗證安裝前快照再執行（快照失敗則停止並標記 `untested — snapshot failed`，拒絕則交文件分析並標記 `untested — user declined`）。請先確認信任來源再同意執行第三方程式。
+- [對話回顧](/library/social-info/scripts/local-analysis/recap-daily.sh)的分析提示要求將每個目錄名當成資料，分別交給 Git。只授權需要的資料夾。這項提示無法限制自備 agent 的其他操作。
+- [agnix 檢查](/library/social-info/scripts/local-analysis/agnix-daily.sh)沿用你的 npm 安裝腳本設定。啟用前請確認你信任指定版本，`npx -y` 仍可能下載與執行套件。若沒有取得有效報告，不能當成檢查通過。
+- [skill 觸發統計](/library/social-info/scripts/local-analysis/skill-trigger-health.py)讀取既有登記檔失敗或解析不到 JSON 物件時，只用暫時預設值分析，並保留磁碟原檔。請先處理警告再採用報告中的分類。
+- [規則週報](/library/social-info/scripts/local-analysis/rules-size-weekly.sh)的「零使用規則候選」要自備統計程式。用 `RULES_SIZE_ZERO_USE_SCRIPT` 指定相容程式。缺件會標為未接線，其他段落仍會產生。
 
 ## 被拿掉的接線（🔌）
 
-原作者的私人接線在這些地方被拿掉了。文件裡會留一整行以「🔌 接線點」開頭、指向 WIRING.md 的記號；程式裡被拿掉的呼叫換成替身，一執行就在 stderr 報出接線點名稱並以非零狀態結束，不會默默略過。要用那個功能，請照 `WIRING.md` 自己接。
+原作者的私人接線在 `library/` 對應位置留有「🔌 接線點」記號，程式呼叫換成非零退出的替身。標「僅定義介面」的是灰色路徑，只寫介面不推薦工具。完整規格見 [`WIRING.md`](/WIRING.md)：
 
-`WIRING.md` 列出每個接線點用到的元件、需要你提供的介面，以及原作者用的工具。標「僅定義介面」的是灰色路徑（要靠登入 cookie、網頁版內部介面、非官方鏡像或第三方轉接才拿得到的端點），只寫介面，不推薦工具。這次的接線點：
-
-- 🔌 [ChatGPT 網頁版席位](WIRING.md#chatgpt-網頁版席位) — 僅定義介面（interface only），實作請自行提供
-- 🔌 [E2E 測試服務](WIRING.md#e2e-測試服務) — 推薦工具：TesterArmy（tester-army/e2e：官方 skill 加 e2e 框架）
+- 🔌 [E2E 測試服務](WIRING.md#e2e-測試服務) — 推薦工具：能從規格產生瀏覽器測試、執行並回報結果的框架
+- 🔌 [wiki 格式與自動更新授權](WIRING.md#wiki-格式與自動更新授權) — 推薦工具：讀者自備本機格式規範、可核對的授權範圍與隔離測試資料
 - 🔌 [workflow-monitor 後端轉接](WIRING.md#workflow-monitor-後端轉接) — 推薦工具：自己寫一支 case 分支的 shell 腳本（原作者的版本含灰色中轉站分支，未公開）
 - 🔌 [中轉站](WIRING.md#中轉站) — 僅定義介面（interface only），實作請自行提供
-- 🔌 [全機文件定位](WIRING.md#全機文件定位) — 推薦工具：DigUp（原作者試用中，用一支小 wrapper 包起來、掃描範圍由私人設定檔決定，兩者未公開；不是強依賴，規則其餘路由不靠它）
+- 🔌 [全機文件定位](WIRING.md#全機文件定位) — 推薦工具：可限制索引範圍、回傳來源路徑與索引時間的本機搜尋工具
+- 🔌 [公開網頁與社群查證](WIRING.md#公開網頁與社群查證) — 推薦工具：讀者自備可核對原文及失敗狀態的唯讀瀏覽器和搜尋工具
+- 🔌 [即時文件查詢](WIRING.md#即時文件查詢) — 推薦工具：讀者自備能查詢原文、回報版本和出處的唯讀文件服務
+- 🔌 [單一模型判讀](WIRING.md#單一模型判讀) — 推薦工具：自備可限制用途、資料去向和費用的本機判讀程式
 - 🔌 [多帳號與帳號判定](WIRING.md#多帳號與帳號判定) — 推薦工具：自己寫一支小 shell 函式庫
+- 🔌 [對話回顧的驗收與提示擷取](WIRING.md#對話回顧的驗收與提示擷取) — 推薦工具：自備可信的回顧主程式、合成測資與隔離執行環境
 - 🔌 [後端標記 CC_VENDOR](WIRING.md#後端標記-cc_vendor) — 推薦工具：自己的 shell launcher（原作者用一組 `ccp-*` 函式，未公開）
-- 🔌 [架構圖產生與審批](WIRING.md#架構圖產生與審批) — 推薦工具：SeeCode（計畫頁／回填頁）＋ Plannotator（瀏覽器審批）
-- 🔌 [瀏覽器自動化](WIRING.md#瀏覽器自動化) — 推薦工具：LCU MCP（工具名 `mcp__lcu__js`）；console、network、效能等診斷另用 chrome-devtools MCP
-- 🔌 [程式碼搜尋](WIRING.md#程式碼搜尋) — 推薦工具：semble（MinishLab/semble）
-- 🔌 [終端後端](WIRING.md#終端後端) — 推薦工具：Herdr
-- 🔌 [跨模型後端](WIRING.md#跨模型後端) — 推薦工具：Magpie 或 CLIProxyAPI（本機多模型代理端點，可選擇搭配 LiteLLM proxy）；第二意見席位用 Codex CLI 與 openai/codex-plugin-cc
+- 🔌 [控制列每週回顧](WIRING.md#控制列每週回顧) — 推薦工具：使用自己的事件來源與回饋紀錄，格式可對照 scripts/daily-local-control-bar.test.py 的合成範例。使用其他格式時，先自行轉接再啟用。這裡不附控制列、對話或回饋紀錄。
+- 🔌 [搜尋保護的設定檔位置](WIRING.md#搜尋保護的設定檔位置) — 推薦工具：使用隨附 hook 的位置清單，安裝前由讀者設定及驗證
+- 🔌 [架構圖產生與審批](WIRING.md#架構圖產生與審批) — 推薦工具：符合接線說明所列版本與收據格式的產圖及審批工具
+- 🔌 [瀏覽器自動化](WIRING.md#瀏覽器自動化) — 推薦工具：能回傳頁面證據、支援回合清理並相容既有 hook 介面的瀏覽器 MCP；診斷另接開發者工具
+- 🔌 [社群資料查證](WIRING.md#社群資料查證) — 推薦工具：自備能限制查詢範圍、核對報價和實扣的本機工具
+- 🔌 [程式碼搜尋](WIRING.md#程式碼搜尋) — 推薦工具：支援自然語言搜尋、按位置找相似程式及查詢 Markdown 的本機索引
+- 🔌 [終端後端](WIRING.md#終端後端) — 推薦工具：支援分窗、定址與回報工作區身分的終端工具
+- 🔌 [自主改善的執行環境與派工](WIRING.md#自主改善的執行環境與派工) — 推薦工具：讀者自備可計量、隔離、查停及回收的執行環境與派工工具
+- 🔌 [試用結案的專案紀錄](WIRING.md#試用結案的專案紀錄) — 推薦工具：讀者自備可查回紀錄、可檢查私人詞彙的本機決策帳本
+- 🔌 [跨模型後端](WIRING.md#跨模型後端) — 推薦工具：讀者信任、能核對模型和用量的本機代理；第二意見另接相容的 CLI
+- 🔌 [跨筆記矛盾檢查](WIRING.md#跨筆記矛盾檢查) — 推薦工具：自備明確限制資料範圍與用量、可拒絕傳送的本機 Python 接線
 - 🔌 [非官方內容抓取](WIRING.md#非官方內容抓取) — 僅定義介面（interface only），實作請自行提供
 - 🔌 [額度資料來源](WIRING.md#額度資料來源) — 僅定義介面（interface only），實作請自行提供
 
-## 完整目錄
+## 頂層目錄總覽
 
+- [`.claude-plugin/`](.claude-plugin/) — 1 個檔案；內含 `marketplace.json`
 - [`CHANGELOG.md`](CHANGELOG.md)
-- [`CLAUDE.md`](CLAUDE.md)
 - [`LICENSE`](LICENSE)
 - [`README.md`](README.md)
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 - [`WIRING.md`](WIRING.md)
-- [`agents/`](agents/) — 33 個檔案；內含 `advisor-seat.md`、`architecture-critic.md`、`architecture-critic.md.LICENSE`、`code-reviewer.md`、`code-reviewer.md.LICENSE`、`deep-explore.md`、`docs-lookup.md`、`docs-lookup.md.LICENSE`…（共 30 項）
-- [`cc-session-index/`](cc-session-index/) — 5 個檔案；內含 `LICENSE`、`README.md`、`README.zh-TW.md`、`ccsi`、`test_ccsi.py`
-- [`cc-skill-doctor/`](cc-skill-doctor/) — 2 個檔案；內含 `scripts/`
-- [`commands/`](commands/) — 67 個檔案；內含 `advisor-flow.svg`、`advisor.md`、`advisor.overview.md`、`aside.md`、`aside.md.LICENSE`、`daily-local.md`、`docs.md`、`docs.md.LICENSE`…（共 39 項）
-- [`compact-guard/`](compact-guard/) — 23 個檔案；內含 `README.md`、`bin/`、`docs/`、`package.json`、`src/`、`test/`
-- [`config/`](config/) — 1 個檔案；內含 `gpt-models.env`
-- [`examples/`](examples/) — 10 個檔案；內含 `friction/`、`memory/`、`tool-upgrade-notes/`、`trials/`、`wiki/`
-- [`folder-level/`](folder-level/) — 17 個檔案；內含 `.claude/`、`CLAUDE.md`
-- [`friction/`](friction/) — 1 個檔案；內含 `PROTOCOL.md`
-- [`hooks/`](hooks/) — 120 個檔案；內含 `T2-routing-gate.sh`、`T2-routing-gate.test.sh`、`agent-contract-gate-permit.sh`、`agent-contract-validator-gate.sh`、`agent-contract-validator-gate.test.sh`、`always-on-size-gate.py`、`always-on-size-gate.test.py`、`api-error-auto-continue.py`…（共 120 項）
-- [`install/`](install/) — 55 個檔案；內含 `cc-session-index/`、`compact-guard/`、`folder-level/`、`hooks/`、`output-styles/`、`workflows/`
-- [`model-routing.env`](model-routing.env)
-- [`openspec/`](openspec/) — 3 個檔案；內含 `specs/`
-- [`output-styles/`](output-styles/) — 1 個檔案；內含 `Explanatory.md`
-- [`references/`](references/) — 27 個檔案；內含 `claim-evidence-examples.md`、`codex-rescue.md`、`dispatch-and-verify-examples.md`、`effort-controls.md`、`failure-mode-taxonomy.md`、`final-gate-materiality.md`、`harness-model-sensitivity.md`、`ledger-lifecycle.md`…（共 19 項）
-- [`review-standards/`](review-standards/) — 36 個檔案；內含 `ai-generated-changes.md`、`architecture-proposal-lens.md`、`architecture-transformed-code-lens.md`、`catalog.md`、`change-integrity.md`、`code-review-quality.md`、`code-review-security.md`、`design-and-maintainability.md`…（共 36 項）
-- [`rules/`](rules/) — 14 個檔案；內含 `common/`、`typescript/`
-- [`scripts/`](scripts/) — 101 個檔案；內含 `advisor-extract-context.py`、`agent-contract-command/`、`agent-contract-validator.definition.test.sh`、`agent-contract-validator.diagnostics.test.sh`、`agent-contract-validator.frontmatter.test.sh`、`agent-contract-validator.mcp-tools.test.sh`、`agent-contract-validator.mjs`、`agent-contract-validator.name.test.sh`…（共 80 項）
-- [`settings.json`](settings.json)
-- [`skills/`](skills/) — 249 個檔案；內含 `INVENTORY.md`、`absorb-pack/`、`agent-authoring/`、`agent-dispatch/`、`align-intent/`、`auto-choice/`、`brainstorm/`、`caveman/`…（共 52 項）
-- [`social-info/`](social-info/) — 78 個檔案；內含 `scripts/`、`tests/`
-- [`workflows/`](workflows/) — 8 個檔案；內含 `best-of-n-implement.js`、`failure-mode-daily.sh`、`local-analysis-flow.svg`、`local-analysis.js`、`skill-changes-daily.sh`、`skillevaluator-weekly.sh`、`tests/`
+- [`library/`](library/) — 880 個檔案；內含 `CLAUDE.md`、`agents/`、`cc-session-index/`、`cc-skill-doctor/`、`commands/`、`compact-guard/`、`config/`、`examples/`…（共 22 項）
+- [`plugins/`](plugins/) — 249 個檔案；內含 `agent-qa/`、`align-intent/`、`always-on-size-gate/`、`api-error-auto-continue/`、`auto-choice/`、`brainstorm/`、`code-search-root-gate/`、`debugging/`…（共 35 項）

@@ -1,0 +1,716 @@
+#!/usr/bin/env bash
+# Threat model: this wrapper makes a contract-test receipt through a controlled runner for honest agents. It does not prove test quality, prevent direct filesystem writes, or authorize a test that was not discovered by the shared helper.
+# This wrapper uses literal helper output and a subprocess timeout. It recognises only allowlisted bash, Python, and Node test commands, and does not promise complete shell parsing.
+# Surface table: Locked = this wrapper, the shared helper, and hook fixtures; Editable = command/SKILL.md targets; Append-only = session receipt JSONL; Human-controlled = the disabled sentinel.
+# Locked lifecycle: bootstrap is the normal executable install; update edits this wrapper or its fixtures and invokes the fixture; recovery uses contract-test-gate.disabled and records the disabled decision on stderr.
+# Bypass table: a bare bash invocation does not write a receipt; a changed target mtime or size invalidates prior success; a symlink or FIFO receipt is rejected without opening it; helper failure is fail-open because this is a提示型 gate.
+# Session binding: one matching pending session may be inferred; multiple matches require CONTRACT_TEST_SESSION_ID or --session and never use mtime to guess.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+HELPER="${CONTRACT_TEST_HELPER:-$SCRIPT_DIR/contract-test-helper.sh}"
+RUNNER="${CONTRACT_TEST_RUNNER:-$SCRIPT_DIR/contract-test-run}"
+REPO_ROOT="${CONTRACT_TEST_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd -P)}"
+export CONTRACT_TEST_HELPER="$HELPER"
+export CONTRACT_TEST_RUNNER="$RUNNER"
+export CONTRACT_TEST_REPO_ROOT="$REPO_ROOT"
+exec python3 - "$@" <<'PY'
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+RUNS_DIR = os.path.expanduser(os.environ.get("CONTRACT_TEST_RUNS_DIR", "~/.claude/logs/contract-test-runs"))
+PENDING_DIR = os.path.expanduser(os.environ.get("CONTRACT_TEST_PENDING_DIR", "~/.claude/logs/contract-test-pending"))
+STATE_DIR = os.path.expanduser(os.environ.get("CONTRACT_TEST_STATE_DIR", "~/.claude/hooks/state"))
+DISABLED = os.path.expanduser(os.environ.get("CONTRACT_TEST_DISABLED_SENTINEL", os.path.join(STATE_DIR, "contract-test-gate.disabled")))
+CWD = os.environ.get("CONTRACT_TEST_CWD") or os.getcwd()
+SESSION = os.environ.get("CONTRACT_TEST_SESSION_ID") or os.environ.get("CONTRACT_TEST_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID") or ""
+HELPER = os.environ.get("CONTRACT_TEST_HELPER", "")
+RUNNER = os.environ.get("CONTRACT_TEST_RUNNER", "")
+TIMEOUT_VALUE = os.environ.get("CONTRACT_TEST_TIMEOUT_SECONDS") or os.environ.get("CONTRACT_TEST_TIMEOUT") or ""
+TOTAL_TIMEOUT_VALUE = os.environ.get("CONTRACT_TEST_TOTAL_TIMEOUT_SECONDS") or os.environ.get("CONTRACT_TEST_TOTAL_TIMEOUT") or ""
+
+
+def regular(path):
+  try:
+    value = os.lstat(path)
+  except OSError:
+    return False
+  return stat.S_ISREG(value.st_mode) and value.st_nlink == 1
+
+
+def open_regular(path):
+  descriptor = -1
+  try:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+      os.close(descriptor)
+      return -1
+    return descriptor
+  except OSError:
+    if descriptor >= 0:
+      try:
+        os.close(descriptor)
+      except OSError:
+        pass
+    return -1
+
+
+def private_directory(path):
+  try:
+    if os.path.lexists(path):
+      return os.path.isdir(path) and not os.path.islink(path)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return os.path.isdir(path) and not os.path.islink(path)
+  except OSError:
+    return False
+
+
+def session_key(value):
+  if re.fullmatch(r"[A-Za-z0-9._-]+", value or ""):
+    return value
+  return hashlib.sha256(value.encode()).hexdigest()[:24]
+
+
+def resolve(value, base=None):
+  expanded = os.path.expanduser(value)
+  if not os.path.isabs(expanded):
+    expanded = os.path.join(base or os.getcwd(), expanded)
+  return os.path.realpath(expanded)
+
+
+SUPPORTED_SUFFIXES = (".test.sh", ".test.py", ".test.mjs", ".test.js")
+TEAM_ROOT_PREFIX = ".claude-team-"
+REPO_ROOT = os.path.realpath(os.environ.get("CONTRACT_TEST_REPO_ROOT", os.getcwd()))
+BASH_COMMANDS = {"bash", "/bin/bash", "/usr/bin/bash"}
+PYTHON_COMMANDS = {"python3", "/usr/bin/python3"}
+NODE_COMMANDS = {"node", "/usr/bin/node"}
+
+
+def is_claude_root_name(name):
+  return name == ".claude" or (name.startswith(TEAM_ROOT_PREFIX) and len(name) > len(TEAM_ROOT_PREFIX))
+
+
+def claude_root(path):
+  parts = Path(path).parts
+  for index in range(len(parts) - 1, -1, -1):
+    if is_claude_root_name(parts[index]):
+      return os.path.join(*parts[:index + 1])
+  canonical = os.path.realpath(path)
+  if canonical != REPO_ROOT and not canonical.startswith(REPO_ROOT + os.sep):
+    return ""
+  if os.path.basename(path) == "SKILL.md":
+    for index in range(len(parts) - 1, -1, -1):
+      if parts[index] == "skills" and index > 0:
+        return os.path.join(*parts[:index])
+  if len(parts) > 1 and parts[-2] == "commands":
+    return os.path.join(*parts[:-2])
+  return ""
+
+
+def supported_test_file(path, root):
+  if not root or os.path.basename(path) == "":
+    return False
+  try:
+    metadata = os.lstat(path)
+  except OSError:
+    return False
+  if os.path.islink(path) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+    return False
+  canonical = os.path.realpath(path)
+  try:
+    relative = os.path.relpath(canonical, root)
+  except ValueError:
+    return False
+  if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+    return False
+  parts = Path(relative).parts
+  allowed = (
+    len(parts) >= 3 and parts[:2] == ("commands", "tests")
+  ) or (
+    len(parts) >= 2 and parts[0] == "evals"
+  ) or (
+    len(parts) >= 5 and parts[0] == "skills" and parts[2:4] == ("scripts", "tests")
+  ) or (
+    len(parts) >= 4 and parts[0] == "skills" and parts[2] == "evals"
+  )
+  command_python_test = (
+    len(parts) >= 3
+    and parts[:2] == ("commands", "tests")
+    and os.path.basename(path).startswith("test_")
+    and path.endswith(".py")
+  )
+  return allowed and (path.endswith(SUPPORTED_SUFFIXES) or command_python_test)
+
+
+def resolve_test(value, root):
+  expanded = os.path.expanduser(value)
+  if not os.path.isabs(expanded):
+    expanded = os.path.join(root, expanded)
+  lexical = os.path.abspath(os.path.normpath(expanded))
+  if not supported_test_file(lexical, root):
+    return ""
+  return os.path.realpath(lexical)
+
+
+def parse_test_command(value, root):
+  try:
+    lexer = shlex.shlex(value, posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    tokens = list(lexer)
+  except (ValueError, TypeError):
+    return []
+  if not tokens:
+    return []
+  segments = []
+  current = []
+  for token in tokens:
+    if token == "&&":
+      if not current:
+        return []
+      segments.append(current)
+      current = []
+    elif token in {"&", ";", "|", "||", ">", ">>", "<", "<<", "(", ")"}:
+      return []
+    else:
+      current.append(token)
+  if not current:
+    return []
+  segments.append(current)
+  specs = []
+  for segment in segments:
+    command = segment[0]
+    test_value = ""
+    node_test = False
+    if command in BASH_COMMANDS and len(segment) == 2 and segment[1].endswith(".test.sh"):
+      test_value = segment[1]
+      argv = ["bash"]
+    elif command in PYTHON_COMMANDS and len(segment) == 2 and segment[1].endswith(".py"):
+      test_value = segment[1]
+      argv = ["python3"]
+    elif command in NODE_COMMANDS and len(segment) == 2 and segment[1].endswith((".test.mjs", ".test.js")):
+      test_value = segment[1]
+      argv = ["node"]
+    elif command in NODE_COMMANDS and len(segment) == 3 and segment[1] == "--test" and segment[2].endswith((".test.mjs", ".test.js")):
+      test_value = segment[2]
+      argv = ["node", "--test"]
+      node_test = True
+    else:
+      return []
+    path = resolve_test(test_value, root)
+    if not path:
+      return []
+    specs.append({"path": path, "argv": argv + [path], "node_test": node_test})
+  return specs
+
+
+def direct_test_spec(path):
+  root = claude_root(path)
+  if not root or not supported_test_file(path, root):
+    return None
+  if path.endswith(".test.sh"):
+    argv = ["bash", path]
+  elif path.endswith(".py"):
+    argv = ["python3", path]
+  elif path.endswith((".test.mjs", ".test.js")):
+    argv = ["node", path]
+  else:
+    return None
+  return {"path": path, "argv": argv, "node_test": False}
+
+
+def display_command(spec):
+  return " ".join(shlex.quote(value) for value in spec["argv"])
+
+
+def ensure_deadline(deadline):
+  if deadline is not None and time.monotonic() >= deadline:
+    raise TimeoutError
+
+
+def file_stamp(path, deadline=None):
+  ensure_deadline(deadline)
+  descriptor = open_regular(path)
+  if descriptor < 0:
+    return None
+  try:
+    metadata = os.fstat(descriptor)
+    return metadata.st_mtime_ns, metadata.st_size
+  except OSError:
+    return None
+  finally:
+    os.close(descriptor)
+
+
+def pending_path(sid):
+  return os.path.join(PENDING_DIR, session_key(sid) + ".jsonl")
+
+
+def receipt_path(sid):
+  return os.path.join(RUNS_DIR, session_key(sid) + ".jsonl")
+
+
+def read_jsonl(path, deadline=None):
+  ensure_deadline(deadline)
+  if not os.path.lexists(path):
+    return []
+  descriptor = open_regular(path)
+  if descriptor < 0:
+    return None
+  try:
+    with os.fdopen(descriptor, encoding="utf-8") as source:
+      descriptor = -1
+      rows = []
+      for line in source:
+        ensure_deadline(deadline)
+        if not line.strip():
+          continue
+        value = json.loads(line)
+        if not isinstance(value, dict):
+          return None
+        rows.append(value)
+      ensure_deadline(deadline)
+      return rows
+  except TimeoutError:
+    raise
+  except (OSError, ValueError, TypeError, UnicodeError):
+    return None
+  finally:
+    if descriptor >= 0:
+      os.close(descriptor)
+
+
+def atomic_write_jsonl(path, rows):
+  parent = os.path.dirname(path)
+  if not private_directory(parent):
+    return False
+  if os.path.lexists(path) and not regular(path):
+    return False
+  temporary = None
+  try:
+    descriptor, temporary = tempfile.mkstemp(prefix=".contract-test-pending.", dir=parent)
+    os.fchmod(descriptor, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+      descriptor = -1
+      for row in rows:
+        target.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+      target.flush()
+      os.fsync(target.fileno())
+    os.replace(temporary, path)
+    temporary = None
+    return True
+  except OSError:
+    return False
+  finally:
+    if temporary:
+      try:
+        os.unlink(temporary)
+      except OSError:
+        pass
+
+
+def acquire_pending_lock(path, deadline=None):
+  parent = os.path.dirname(path)
+  if not private_directory(parent):
+    return -1
+  lock_path = path + ".lock"
+  if os.path.lexists(lock_path) and not regular(lock_path):
+    return -1
+  descriptor = -1
+  try:
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+      os.close(descriptor)
+      return -1
+    os.fchmod(descriptor, 0o600)
+    while True:
+      ensure_deadline(deadline)
+      try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return descriptor
+      except OSError as error:
+        if error.errno not in {errno.EACCES, errno.EAGAIN}:
+          os.close(descriptor)
+          return -1
+        remaining = deadline - time.monotonic() if deadline is not None else 0.01
+        if deadline is not None and remaining <= 0:
+          raise TimeoutError
+        time.sleep(min(0.01, remaining) if deadline is not None else 0.01)
+  except TimeoutError:
+    if descriptor >= 0:
+      os.close(descriptor)
+    raise
+  except OSError:
+    if descriptor >= 0:
+      os.close(descriptor)
+    return -1
+
+
+def release_pending_lock(descriptor):
+  if descriptor < 0:
+    return
+  try:
+    fcntl.flock(descriptor, fcntl.LOCK_UN)
+  except OSError:
+    pass
+  try:
+    os.close(descriptor)
+  except OSError:
+    pass
+
+
+def append_receipt(path, row):
+  parent = os.path.dirname(path)
+  if not private_directory(parent):
+    return False
+  if os.path.lexists(path):
+    if not regular(path):
+      return False
+  flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+  flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+  descriptor = -1
+  try:
+    descriptor = os.open(path, flags, 0o600)
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+      return False
+    os.fchmod(descriptor, 0o600)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as target:
+      descriptor = -1
+      target.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+      target.flush()
+      os.fsync(target.fileno())
+    return True
+  except OSError:
+    return False
+  finally:
+    if descriptor >= 0:
+      try:
+        os.close(descriptor)
+      except OSError:
+        pass
+
+
+def tests_from_helper(target, root, deadline=None):
+  ensure_deadline(deadline)
+  if not HELPER or not os.path.isfile(HELPER) or not os.access(HELPER, os.X_OK):
+    print("[contract-test-receipt-gate] contract-test helper failed; allowing edit.", file=sys.stderr)
+    return []
+  try:
+    process = subprocess.Popen(
+      [HELPER, target],
+      cwd=CWD,
+      stdout=subprocess.PIPE,
+      stderr=subprocess.STDOUT,
+      text=True,
+      encoding="utf-8",
+      errors="replace",
+      start_new_session=True,
+    )
+    try:
+      remaining = deadline - time.monotonic() if deadline is not None else None
+      if remaining is not None and remaining <= 0:
+        raise subprocess.TimeoutExpired(process.args, remaining)
+      output, _ = process.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired as error:
+      output = (error.output or "") if isinstance(error.output, str) else (error.output or b"").decode("utf-8", "replace")
+      trailing = terminate_process(process)
+      if trailing:
+        output += trailing
+      print("[contract-test-receipt-gate] contract-test helper timed out; allowing edit.", file=sys.stderr)
+      return []
+  except (OSError, subprocess.SubprocessError):
+    print("[contract-test-receipt-gate] contract-test helper failed; allowing edit.", file=sys.stderr)
+    return []
+  if process.returncode != 0:
+    print("[contract-test-receipt-gate] contract-test helper failed; allowing edit.", file=sys.stderr)
+    return []
+  found = []
+  for line in output.splitlines():
+    ensure_deadline(deadline)
+    for spec in parse_test_command(line, root):
+      if spec["path"] not in {item["path"] for item in found}:
+        found.append(spec)
+  return found
+
+
+def pending_sessions_for(target, test, deadline=None):
+  ensure_deadline(deadline)
+  if not private_directory(PENDING_DIR):
+    return []
+  try:
+    candidates = sorted(Path(PENDING_DIR).glob("*.jsonl"), key=lambda path: str(path))
+  except OSError:
+    return []
+  matches = []
+  for candidate in candidates:
+    ensure_deadline(deadline)
+    rows = read_jsonl(str(candidate), deadline)
+    if rows is None:
+      continue
+    for row in rows:
+      ensure_deadline(deadline)
+      row_target = str(row.get("target_path", ""))
+      test_paths = row.get("test_paths", [])
+      if not isinstance(test_paths, list):
+        test_paths = []
+      if row_target != target and test not in {str(value) for value in test_paths}:
+        continue
+      sid = row.get("session_id")
+      sid = sid if isinstance(sid, str) and sid else candidate.stem
+      if sid not in matches:
+        matches.append(sid)
+  return matches
+
+
+def pending_target_for(sid, test, deadline=None):
+  rows = read_jsonl(pending_path(sid), deadline)
+  if rows is None:
+    return ""
+  for row in reversed(rows):
+    ensure_deadline(deadline)
+    test_paths = row.get("test_paths", [])
+    if isinstance(test_paths, list) and test in {str(value) for value in test_paths}:
+      target = row.get("target_path")
+      if isinstance(target, str) and target:
+        return target
+  return ""
+
+
+def terminate_process(process):
+  try:
+    os.killpg(process.pid, signal.SIGTERM)
+  except OSError:
+    try:
+      process.terminate()
+    except OSError:
+      pass
+  try:
+    process.wait(timeout=0.2)
+  except subprocess.TimeoutExpired:
+    try:
+      os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+      try:
+        process.kill()
+      except OSError:
+        pass
+    try:
+      process.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+      pass
+  for stream in (process.stdout, process.stderr):
+    if stream is not None:
+      try:
+        stream.close()
+      except OSError:
+        pass
+  return ""
+
+
+def run_test(spec, target, target_stamp, receipt, timeout_seconds, deadline=None):
+  test = spec["path"]
+  started = time.monotonic()
+  output = ""
+  timed_out = False
+  return_code = None
+  effective_timeout = timeout_seconds
+  try:
+    test_stamp = file_stamp(test, deadline)
+    if deadline is not None:
+      remaining = max(0.0, deadline - started)
+      effective_timeout = remaining if effective_timeout is None else min(effective_timeout, remaining)
+    if effective_timeout is not None and effective_timeout <= 0:
+      timed_out = True
+    else:
+      process = subprocess.Popen(
+        spec["argv"],
+        cwd=CWD,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+      )
+      try:
+        output, _ = process.communicate(timeout=effective_timeout)
+        return_code = process.returncode
+      except subprocess.TimeoutExpired as error:
+        timed_out = True
+        output = (error.output or "") if isinstance(error.output, str) else (error.output or b"").decode("utf-8", "replace")
+        trailing = terminate_process(process)
+        if trailing:
+          output += trailing
+  except TimeoutError:
+    timed_out = True
+    test_stamp = None
+  except (OSError, ValueError) as error:
+    output = str(error)
+    return_code = 127
+    test_stamp = file_stamp(test) if regular(test) else None
+  elapsed = round(time.monotonic() - started, 3)
+  row = {
+    "schema": "contract-test-receipt-v1",
+    "session_id": SESSION,
+    "test_path": test,
+    "target_path": target,
+    "target_mtime_ns": target_stamp[0] if target_stamp else None,
+    "target_size": target_stamp[1] if target_stamp else None,
+    "test_mtime_ns": test_stamp[0] if test_stamp else None,
+    "test_size": test_stamp[1] if test_stamp else None,
+    "exit": "timeout" if timed_out else return_code,
+    "exit_code": None if timed_out else return_code,
+    "timeout": timed_out,
+    "status": "timeout" if timed_out else ("passed" if return_code == 0 else "failed"),
+    "seconds": elapsed,
+    "duration_seconds": elapsed,
+    "runner": "posttooluse" if timeout_seconds is not None else "wrapper",
+    "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+  }
+  if not append_receipt(receipt, row):
+    print("[contract-test-receipt-gate] receipt write rejected; the receipt path must be a regular file.", file=sys.stderr)
+  if timed_out:
+    display_timeout = effective_timeout if effective_timeout is not None else 0.0
+    print(f"[contract-test-receipt-gate] test timed out after {display_timeout:g}s: {test}", file=sys.stderr)
+    recovery_runner = RUNNER or os.path.expanduser("~/.claude/scripts/contract-test-run")
+    recovery = " ".join(shlex.quote(value) for value in (recovery_runner, "--session", SESSION, target))
+    print(
+      f"[contract-test-receipt-gate] 改跑 wrapper：{recovery}（可設 CONTRACT_TEST_TIMEOUT_SECONDS 與 CONTRACT_TEST_TOTAL_TIMEOUT_SECONDS 放寬時限）",
+      file=sys.stderr,
+    )
+  elif return_code != 0:
+    print(f"[contract-test-receipt-gate] test failed (exit {return_code}): {test}", file=sys.stderr)
+    lines = output.splitlines()
+    tail = lines[-40:] if lines else ["(no test output)"]
+    for line in tail:
+      print(line, file=sys.stderr)
+  return return_code == 0 and not timed_out
+
+
+def parse_timeout(value, default):
+  try:
+    seconds = float(value) if value else default
+  except ValueError:
+    seconds = default
+  return max(0.001, seconds)
+
+
+def main():
+  global SESSION
+  entry_started = time.monotonic()
+  # 手動 wrapper 預設放寬至 120s 容納較長整合測試；PostToolUse hook 仍顯式傳 30s 維持快速。
+  total_seconds = parse_timeout(TOTAL_TIMEOUT_VALUE, 120.0)
+  deadline = entry_started + total_seconds
+  args = sys.argv[1:]
+  explicit_session = ""
+  if len(args) == 1 and args[0]:
+    path_argument = args[0]
+  elif len(args) == 3 and args[0] in {"--session", "-s"} and args[1] and args[2]:
+    explicit_session = args[1]
+    path_argument = args[2]
+  else:
+    print("usage: contract-test-run [--session <session-id>] <path>", file=sys.stderr)
+    return 2
+  if explicit_session:
+    SESSION = explicit_session
+  if os.path.lexists(DISABLED):
+    print(f"contract-test-receipt-gate disabled by {DISABLED}; allowing run.", file=sys.stderr)
+    return 0
+  try:
+    ensure_deadline(deadline)
+    argument = resolve(path_argument, CWD)
+    direct_spec = direct_test_spec(argument)
+    direct_test = direct_spec is not None
+    target_value = os.environ.get("CONTRACT_TEST_TARGET_PATH", "")
+    target = resolve(target_value or argument, CWD)
+    ambiguous_session = False
+    if direct_test and not target_value and not SESSION:
+      matches = pending_sessions_for(argument, argument, deadline)
+      if len(matches) == 1:
+        SESSION = matches[0]
+      elif len(matches) > 1:
+        ambiguous_session = True
+    if direct_test and not target_value and SESSION:
+      pending_target = pending_target_for(SESSION, argument, deadline)
+      if pending_target:
+        target = resolve(pending_target, CWD)
+    root = claude_root(target)
+    tests = [direct_spec] if direct_spec is not None else tests_from_helper(target, root, deadline)
+    ensure_deadline(deadline)
+    if not tests:
+      return 0
+    if not SESSION:
+      matches = pending_sessions_for(target, tests[0]["path"], deadline)
+      if len(matches) == 1:
+        SESSION = matches[0]
+      elif len(matches) > 1:
+        ambiguous_session = True
+    if not SESSION:
+      if ambiguous_session:
+        print("[contract-test-receipt-gate] multiple pending sessions match this path; set CONTRACT_TEST_SESSION_ID or use --session <session-id>.", file=sys.stderr)
+      else:
+        print("[contract-test-receipt-gate] session id unavailable; refusing to run without a receipt (set CONTRACT_TEST_SESSION_ID or CLAUDE_CODE_SESSION_ID, or pass --session).", file=sys.stderr)
+      return 2
+    target_stamp = file_stamp(target, deadline)
+    if target_stamp is None:
+      print(f"[contract-test-receipt-gate] target is not a regular file; allowing run without a receipt: {target}", file=sys.stderr)
+      return 0
+    timeout_seconds = parse_timeout(TIMEOUT_VALUE, 120.0)
+    pending = pending_path(SESSION)
+    lock_descriptor = acquire_pending_lock(pending, deadline)
+    if lock_descriptor < 0:
+      print("[contract-test-receipt-gate] pending state lock unavailable; continuing without blocking the edit.", file=sys.stderr)
+    else:
+      try:
+        rows = read_jsonl(pending, deadline)
+        if rows is None:
+          print("[contract-test-receipt-gate] pending state unreadable; preserving the existing obligation.", file=sys.stderr)
+          return 1
+        rows = [row for row in rows if str(row.get("target_path", "")) != target]
+        rows.append({
+          "schema": "contract-test-pending-v1",
+          "session_id": SESSION,
+          "target_path": target,
+          "file_path": target,
+          "target_mtime_ns": target_stamp[0],
+          "target_size": target_stamp[1],
+          "test_paths": [spec["path"] for spec in tests],
+          "commands": [display_command(spec) for spec in tests],
+          "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        })
+        ensure_deadline(deadline)
+        if not atomic_write_jsonl(pending, rows):
+          print("[contract-test-receipt-gate] pending state write rejected; continuing without blocking the edit.", file=sys.stderr)
+      finally:
+        release_pending_lock(lock_descriptor)
+    receipt = receipt_path(SESSION)
+    passed = True
+    for spec in tests:
+      stamp = file_stamp(target, deadline)
+      passed = run_test(spec, target, stamp, receipt, timeout_seconds, deadline) and passed
+    return 0 if passed else 1
+  except TimeoutError:
+    print("[contract-test-receipt-gate] total timeout reached before contract tests completed; allowing edit.", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())
+PY

@@ -6,6 +6,10 @@ Unless listed below, the contents of this repository are licensed under the MIT 
 
 - `skills/mutation-testing` contains Business Source License 1.1 material and is NOT covered by the MIT License of this repository. License text: `skills/mutation-testing/LICENSE-BUSL-1.1.txt`. Upstreams: hughescr/claude-code-config (https://github.com/hughescr/claude-code-config), otomatty/zedi (https://github.com/otomatty/zedi), snava10/alist (https://github.com/snava10/alist).
 
+## Shared upstream terms
+
+For to-questionnaire, see the [local copy of the mattpocock/skills MIT license](/skills/to-questionnaire/LICENSE). The upstream entry below lists the other copies.
+
 ## Upstream items
 
 ### Agent-Skills-for-Context-Engineering
@@ -101,6 +105,15 @@ Unless listed below, the contents of this repository are licensed under the MIT 
 - Modified files carry a modification notice at the top of the file.
 - Modified files without an in-file notice (no comment syntax or not text): `skills/skill-creator/skill-creator-flow.svg`
 
+### cursor/plugins pstack
+
+- Source: https://github.com/cursor/plugins/tree/bf0c7cd80abdbf7fe47b634978a7d1b4071f71a7/pstack/skills/sharpen
+- License: MIT
+- Copyright holder: Lauren Tan
+- Modified: yes
+- Paths: `skills/sharpen`
+- License text: `skills/sharpen/LICENSE`
+
 ### dzhng/skills
 
 - Source: https://github.com/dzhng/skills/tree/main/skills/engineering/audit-choices
@@ -152,7 +165,7 @@ Unless listed below, the contents of this repository are licensed under the MIT 
 - Copyright holder: Matt Pocock
 - Modified: yes
 - Paths: `commands/pr-review.md`, `commands/wait-what.md`, `skills/caveman`, `skills/debugging`, `skills/domain-modeling`, `skills/grill-me`, `skills/implement`, `skills/prototype`, `skills/resolving-merge-conflicts`, `skills/tdd`, `skills/to-questionnaire`, `skills/to-spec`, `skills/to-tickets`, `skills/wayfinder`, `skills/wizard`, `skills/write-pr-description`, `skills/zoom-out`
-- License text: `commands/pr-review.md.LICENSE-mattpocock-skills`, `commands/wait-what.md.LICENSE-mattpocock-skills`, `skills/caveman/LICENSE`, `skills/debugging/LICENSE-mattpocock-skills`, `skills/domain-modeling/LICENSE`, `skills/grill-me/LICENSE-mattpocock-skills`, `skills/implement/LICENSE`, `skills/prototype/LICENSE`, `skills/resolving-merge-conflicts/LICENSE`, `skills/tdd/LICENSE`, `skills/to-questionnaire/LICENSE`, `skills/to-spec/LICENSE`, `skills/to-tickets/LICENSE`, `skills/wayfinder/LICENSE`, `skills/wizard/LICENSE`, `skills/write-pr-description/LICENSE-mattpocock-skills`, `skills/zoom-out/LICENSE`
+- License text: `commands/pr-review.md.LICENSE-mattpocock-skills`, `commands/wait-what.md.LICENSE-mattpocock-skills`, `skills/caveman/LICENSE`, `skills/debugging/LICENSE-mattpocock-skills`, `skills/domain-modeling/LICENSE`, `skills/grill-me/LICENSE-mattpocock-skills`, `skills/implement/LICENSE`, `skills/prototype/LICENSE`, `skills/resolving-merge-conflicts/LICENSE-mattpocock-skills`, `skills/tdd/LICENSE`, `skills/to-questionnaire/LICENSE`, `skills/to-spec/LICENSE`, `skills/to-tickets/LICENSE`, `skills/wayfinder/LICENSE`, `skills/wizard/LICENSE`, `skills/write-pr-description/LICENSE-mattpocock-skills`, `skills/zoom-out/LICENSE`
 
 ### obra/superpowers
 

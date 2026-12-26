@@ -1,0 +1,9 @@
+{
+  "name": "code-search-root-gate",
+  "version": "0.1.0",
+  "description": "這支 hook 會在 Bash 搜尋範圍過大時提醒你縮小目錄，避免掃進歷史對話或讀到會讓搜尋卡住的具名管道。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

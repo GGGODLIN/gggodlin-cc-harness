@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__semble__search|mcp__semble__find_related",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/semble-root-block.py\"",
+            "timeout": 10,
+            "statusMessage": "檢查 semble MCP 是否指向聚合根目錄..."
+          }
+        ]
+      }
+    ]
+  }
+}

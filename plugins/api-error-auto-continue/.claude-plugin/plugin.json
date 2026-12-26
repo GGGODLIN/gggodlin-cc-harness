@@ -1,0 +1,9 @@
+{
+  "name": "api-error-auto-continue",
+  "version": "0.1.0",
+  "description": "互動 session 因可重試的 API 錯誤中斷時，要人回來手動打「繼續」；這支 hook 透過終端後端在原 pane 代打接續句。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

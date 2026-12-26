@@ -1,0 +1,9 @@
+{
+  "name": "sem-plan-blast-radius",
+  "version": "0.1.0",
+  "description": "實作計畫要改的既有檔，影響範圍常被低估；這支 hook 在 tasks 檔落檔時用 sem 算出受影響的呼叫端並提醒。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

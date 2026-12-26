@@ -1,0 +1,9 @@
+{
+  "name": "sharpen",
+  "version": "0.1.0",
+  "description": "先唯讀查第一手材料再回來對齊，把簡短需求加深而非改大。Use when /sharpen、被 to-spec/research-before-answer 叫用，或分析除錯開工只有一兩句且尚未查證時（先提議、同意才跑）。Do not use for 確認理解（align-intent）、逐題拷問（grill-me）、未定形發散（brainstorm）或已給完整需求。",
+  "author": {
+    "name": "Harness maintainers"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/sem-plan-blast-radius.sh\"",
+            "timeout": 10,
+            "statusMessage": "sem blast radius（plan 落檔）..."
+          }
+        ]
+      }
+    ]
+  }
+}
