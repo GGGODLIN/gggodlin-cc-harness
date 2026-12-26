@@ -3,7 +3,7 @@ name: tdd
 description: "Use when the current implement batch explicitly selected tdd and has required tests, or the user explicitly asks for test-first / red-green / 先寫測試 outside a batch selected regression-closeout. Do not use for regression-closeout batches, including their late regression tests; use their selected recipe and standalone test-quality references instead. Do not use for test-suite auditing (mutation-testing) or trivial code / prose with approved test waivers."
 upstream: mattpocock/skills
 upstream-path: skills/engineering/tdd/SKILL.md
-upstream-pinned: 5beb35b040e3de97e54fa9e386d7e42d15c295c2
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 <!-- 本檔在契約測試底下：node ~/.claude/skills/implement/scripts/tests/testing-mode-contract.test.mjs -->
@@ -25,6 +25,7 @@ upstream-pinned: 5beb35b040e3de97e54fa9e386d7e42d15c295c2
 - **Secret-echoing assertions** — 測環境隔離／遮罩禁拿真環境 secret 或會傾印全文的容器斷言（`assertNotIn(secret, full_output)`）；改用假值＋短訊息布林斷言（`assertFalse(fake_secret in full_output, "...")`），見 [tests.md](tests.md)。
 - **Vacuous negative or invariance assertions** — 斷言字串／呼叫不存在或集合未變（`not.toContain`、`not.toHaveBeenCalledWith`、`assertIsNone`、`! grep`）前必先 pre-seed 受保護狀態，並用同一 matcher 配正向對照組證明斷言能失敗，見 [tests.md](tests.md)。
 - **Hollow read or envelope-only assertions** — 讀取／列表查詢禁只斷言外層狀態、長度或存在性（`res.status === "ok"`、`toHaveLength(1)`、`toBeDefined()`、`first().toBeVisible()`），必驗回傳項目的具體領域欄位，防 `[{}]` 或空列假綠，見 [tests.md](tests.md)。
+- **Mock drift** — 邊界替身回傳、拋出或寫入真實依賴不會有的東西，測試就會對著不存在的行為轉綠。寫替身前先在專案與套件裡搜出真實依賴怎麼成功、怎麼失敗的來源（文件、SDK 原始碼、錄下的真實回應、契約測試；只有 `status: string` 這種寬鬆型別不算），在測試旁註明出處。搜過仍沒有才寫「假設」，並列出搜過的位置。
 - **Swallowed mid-script failures in shell checks** — shell 檢查禁裸 `;` 串檢或未開 `set -euo pipefail` 把 runner pipe 進 `tail`/`head`/`cat`；必開 `set -euo pipefail` 或累積 `FAIL` 計數器，見 [tests.md](tests.md)。
 - **Masked secondary invariant in property tests (`return true` on violation)** — 多不變量 `fc.property` 內任何次要不變量違規必回 `false`，禁回 `true` 靜默關閉檢查，見 [tests.md](tests.md)。
 - **Speculative horizontal slicing** — 禁在實作前替票單未同意的行為預寫整套臆測測試；按 `to-spec`/`to-tickets` 已核准驗收清單一次寫齊是下方的有界驗收批次（非本反模式），實作中新發現的案例於批次後逐條補紅綠。

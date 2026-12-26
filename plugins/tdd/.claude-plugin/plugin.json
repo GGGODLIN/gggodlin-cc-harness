@@ -1,6 +1,6 @@
 {
   "name": "tdd",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Use when the current implement batch explicitly selected tdd and has required tests, or the user explicitly asks for test-first / red-green / 先寫測試 outside a batch selected regression-closeout. Do not use for regression-closeout batches, including their late regression tests; use their selected recipe and standalone test-quality references instead. Do not use for test-suite auditing (mutation-testing) or trivial code / prose with approved test waivers.",
   "author": {
     "name": "Harness maintainers"

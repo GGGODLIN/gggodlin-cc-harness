@@ -1,9 +1,8 @@
-import { createReadStream } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { createInterface } from "node:readline";
 import { redactSecrets } from "./text.mjs";
+import { readLinesBefore } from "./transcript.mjs";
 
 // 固定標準槽位（2026-10-13）：原生補回與恢復包都只看「最近」，大量讀資料時評分標準會被擠出 context
 // 因此讓 agent 用 📌 宣告一份檔，之後每次壓縮都補回；沒宣告又壓得太快就提醒它寫。
@@ -60,10 +59,9 @@ export const findAnchorSignals = (lines) => {
   return { pin, autoCompactions };
 };
 
-export const scanTranscriptFile = async (transcriptPath) => {
-  const lines = createInterface({ input: createReadStream(transcriptPath, { encoding: "utf8" }), crlfDelay: Infinity });
+export const scanTranscriptFile = async (transcriptPath, deadline) => {
   const collected = [];
-  for await (const line of lines) {
+  for await (const line of readLinesBefore(transcriptPath, deadline)) {
     if (line.includes("compact_boundary") || line.includes("📌")) {
       collected.push(line);
     }
@@ -171,13 +169,20 @@ export const renderAnchorBlock = ({ pin, content, gapMinutes, fastMinutes = DEFA
   return null;
 };
 
-export const buildAnchorBlock = async ({ checkpoint, env = {}, home = homedir() }) => {
+// 只在掃描逾時用：少了標準卻不說，agent 會以為自己還記得。
+export const UNSCANNED_ANCHOR = Object.freeze({
+  kind: "scan_timeout",
+  text: "FIXED STANDARD\n對話檔太大，這次來不及找 📌 固定標準，沒有補回。如果你宣告過，請自己重讀那個檔再繼續。",
+  characters: 0
+});
+
+export const buildAnchorBlock = async ({ checkpoint, env = {}, home = homedir(), deadline }) => {
   if (env.COMPACT_GUARD_ANCHOR_DISABLE === "1" || typeof checkpoint?.transcriptPath !== "string") {
     return null;
   }
   const parsedMinutes = Number(env.COMPACT_GUARD_FAST_MINUTES);
   const fastMinutes = Number.isFinite(parsedMinutes) && parsedMinutes > 0 ? parsedMinutes : DEFAULT_FAST_MINUTES;
-  const signals = await scanTranscriptFile(checkpoint.transcriptPath);
+  const signals = await scanTranscriptFile(checkpoint.transcriptPath, deadline);
   const content = signals.pin ? await readPinnedFile(signals.pin, home) : null;
   const gapMinutes = lastAutoGapMinutes({ ...signals, trigger: checkpoint.trigger, capturedAt: checkpoint.capturedAt });
   return renderAnchorBlock({ pin: signals.pin, content, gapMinutes, fastMinutes });

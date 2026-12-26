@@ -2,6 +2,25 @@
 
 公開版 harness 的變更紀錄。每一節對應一次發布；「Unreleased」是已整備、尚未推上公開 repo 的候選。只記對讀者有意義的變動，不逐檔列 diff。
 
+## 2026-12-26.2
+
+### 新增
+- **共用的對話清單模組**：新增 `library/scripts/lib/ccsi_transcripts.py`。收尾歸屬、回傳量稽核、輸出長度與兩支 hook 延遲腳本改由 `ccsi` 列出對話檔。**升級前請先安裝同版附帶的 `library/cc-session-index`**，沒有 `ccsi` 時這 5 支會直接報錯，不會改為自行掃描。
+
+### 變更
+- **`pipestatus-zsh-gate` 減少誤擋**：測試名稱只出現在搜尋樣式或純文字裡、失敗碼已累加並以它結束、內層 shell 已開 `set -e` 時不再攔下；`測試; echo "exit=$?"` 照舊攔。
+- **`/pr-review`**：審查工作樹改為複製 `node_modules`，不再建立捷徑，避免套件工具清掉原資料夾。
+- **`/review-spec`**：第 3 級席位由使用者選單席或配對；需求定價軸在使用者沒回覆時會繼續等，不自動開跑。
+- **`compact-guard`**：保留 agent 忙碌時送出的使用者訊息，支援 Codex 0.177 起的新紀錄格式；補回內容總長控制在 Claude Code 內嵌上限內，並趕在 hook 逾時前送出。
+- **`ccsi`**：可從設定檔加入額外的對話來源、列出已索引的對話檔，並收錄 agent 忙碌時送出的提問；只掃到部分資料時會明說。
+- **`agent-dispatch`**：審查席有自己的一份 `node_modules`；監看逾時時回報仍在執行，不寫成未驗證。
+- **`github-repo-research`**：聊天只給簡短結論，完整報告另存副檔。
+- **直譯器路徑**：`read-image-shrink` 等 hook 的註冊改用 `python3`，不再寫死 Homebrew 路徑。
+
+### 移除
+- **`repeat-verify-reminder` 的失敗重跑提醒**：試用 3 次有 2 次其實是在等外部狀態，不再註冊 `PostToolUseFailure`。手動安裝的人請移除該條；成功後原樣重跑的提醒保留。
+- **退役項目**：移除 `library/skills/handoff-impl`（改用 `agent-dispatch`）、`library/agents/semble-search.md` 與 `library/rules/common/performance.md`。
+
 ## 2026-12-26
 
 ### 新增

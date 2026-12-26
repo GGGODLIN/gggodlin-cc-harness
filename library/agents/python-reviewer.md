@@ -32,8 +32,10 @@ mypy .                                     # Type checking
 ruff check .                               # Fast linting
 black --check .                            # Format check
 bandit -r .                                # Security scan
-pytest --cov=app --cov-report=term-missing # Test coverage
+pytest <≤3 related test files> --cov=app --cov-report=term-missing # Coverage for the changed area
 ```
+
+On M5 the heavy-task gate denies the full suite and more than three listed test files; report that the full suite still needs to run instead of running it, so main can offload it through `cloud-sandbox`.
 
 ## Review Output Format
 

@@ -14,7 +14,7 @@
           "metric": "size",
           "unit": "KB",
           "operator": ">",
-          "value": 100
+          "value": 120
         }
       ],
       "action": "索引下放：主檔保留 H2 與索引欄位，長段搬到 active/",
@@ -290,7 +290,7 @@
       ],
       "action": "提醒搬到 handoffs/archive/，不刪",
       "retirement": "保留歷史單據，搬遷可逆且不自動執行",
-      "owner": "handoff-impl"
+      "owner": "handoff-impl（2026-12-22 退役，單據保留）"
     },
     {
       "path": "~/.claude/logs/contract-test-runs/*.jsonl",

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from collections import OrderedDict
 from datetime import datetime, timezone
+from itertools import islice
+import ast
 import json
 import os
 import re
@@ -8,7 +10,11 @@ import stat
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from ccsi_transcripts import CcsiError, dedupe_codex_rollouts, list_transcripts
 
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 BASH_WRITE_PREFILTER = (">", "tee", "sed", "cp", "mv", "--out", "open(", ".write(", "write_text", "write_bytes")
@@ -26,6 +32,14 @@ PYTHON_WRITE_PATTERNS = (
   re.compile(r"open\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][wa]"),
   re.compile(r"Path\(\s*['\"]([^'\"]+)['\"]\s*\)\.(?:write_text|write_bytes|open\(\s*['\"][wa])"),
 )
+# 路徑在變數、迴圈或函式參數裡時，靠語法樹回推；只做常見寫法，讀 argv、設定檔或動態列目錄得來的路徑推不出來
+PYTHON_WRITE_HINTS = ("open(", "write_text", "write_bytes")
+PYTHON_COPY_CALLS = frozenset({
+  ("os", "replace"), ("os", "rename"), ("shutil", "move"), ("shutil", "copy"), ("shutil", "copy2"), ("shutil", "copyfile"),
+})
+MAX_PYTHON_SOURCE_CHARS = 200_000
+MAX_PYTHON_PATHS = 400
+MAX_PYTHON_STEPS = 20_000
 _GIT_UNESCAPE_MAP = {
   "a": b"\a",
   "b": b"\b",
@@ -48,8 +62,8 @@ SHARED_BASENAMES = ("friction-log.md",)
 # claude.ai 同步輪搬進來的 vendor skill 副本，不是自撰內容，收進歷史只會每輪同步再報一次
 VENDOR_MANAGED_PREFIXES = ("skills/.trash/", "skills/synced/")
 BASH_PATH_TOKEN = re.compile(r"(?:~|/Users/[A-Za-z0-9_.-]+)(?:/[^\s'\"`;|<>()&]+)+")
-PROJECTS_DIR = Path(os.environ.get("CLOSEOUT_PROJECTS_DIR", str(Path.home() / ".claude" / "projects"))).expanduser()
-CODEX_SESSIONS = Path(os.environ.get("CLOSEOUT_CODEX_SESSIONS", str(Path.home() / ".codex" / "sessions"))).expanduser()
+PROJECTS_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser() / "projects"
+CODEX_SESSIONS = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser() / "sessions"
 
 
 def safe_resolve(path):
@@ -690,7 +704,227 @@ def _extract_python_writes(text):
   for pattern in PYTHON_WRITE_PATTERNS:
     for match in pattern.finditer(text):
       targets.append(match.group(1))
+  if len(text) <= MAX_PYTHON_SOURCE_CHARS and any(hint in text for hint in PYTHON_WRITE_HINTS):
+    targets.extend(path for path in _PythonWritePaths(text).targets() if path not in targets)
   return targets
+
+
+class _PythonWritePaths:
+  """從 Python 原始碼回推「會寫哪些檔」，只供歸屬候選，不是直譯器。
+
+  已知會不準、刻意不追：同名變數不分函式與先後一起算；成對迴圈的變數各自展開，組合超過 MAX_PYTHON_PATHS 會漏；
+  只有搬移或複製、同段沒有 open／write_text 的腳本不看。多列只會讓檔案留給 /git-closeout，漏列等同沒有這個功能時。
+  """
+
+  def __init__(self, source):
+    self.bindings = {}
+    self.resolving = set()
+    self.expanding = set()
+    self.cache = {}
+    self.steps = 0
+    try:
+      with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        self.nodes = list(ast.walk(ast.parse(source)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+      self.nodes = []
+      return
+    functions = {}
+    for node in self.nodes:
+      if isinstance(node, ast.Assign):
+        for target in node.targets:
+          self._bind(target, node.value)
+      elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        self._bind(node.target, node.value)
+      elif isinstance(node, (ast.For, ast.comprehension)):
+        self._bind_each(node.target, node.iter, ())
+      elif isinstance(node, ast.FunctionDef):
+        functions[node.name] = node.args.posonlyargs + node.args.args
+    for node in self.nodes:
+      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in functions:
+        params = functions[node.func.id]
+        for param, value in zip(params, node.args):
+          self.bindings.setdefault(param.arg, []).append(("value", value, ()))
+        for keyword in node.keywords:
+          if any(param.arg == keyword.arg for param in params):
+            self.bindings.setdefault(keyword.arg, []).append(("value", keyword.value, ()))
+
+  def _bind(self, target, value):
+    if isinstance(target, ast.Name):
+      self.bindings.setdefault(target.id, []).append(("value", value, ()))
+    elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts):
+      for sub_target, sub_value in zip(target.elts, value.elts):
+        self._bind(sub_target, sub_value)
+
+  def _bind_each(self, target, iterable, index_path):
+    if isinstance(target, ast.Name):
+      self.bindings.setdefault(target.id, []).append(("each", iterable, index_path))
+    elif isinstance(target, (ast.Tuple, ast.List)):
+      for index, sub_target in enumerate(target.elts):
+        self._bind_each(sub_target, iterable, index_path + (index,))
+
+  def _spent(self):
+    # 用完額度就不再往下展開，但保留已經找到的路徑
+    self.steps += 1
+    return self.steps > MAX_PYTHON_STEPS
+
+  def _elements(self, node, depth=0):
+    if self._spent() or depth > 24:
+      return []
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+      return node.elts
+    if isinstance(node, ast.Dict):
+      return [key for key in node.keys if key is not None]
+    if isinstance(node, ast.Name):
+      if node.id in self.expanding:
+        return []
+      self.expanding.add(node.id)
+      try:
+        return [e for kind, value, _ in self.bindings.get(node.id, ()) if kind == "value" for e in self._elements(value, depth + 1)]
+      finally:
+        self.expanding.discard(node.id)
+    if not isinstance(node, ast.Call):
+      return []
+    if isinstance(node.func, ast.Name):
+      if node.func.id in ("sorted", "list", "tuple", "set", "reversed") and node.args:
+        return self._elements(node.args[0], depth + 1)
+      if node.func.id == "enumerate" and node.args:
+        return [ast.Tuple(elts=[ast.Constant(value=0), e]) for e in self._elements(node.args[0], depth + 1)]
+      if node.func.id == "zip":
+        return [ast.Tuple(elts=list(group)) for group in zip(*(self._elements(a, depth + 1) for a in node.args))]
+      return []
+    if not isinstance(node.func, ast.Attribute):
+      return []
+    owner = node.func.value
+    if node.func.attr in ("split", "splitlines") and not node.args:
+      parts = (part for text in self._strings(owner, depth + 1) for part in dict.fromkeys(getattr(text, node.func.attr)()))
+      return [ast.Constant(value=part) for part in islice(parts, MAX_PYTHON_PATHS)]
+    dicts = self._dicts(owner)
+    if node.func.attr == "items":
+      return [ast.Tuple(elts=[k, v]) for d in dicts for k, v in zip(d.keys, d.values) if k is not None]
+    if node.func.attr == "values":
+      return [v for d in dicts for v in d.values]
+    if node.func.attr == "keys":
+      return [k for d in dicts for k in d.keys if k is not None]
+    return []
+
+  def _dicts(self, node):
+    if isinstance(node, ast.Dict):
+      return [node]
+    return [value for kind, value, _ in self.bindings.get(getattr(node, "id", None), ()) if kind == "value" and isinstance(value, ast.Dict)]
+
+  def _subscript(self, node, depth):
+    key = node.slice.value if isinstance(node.slice, ast.Constant) else None
+    pairs = [pair for d in self._dicts(node.value) for pair in zip(d.keys, d.values)]
+    if pairs:
+      exact = [v for k, v in pairs if key is not None and isinstance(k, ast.Constant) and k.value == key]
+      return exact or [v for _, v in pairs]
+    elements = self._elements(node.value, depth)
+    # 只有字面序列的順序可信；sorted()、重新賦值過的名字等一律全列
+    literal = isinstance(node.value, (ast.List, ast.Tuple))
+    return [elements[key]] if literal and isinstance(key, int) and key < len(elements) else elements
+
+  def _name(self, name, depth):
+    if name in self.cache:
+      return self.cache[name]
+    if name in self.resolving:
+      return []
+    self.resolving.add(name)
+    found = OrderedDict()
+    for kind, value, index_path in self.bindings.get(name, ()):
+      nodes = [value] if kind == "value" else self._elements(value, depth + 1)
+      for node in nodes:
+        for index in index_path:
+          node = node.elts[index] if isinstance(node, (ast.Tuple, ast.List)) and index < len(node.elts) else None
+        if node is not None:
+          found.update(dict.fromkeys(self._strings(node, depth + 1)))
+        if len(found) > MAX_PYTHON_PATHS:
+          break
+    self.resolving.discard(name)
+    result = list(found)[:MAX_PYTHON_PATHS]
+    if not self.resolving:
+      self.cache[name] = result
+    return result
+
+  def _product(self, nodes, join, depth):
+    acc = [None]
+    for node in nodes:
+      parts = self._strings(node, depth + 1)
+      acc = list(islice((part if left is None else join(left, part) for left in acc for part in parts), MAX_PYTHON_PATHS))
+    return [text for text in acc if text is not None]
+
+  def _strings(self, node, depth=0):
+    if self._spent() or depth > 24 or node is None:
+      return []
+    if isinstance(node, ast.Constant):
+      return [node.value] if isinstance(node.value, str) else []
+    if isinstance(node, ast.Name):
+      return self._name(node.id, depth)
+    if isinstance(node, ast.JoinedStr):
+      return self._product([v.value if isinstance(v, ast.FormattedValue) else v for v in node.values], str.__add__, depth)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+      return self._product([node.left, node.right], str.__add__ if isinstance(node.op, ast.Add) else os.path.join, depth)
+    if isinstance(node, ast.IfExp):
+      return self._strings(node.body, depth + 1) + self._strings(node.orelse, depth + 1)
+    if isinstance(node, ast.Subscript):
+      return [text for e in self._subscript(node, depth + 1) for text in self._strings(e, depth + 1)]
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+      return [os.path.dirname(text) or "." for text in self._strings(node.value, depth + 1)]
+    if not isinstance(node, ast.Call):
+      return []
+    if isinstance(node.func, ast.Name):
+      if node.func.id in ("Path", "PurePath", "PosixPath", "str"):
+        return self._product(node.args, os.path.join, depth)
+      return []
+    if not isinstance(node.func, ast.Attribute):
+      return []
+    attr, owner = node.func.attr, node.func.value
+    if attr == "home" and not node.args:
+      return [str(Path.home())]
+    if attr in ("cwd", "getcwd") and not node.args:
+      return ["."]
+    if attr in ("Path", "fspath", "expanduser", "abspath", "realpath", "normpath") and node.args:
+      return self._product(node.args, os.path.join, depth)
+    if attr == "join" and not isinstance(owner, ast.Constant):
+      return self._product(node.args, os.path.join, depth)
+    if attr in ("expanduser", "resolve", "absolute", "as_posix"):
+      return self._strings(owner, depth + 1)
+    if attr == "joinpath":
+      return self._product([owner, *node.args], os.path.join, depth)
+    if attr == "with_name" and node.args:
+      return self._product([owner, node.args[0]], lambda left, right: os.path.join(os.path.dirname(left), right), depth)
+    return []
+
+  def _written(self, call):
+    func = call.func
+    keywords = {k.arg: k.value for k in call.keywords}
+    module = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if name == "open":
+      plain = isinstance(func, ast.Name) or module in ("io", "codecs")
+      args = call.args if plain else [func.value, *call.args]
+      mode = keywords.get("mode", args[1] if len(args) > 1 else None)
+      if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and any(flag in mode.value for flag in "wax+"):
+        return args[0] if args else keywords.get("file")
+    elif name in ("write_text", "write_bytes") and isinstance(func, ast.Attribute):
+      return func.value
+    elif len(call.args) == 2 and (module, name) in PYTHON_COPY_CALLS:
+      return call.args[1]
+    elif name in ("replace", "rename") and isinstance(func, ast.Attribute) and len(call.args) == 1:
+      return call.args[0]
+    return None
+
+  def targets(self):
+    found = OrderedDict()
+    try:
+      for node in self.nodes:
+        if isinstance(node, ast.Call):
+          for path in self._strings(self._written(node)):
+            if path and "\n" not in path and "\x00" not in path:
+              found[path] = None
+    except RecursionError:
+      pass
+    return list(found)
 
 
 def _parse_cp_mv_tokens(toks):
@@ -1455,27 +1689,6 @@ def parse_ts(ts):
     return None
 
 
-def _safe_iterdir(directory):
-  try:
-    return list(directory.iterdir())
-  except OSError:
-    return []
-
-
-def _safe_glob(directory, pattern, recursive=False):
-  try:
-    return list(directory.rglob(pattern) if recursive else directory.glob(pattern))
-  except OSError:
-    return []
-
-
-def _safe_is_dir(path):
-  try:
-    return path.is_dir()
-  except OSError:
-    return False
-
-
 def _safe_mtime(path):
   try:
     st = os.stat(path)
@@ -1486,118 +1699,44 @@ def _safe_mtime(path):
     return None
 
 
-def _iter_jsonl_recursive(dir_path):
-  # os.scandir 單趟遞迴，對齊 Path.rglob("*.jsonl")：不追蹤子目錄 symlink，但檔案 stat 追蹤 symlink
-  stack = [dir_path]
-  while stack:
-    cur = stack.pop()
-    try:
-      it = os.scandir(cur)
-    except OSError:
+def recent_transcripts(days):
+  cutoff = time.time() - days * 86400 if days is not None else None
+  since = datetime.fromtimestamp(cutoff, timezone.utc).isoformat() if cutoff is not None else None
+  paths = list_transcripts(vendors=["cc", "codex"], since=since, subagents="include", strict=False)
+  transcripts = []
+  for name in paths:
+    mtime = _safe_mtime(name)
+    if mtime is not None and (cutoff is None or mtime >= cutoff):
+      transcripts.append((Path(name), mtime))
+  return transcripts
+
+
+def claude_session_path(path):
+  for parent in path.parents:
+    if parent.name == "subagents":
+      session_dir = parent.parent
+      return session_dir.name, session_dir.parent
+  return path.stem, path.parent
+
+
+def session_files(transcripts, only_session=None, active_out=None):
+  for path, mtime in transcripts:
+    # Codex uses rollout-*.jsonl; Claude Code uses session and agent IDs.
+    if path.name.startswith("rollout-"):
       continue
-    with it:
-      for entry in it:
-        try:
-          if entry.is_dir(follow_symlinks=False):
-            stack.append(entry.path)
-            continue
-        except OSError:
-          continue
-        if not entry.name.endswith(".jsonl"):
-          continue
-        try:
-          st = entry.stat(follow_symlinks=True)
-          if stat.S_ISREG(st.st_mode):
-            yield entry.path, st.st_mtime
-        except OSError:
-          continue
-
-
-def session_files(days, only_session=None, active_out=None):
-  cutoff = time.time() - days * 86400
-  try:
-    proj_it = os.scandir(PROJECTS_DIR)
-  except OSError:
-    return
-  with proj_it:
-    for proj_entry in proj_it:
-      try:
-        if not proj_entry.is_dir(follow_symlinks=True):
-          continue
-      except OSError:
-        continue
-      proj_name = proj_entry.name
-      proj_path = proj_entry.path
-      if only_session:
-        main_path = os.path.join(proj_path, f"{only_session}.jsonl")
-        mtime = _safe_mtime(main_path)
-        if mtime is not None:
-          if active_out is not None and mtime > active_out.get(only_session, 0):
-            active_out[only_session] = mtime
-          if mtime >= cutoff:
-            yield only_session, proj_name, Path(main_path)
-        sub_dir = os.path.join(proj_path, only_session)
-        for sub_path, sm in _iter_jsonl_recursive(sub_dir):
-          if active_out is not None and sm > active_out.get(only_session, 0):
-            active_out[only_session] = sm
-          if sm >= cutoff:
-            yield only_session, proj_name, Path(sub_path)
-        continue
-      try:
-        child_it = os.scandir(proj_path)
-      except OSError:
-        continue
-      with child_it:
-        for entry in child_it:
-          try:
-            is_dir = entry.is_dir(follow_symlinks=True)
-          except OSError:
-            continue
-          if is_dir:
-            sid = entry.name
-            for sub_path, sm in _iter_jsonl_recursive(entry.path):
-              if active_out is not None and sm > active_out.get(sid, 0):
-                active_out[sid] = sm
-              if sm >= cutoff:
-                yield sid, proj_name, Path(sub_path)
-          elif entry.name.endswith(".jsonl"):
-            try:
-              st = entry.stat(follow_symlinks=True)
-              if not stat.S_ISREG(st.st_mode):
-                continue
-              mtime = st.st_mtime
-            except OSError:
-              continue
-            ename = entry.name
-            sid = ename[:-6] if len(ename) > 6 else ename
-            if active_out is not None and mtime > active_out.get(sid, 0):
-              active_out[sid] = mtime
-            if mtime >= cutoff:
-              yield sid, proj_name, Path(entry.path)
+    session_id, project = claude_session_path(path)
+    if only_session and session_id != only_session:
+      continue
+    if active_out is not None and mtime > active_out.get(session_id, 0):
+      active_out[session_id] = mtime
+    yield session_id, project.name, path
 
 
 def session_last_active(session_id):
-  try:
-    proj_it = os.scandir(PROJECTS_DIR)
-  except OSError:
-    return None
-  newest = 0
-  main_name = f"{session_id}.jsonl"
-  with proj_it:
-    for proj_entry in proj_it:
-      try:
-        if not proj_entry.is_dir(follow_symlinks=True):
-          continue
-      except OSError:
-        continue
-      proj_path = proj_entry.path
-      mtime = _safe_mtime(os.path.join(proj_path, main_name))
-      if mtime is not None and mtime > newest:
-        newest = mtime
-      for _sub_path, sm in _iter_jsonl_recursive(os.path.join(proj_path, session_id)):
-        if sm > newest:
-          newest = sm
-  return int(newest) if newest else None
+  active = {}
+  for _ in session_files(recent_transcripts(None), only_session=session_id, active_out=active):
+    pass
+  return int(active[session_id]) if session_id in active else None
 
 
 def resolve_git_op_base(base, repo_root, repo_project_match, git_dir=None):
@@ -1710,7 +1849,7 @@ def _could_match_target_name(raw_path, wanted_names):
   return name in wanted_names or name in ("", ".", "..") or "~" in raw_path
 
 
-def collect_writers(targets, days, repo=None, status_by_key=None, only_session=None, active_out=None):
+def collect_writers(targets, days, repo=None, status_by_key=None, only_session=None, active_out=None, *, transcripts=None):
   wanted = {str(p): p for p in targets}
   wanted_names = {p.name for p in targets}
   writers = {str(p): {} for p in targets}
@@ -1739,7 +1878,9 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
   basenames = tuple(basenames_set)
   all_needles = repo_needles + basenames
   bash_cache = OrderedDict()
-  for session_id, project_name, jsonl in session_files(days, only_session=only_session, active_out=active_out):
+  if transcripts is None:
+    transcripts = recent_transcripts(days)
+  for session_id, project_name, jsonl in session_files(transcripts, only_session=only_session, active_out=active_out):
     repo_project_match = bool(
       encoded_repo and (project_name == encoded_repo or project_name.startswith(encoded_repo + "-"))
     )
@@ -1861,7 +2002,7 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
             continue
           try:
             tp = Path(target_str).expanduser()
-          except (ValueError, OSError):
+          except (ValueError, OSError, RuntimeError):
             continue
           norm = normalize_target_path(tp) if tp.is_absolute() else (
             normalize_target_path(tp, seg_cwd) if seg_cwd is not None else None
@@ -2006,22 +2147,15 @@ def _match_codex_rollout_streaming(rollout_path, names, chunk_size=STREAM_SCAN_C
   return matched
 
 
-def codex_touched(targets, days):
-  try:
-    if not CODEX_SESSIONS.exists():
-      return set()
-  except OSError:
-    return set()
-  cutoff = time.time() - days * 86400
+def codex_touched(targets, transcripts):
   touched = set()
   names = []
   for p in targets:
     p_str = str(p)
     for needle in encoded_needles(p_str):
       names.append((needle, p_str))
-  for rollout_path, sm in _iter_jsonl_recursive(str(CODEX_SESSIONS)):
-    if sm < cutoff or not os.path.basename(rollout_path).startswith("rollout-"):
-      continue
+  rollouts = (path for path, _ in transcripts if path.name.startswith("rollout-"))
+  for rollout_path in dedupe_codex_rollouts(rollouts):
     remaining_names = [(n, p) for n, p in names if p not in touched]
     if not remaining_names:
       break
@@ -2069,12 +2203,16 @@ def _extract_git_cmd_paths(cmd):
 
 def self_touched_repos(session_id, days):
   repos = set()
-  proj_resolved = safe_resolve(PROJECTS_DIR)
+  transcripts = recent_transcripts(days)
+  transcript_roots = {safe_resolve(PROJECTS_DIR)}
+  transcript_roots.update(safe_resolve(claude_session_path(path)[1].parent)
+                          for path, _ in transcripts if not path.name.startswith("rollout-"))
+  transcript_roots.discard(None)
   toplevel_cache = {}
   seen_candidates = OrderedDict()
   seen_bash = OrderedDict()
   bash_cache = OrderedDict()
-  for _sid, _project, jsonl in session_files(days, only_session=session_id):
+  for _sid, _project, jsonl in session_files(transcripts, only_session=session_id):
     for _ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache):
       if kind == "tool":
         if "\x00" in value:
@@ -2112,7 +2250,7 @@ def self_touched_repos(session_id, days):
             continue
           try:
             tp = Path(target_str).expanduser()
-          except (ValueError, OSError):
+          except (ValueError, OSError, RuntimeError):
             continue
           if tp.is_absolute():
             candidates.append(tp)
@@ -2136,7 +2274,7 @@ def self_touched_repos(session_id, days):
             continue
           # session log 目錄自己是巢狀 repo，但它從來不是收尾對象；查紀錄的 grep 會一直提到它
           cand_resolved = safe_resolve(candidate)
-          if proj_resolved and cand_resolved and cand_resolved.is_relative_to(proj_resolved):
+          if cand_resolved and any(cand_resolved.is_relative_to(root) for root in transcript_roots):
             continue
           top = repo_toplevel(candidate, _cache=toplevel_cache)
           if top:
@@ -2171,6 +2309,7 @@ def build_report(repo, days, session_id, plan_only=False):
   targets = [p for _code, p in dirty]
   if not targets:
     return {"repo": str(repo), "dirty": [], "staged_foreign": [], "self_session": session_id}
+  transcripts = recent_transcripts(days)
   status_by_key = {str(p): code for code, p in dirty}
   # git status --porcelain=v1 的 XY 兩欄已完整對應 diff --cached（X）與 diff（Y），省去兩次 git diff subprocess
   staged = {str(p) for code, p in dirty if code[0] not in (" ", "?")}
@@ -2178,9 +2317,10 @@ def build_report(repo, days, session_id, plan_only=False):
   shared_repo_flag = is_shared_repo(repo)
   uncovered = ["hook/script writes", "bash-edited files"] + ([] if CODEX_SESSIONS.exists() else ["codex sessions"])
   commit_ts_cache = {}
-  # 非共用大型髒倉在 self-closeout --plan 下若本場零寫入候選，直接短路全機 JSONL／Codex／逐檔 git log -1 掃描，避免逾時
+  # 非共用髒倉若本場沒有寫入候選，略過其餘對話內容及逐檔 git log -1，避免逾時。
   if plan_only and session_id and not shared_repo_flag:
-    self_writers = collect_writers(targets, days, repo, status_by_key=status_by_key, only_session=session_id)
+    self_writers = collect_writers(targets, days, repo, status_by_key=status_by_key,
+                                   only_session=session_id, transcripts=transcripts)
     has_post_commit_self_write = False
     for code, path in dirty:
       key = str(path)
@@ -2225,9 +2365,10 @@ def build_report(repo, days, session_id, plan_only=False):
   # codex 掃描與批次 git log 均為獨立 I/O／子程序，與主執行緒的 collect_writers 重疊執行以隱藏等待時間
   from concurrent.futures import ThreadPoolExecutor
   with ThreadPoolExecutor(max_workers=2) as pool:
-    f_codex = pool.submit(codex_touched, targets, days)
+    f_codex = pool.submit(codex_touched, targets, transcripts)
     f_cts = pool.submit(batch_last_commit_ts, repo, missing_ts_paths) if missing_ts_paths else None
-    writers = collect_writers(targets, days, repo, status_by_key=status_by_key, active_out=active_index)
+    writers = collect_writers(targets, days, repo, status_by_key=status_by_key,
+                              active_out=active_index, transcripts=transcripts)
     codex_hits = f_codex.result()
     if f_cts is not None:
       commit_ts_cache.update(f_cts.result())
@@ -2432,6 +2573,10 @@ def main():
   parser.add_argument("--self-repos", action="store_true", help="list every git repo the self session has edited (Edit/Write or Bash with write markers) plus the fixed shared repos, then exit")
   parser.add_argument("--plan", metavar="OUT_DIR", help="apply the self-closeout column rules and print a compact summary; full report and the shared-checkpoint pathspec file go to OUT_DIR")
   args = parser.parse_args()
+  obsolete = [name for name in ("CLOSEOUT_PROJECTS_DIR", "CLOSEOUT_CODEX_SESSIONS") if name in os.environ]
+  if obsolete:
+    parser.error(f"unset {', '.join(obsolete)}; transcript sources are configured in ccsi "
+                 "(CLAUDE_CONFIG_DIR, CODEX_HOME, and extra-roots)")
   session_id = self_session_id(args.session)
   if args.self_repos:
     if not session_id:
@@ -2473,4 +2618,7 @@ def main():
 
 
 if __name__ == "__main__":
-  sys.exit(main())
+  try:
+    sys.exit(main())
+  except (CcsiError, FileNotFoundError) as error:
+    sys.exit(str(error))

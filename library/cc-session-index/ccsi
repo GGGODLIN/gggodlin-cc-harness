@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing, contextmanager
+from datetime import date, datetime, time as datetime_time, timezone
 from pathlib import Path
 
 def default_db_dir():
@@ -59,6 +60,42 @@ def _resolve_root_link(path):
   return path, first_hop
 
 
+VENDORS = ("cc", "codex", "pi")
+
+
+def extra_roots_path():
+  xdg = os.environ.get("XDG_CONFIG_HOME", "")
+  config_home = xdg if os.path.isabs(xdg) else os.path.expanduser("~/.config")
+  return os.path.join(config_home, "cc-session-index", "extra-roots")
+
+
+def read_extra_roots():
+  # One `<vendor> <absolute path>` per line, e.g. transcripts moved to removable storage.
+  # A root that is absent at index time keeps its entries, so an unplugged disk loses nothing.
+  config = extra_roots_path()
+  try:
+    try:
+      f = open(config, encoding="utf-8")
+    except FileNotFoundError:
+      return []
+    with f:
+      lines = f.read().splitlines()
+  except (OSError, UnicodeError) as exc:
+    sys.exit(f"ccsi: cannot read extra-roots ({config}): {exc}")
+  roots = []
+  for n, raw in enumerate(lines, 1):
+    line = raw.strip()
+    if not line or line.startswith("#"):
+      continue
+    vendor, _, path = line.partition(" ")
+    path = os.path.expanduser(path.strip())
+    if vendor not in VENDORS or not os.path.isabs(path):
+      print(f"ccsi: ignoring extra-roots line {n}: {line!r}", file=sys.stderr)
+      continue
+    roots.append((vendor, os.path.normpath(path)))
+  return roots
+
+
 def build_roots(*, aliases=None):
   cc_cfg = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
   codex_home = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
@@ -71,6 +108,7 @@ def build_roots(*, aliases=None):
     ("codex", os.path.join(codex_home, "sessions")),
     ("codex", os.path.join(codex_home, "archived_sessions")),
     ("pi", os.path.join(pi_dir, "sessions")),
+    *read_extra_roots(),
   ):
     root, first_hop = _resolve_root_link(path)
     roots[vendor, root] = None
@@ -86,14 +124,20 @@ def build_roots(*, aliases=None):
   return tuple(roots)
 
 
-ROOT_ALIASES = {}
-ROOTS = build_roots(aliases=ROOT_ALIASES)
-ROOT = ROOTS[0][1]
-VENDORS = ("cc", "codex", "pi")
+def init_roots():
+  global ROOT_ALIASES, ROOTS, ROOT
+  aliases = {}
+  roots = build_roots(aliases=aliases)
+  ROOT_ALIASES, ROOTS, ROOT = aliases, roots, roots[0][1]
+
+
+if __name__ != "__main__":
+  init_roots()
+
 DB_DIR = default_db_dir()
 DB_PATH = Path(DB_DIR) / "index.sqlite"
 SCHEMA_VERSION = 3
-EXTRACTOR_VERSION = 2
+EXTRACTOR_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE paths (
@@ -172,8 +216,10 @@ def same_source_root(indexed_root, root):
     return False
 
 
-def vendor_of(path):
-  roots = (*ROOTS, *ROOT_ALIASES)
+def source_for(path):
+  # Match the index walk: a CC source does not own its top-level codex mirror.
+  roots = tuple((vendor, root) for vendor, root in (*ROOTS, *ROOT_ALIASES)
+                if vendor != "cc" or not path.startswith(os.sep + "codex" + os.sep, len(root)))
   for vendor, root in roots:
     if path.startswith(root + os.sep):
       return vendor, root
@@ -182,7 +228,11 @@ def vendor_of(path):
     stored = path[:len(prefix)]
     if stored.translate(SQLITE_LIKE_FOLD) == prefix.translate(SQLITE_LIKE_FOLD) and same_source_root(stored, prefix):
       return vendor, stored[:-1]
-  return "cc", ROOT
+  return None
+
+
+def vendor_of(path):
+  return source_for(path) or ("cc", ROOT)
 
 
 def iter_files(vendors, onerror=None, *, exclude_subagents=False):
@@ -488,6 +538,7 @@ _CC_MSG_USER_STR_FAST = (
   b'"message": {"role": "user", "content": "',
 )
 CC_STREAM_CHUNK_BYTES = 1024 * 1024
+QUEUED_COMMAND_NEEDLE = b'"queued_command"'
 
 
 def _cc_role_needles(roles):
@@ -500,7 +551,20 @@ def _cc_role_needles(roles):
   return tuple(r.encode("utf-8") + b'"' for r in roles)
 
 
-def _iter_cc_lines(path, tool_only=False, text_only=False, roles=None):
+def queued_prompt_message(obj):
+  """A prompt typed while the agent is busy is stored as an attachment, never as a user record.
+
+  Task notifications and messages from other agents share the record type; only origin tells them apart."""
+  att = obj.get("attachment")
+  if not isinstance(att, dict) or att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+    return None
+  origin = att.get("origin")
+  if not isinstance(origin, dict) or origin.get("kind") != "human":
+    return None
+  return {"role": "user", "content": att.get("prompt")}
+
+
+def _iter_cc_lines(path, tool_only=False, text_only=False, roles=None, queued_prompts=False):
   role_needles = _cc_role_needles(roles)
   if tool_only:
     primary = b'tool_use"'
@@ -567,29 +631,33 @@ def _iter_cc_lines(path, tool_only=False, text_only=False, roles=None):
       pos = 0
       idx1 = find(primary, 0)
       idx2 = find(b"\\u", 0)
+      idx3 = find(QUEUED_COMMAND_NEEDLE, 0) if queued_prompts else -1
       while pos < n:
         if idx1 != -1 and idx1 < pos:
           idx1 = find(primary, pos)
         if idx2 != -1 and idx2 < pos:
           idx2 = find(b"\\u", pos)
+        if idx3 != -1 and idx3 < pos:
+          idx3 = find(QUEUED_COMMAND_NEEDLE, pos)
+        # Next line that must be parsed whether or not it holds the primary needle.
+        forced = idx2 if idx3 == -1 or (idx2 != -1 and idx2 < idx3) else idx3
         if idx1 == -1:
-          if idx2 == -1:
+          if forced == -1:
             break
-          idx = idx2
+          idx = forced
           from_u = True
-        elif idx2 == -1 or idx1 <= idx2:
+        elif forced == -1 or idx1 <= forced:
           idx = idx1
           from_u = False
         else:
-          idx = idx2
+          idx = forced
           from_u = True
         nl = find(b"\n", idx)
         le = nl if nl != -1 else n
         ls = rfind(b"\n", pos, idx)
         ls = ls + 1 if ls != -1 else pos
         pos = le + 1 if nl != -1 else n
-        has_u = from_u or (idx2 != -1 and idx2 < le)
-        if not has_u:
+        if not (from_u or (forced != -1 and forced < le)):
           if need_msg_check:
             mpos = find(b'"message"', ls, le)
             if mpos == -1:
@@ -618,20 +686,24 @@ def _iter_cc_lines(path, tool_only=False, text_only=False, roles=None):
     os.close(fd)
 
 
-def events_cc(path, records=None, include_input=False, since="", tool_only=False, kinds=None, roles=None, *, full_task_notifications=False):
+def events_cc(path, records=None, include_input=False, since="", tool_only=False, kinds=None, roles=None, *, full_task_notifications=False, queued_prompts=True):
   session = os.path.splitext(os.path.basename(path))[0]
   text_only = kinds == {"text"}
   line_iter = records if records is not None else _iter_cc_lines(
     path, tool_only=tool_only, text_only=text_only, roles=roles,
+    queued_prompts=queued_prompts and not tool_only and (not roles or "user" in roles) and (kinds is None or "text" in kinds),
   )
   for obj in line_iter:
-    if obj.get("type") not in (None, "user", "assistant"):
+    if obj.get("type") == "attachment" and queued_prompts:
+      msg = queued_prompt_message(obj)
+    elif obj.get("type") in (None, "user", "assistant"):
+      msg = obj.get("message")
+    else:
       continue
-    msg = obj.get("message")
     if not isinstance(msg, dict):
       continue
     ts = as_text(obj.get("timestamp", ""))
-    if since and ts and ts[:10] < since:
+    if since and ts and ts[:len(since)] < since:
       continue
     is_meta = bool(obj.get("isMeta") or msg.get("isMeta"))
     origin = obj.get("origin") if isinstance(obj.get("origin"), dict) else {}
@@ -783,11 +855,12 @@ PARSERS = {
 }
 
 
-def events_for(vendor, path, records=None, include_input=False, since="", tool_only=False, kinds=None, roles=None, *, legacy=False, full_task_notifications=False):
+def events_for(vendor, path, records=None, include_input=False, since="", tool_only=False, kinds=None, roles=None, *, legacy=False, full_task_notifications=False, queued_prompts=True):
   parser = PARSERS.get(vendor, events_codex)
-  if vendor == "cc" and (full_task_notifications or since or tool_only or kinds is not None or roles is not None):
+  if vendor == "cc":
     return parser(path, records=records, include_input=include_input, since=since, tool_only=tool_only,
-                  kinds=kinds, roles=roles, full_task_notifications=full_task_notifications)
+                  kinds=kinds, roles=roles, full_task_notifications=full_task_notifications,
+                  queued_prompts=queued_prompts)
   if parser is events_codex:
     return parser(path, records=records, include_input=include_input, legacy=legacy)
   return parser(path, records=records, include_input=include_input)
@@ -797,11 +870,11 @@ def replace_surrogates(text):
   return text if text.isascii() else SURROGATE_RE.sub("�", text)
 
 
-def extract_rows(path, vendor=None, records=None, *, legacy=False):
+def extract_rows(path, vendor=None, records=None, *, legacy=False, queued_prompts=True):
   vendor = vendor or vendor_of(path)[0]
   rows = []
   for ev in events_for(vendor, path, records=records, include_input=True,
-                       legacy=legacy, full_task_notifications=not legacy):
+                       legacy=legacy, full_task_notifications=not legacy, queued_prompts=queued_prompts):
     if ev["kind"] == "text":
       text = normalize_fts_text(ev["text"])
     elif ev["kind"] == "tool_call":
@@ -842,12 +915,18 @@ def extract_rows(path, vendor=None, records=None, *, legacy=False):
 
 
 def extract_rows_v1(path, vendor=None, records=None):
-  return extract_rows(path, vendor, records, legacy=True)
+  return extract_rows(path, vendor, records, legacy=True, queued_prompts=False)
+
+
+def extract_rows_v2(path, vendor=None, records=None):
+  return extract_rows(path, vendor, records, queued_prompts=False)
 
 
 # Keep the preceding extractor available when introducing a new version so searches
 # use the same ordinal mapping until the rebuilt database replaces the old one.
-EXTRACTORS = {1: extract_rows_v1, 2: extract_rows}
+EXTRACTORS = {1: extract_rows_v1, 2: extract_rows_v2, 3: extract_rows}
+# These map one source line to its rows independently, so a hit can be re-read without the whole file.
+LINE_EXTRACTORS = tuple(EXTRACTORS.values())
 
 
 def delete_file_messages(db, path_id):
@@ -1533,52 +1612,53 @@ def rebuild_index(vendors, indexed_paths):
     remove_sqlite_sidecars(staging)
 
 
-def cmd_index(args):
-  t0 = time.time()
-  lock_timeout = parse_lock_timeout(getattr(args, "lock_timeout", None))
+def index_lock(raw_timeout=None):
+  lock_timeout = parse_lock_timeout(raw_timeout)
   os.makedirs(DB_DIR, mode=0o700, exist_ok=True)
   set_private_mode(DB_DIR, 0o700)
-  lock_path = os.path.join(DB_DIR, "index.lock")
+  return acquire_index_lock(os.path.join(DB_DIR, "index.lock"), lock_timeout)
+
+
+def index_locked(vendors, *, allow_upgrade, recover_corruption):
+  indexed_paths = frozenset()
+  if DB_PATH.is_file():
+    set_private_mode(DB_PATH, 0o600)
+    try:
+      with closing(sqlite3.connect(DB_PATH)) as db:
+        version = schema_version(db)
+        if version > SCHEMA_VERSION:
+          sys.exit("ccsi: the index was built by a newer ccsi version")
+        if version == SCHEMA_VERSION:
+          if not has_v3_tables(db):
+            raise sqlite3.DatabaseError("incomplete v3 schema")
+          if indexed_extractor_version(db) == EXTRACTOR_VERSION:
+            return update_index(db, vendors)
+        if not allow_upgrade:
+          sys.exit("ccsi: rebuilding the index requires all sources. Run ccsi index without --vendor.")
+        indexed_paths = previously_indexed_paths(db, version)
+    except sqlite3.DatabaseError as exc:
+      if is_corruption_error(exc):
+        if not recover_corruption:
+          sys.exit(f"ccsi: index database is corrupted ({exc}); run ccsi index without --vendor to rebuild")
+        print(f"ccsi: rebuilding corrupted index: {exc}", file=sys.stderr)
+      elif isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc).lower() or "busy" in str(exc).lower()):
+        sys.exit(f"ccsi: index database is busy: {exc}")
+      else:
+        raise
+  return rebuild_index(vendors, indexed_paths)
+
+
+def index_summary(counts, t0):
+  scanned, updated, failed, total = counts
+  return f"scanned={scanned} updated={updated} failed={failed} rows={total} took={time.time()-t0:.1f}s"
+
+
+def cmd_index(args):
+  t0 = time.time()
   vendors = set(args.vendor or VENDORS)
-  with acquire_index_lock(lock_path, lock_timeout):
-    existing = DB_PATH.is_file()
-    counts = None
-    indexed_paths = frozenset()
-    if existing:
-      set_private_mode(DB_PATH, 0o600)
-      try:
-        with closing(sqlite3.connect(DB_PATH)) as db:
-          version = schema_version(db)
-          if version > SCHEMA_VERSION:
-            sys.exit("ccsi: the index was built by a newer ccsi version")
-          if version == SCHEMA_VERSION:
-            if not has_v3_tables(db):
-              raise sqlite3.DatabaseError("incomplete v3 schema")
-            if indexed_extractor_version(db) == EXTRACTOR_VERSION:
-              counts = update_index(db, vendors)
-            elif args.vendor:
-              sys.exit("ccsi: rebuilding the index requires all sources. Run ccsi index without --vendor.")
-            else:
-              indexed_paths = previously_indexed_paths(db, version)
-          elif args.vendor:
-            sys.exit("ccsi: rebuilding the index requires all sources. Run ccsi index without --vendor.")
-          else:
-            indexed_paths = previously_indexed_paths(db, version)
-      except sqlite3.DatabaseError as exc:
-        if is_corruption_error(exc):
-          if args.vendor:
-            sys.exit(f"ccsi: index database is corrupted ({exc}); run ccsi index without --vendor to rebuild")
-          print(f"ccsi: rebuilding corrupted index: {exc}", file=sys.stderr)
-          counts = None
-          indexed_paths = frozenset()
-        elif isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc).lower() or "busy" in str(exc).lower()):
-          sys.exit(f"ccsi: index database is busy: {exc}")
-        else:
-          raise
-    if counts is None:
-      counts = rebuild_index(vendors, indexed_paths)
-    scanned, updated, failed, total = counts
-    print(f"scanned={scanned} updated={updated} failed={failed} rows={total} took={time.time()-t0:.1f}s")
+  with index_lock(getattr(args, "lock_timeout", None)):
+    counts = index_locked(vendors, allow_upgrade=not args.vendor, recover_corruption=not args.vendor)
+    print(index_summary(counts, t0))
 
 
 FTS_SYNTAX_RE = re.compile(r'["*()^:]|\b(?:AND|OR|NOT|NEAR(?:/\d+)?)\b')
@@ -1689,7 +1769,7 @@ def parse_search_query(query):
   return query, []
 
 
-def path_filters(args, path_column, *, db=None):
+def path_filters(args, path_column, *, db=None, vendor_column=None):
   sql, params = "", []
   if args.vendor:
     prefixes = tuple(dict.fromkeys(root + os.sep for vendor, root in (*ROOTS, *ROOT_ALIASES)
@@ -1703,6 +1783,14 @@ def path_filters(args, path_column, *, db=None):
                        f" AND same_source_root(substr({path_column}, 1, ?), ?))")
         params.extend((escape_like_prefix(prefix), len(prefix), prefix))
     sql += " AND (" + " OR ".join(clauses) + ")"
+    if vendor_column is None and db is not None:
+      # Legacy indexes have no vendor column; resolve the source without the display fallback.
+      db.create_function("source_vendor", 1, lambda path: (source_for(path) or (None,))[0])
+      vendor_column = f"source_vendor({path_column})"
+    if vendor_column is not None:
+      placeholders = ",".join("?" * len(args.vendor))
+      sql += f" AND {vendor_column} IN ({placeholders})"
+      params.extend(args.vendor)
   for ex in args.exclude_session:
     if ex:
       sql += f" AND {path_column} NOT LIKE ? ESCAPE '!'"
@@ -1731,6 +1819,20 @@ def print_hit(path, ts, role, snippet):
   rel = os.path.relpath(path, root)
   print(f"--- [{vendor}] {rel}  {ts}  [{role}]")
   print(snippet.replace("\n", " ")[:500])
+
+
+class ShownRollouts:
+  """Keeps a mirrored Codex rollout from repeating a hit that was already printed from its other copy."""
+
+  def __init__(self):
+    self._shown = set()
+
+  def repeats(self, vendor, path, ordinal):
+    return vendor == "codex" and (os.path.basename(path), ordinal) in self._shown
+
+  def add(self, vendor, path, ordinal):
+    if vendor == "codex":
+      self._shown.add((os.path.basename(path), ordinal))
 
 
 def print_context(marker, ts, role, text):
@@ -1815,7 +1917,7 @@ def short_match(text, tokens):
 
 def read_hit_rows(extractor, path, vendor, indexed_size, indexed_inode):
   identity = (indexed_size, indexed_inode)
-  if extractor not in (extract_rows, extract_rows_v1):
+  if extractor not in LINE_EXTRACTORS:
     try:
       _, _, records = read_jsonl_records(path, indexed_identity=identity)
     except OSError:
@@ -1936,7 +2038,7 @@ def seek_ts_spans_pread(fd, size, ts_bytes):
 
 
 def parse_single_line_rows(path, vendor, raw, extractor=extract_rows):
-  if vendor == "cc" and b'"message"' not in raw and b"\\u" not in raw:
+  if vendor == "cc" and b'"message"' not in raw and b"\\u" not in raw and QUEUED_COMMAND_NEEDLE not in raw:
     return []
   obj, valid = parse_json_object(raw.decode("utf-8", errors="replace"))
   if not valid or obj is None:
@@ -2167,7 +2269,7 @@ def snippet_for(temp, query, text):
 
 
 def query_contentless_hits(db, args, fts_query):
-  filters, params = path_filters(args, "paths.path", db=db)
+  filters, params = path_filters(args, "paths.path", db=db, vendor_column="paths.vendor")
   if args.vendor:
     pmap = {
       pid: (path, vendor, mtime, size, ino)
@@ -2234,6 +2336,7 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
   by_path = {}
   full_prefiltered = set()
   dup_cache = {}
+  shown = ShownRollouts()
   found = 0
   with closing(sqlite3.connect(":memory:")) as temp:
     temp.execute("CREATE VIRTUAL TABLE excerpts USING fts5(text, tokenize='trigram')")
@@ -2243,6 +2346,8 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
       # Don't pay for a vocabulary scan when the top few hits suffice.
       if i == 64 and len(short_tokens) >= 2:
         candidates = mixed_short_candidates(db, short_tokens)
+      if shown.repeats(vendor, path, ordinal):
+        continue
       if candidates is not None and (path_id, ordinal) not in candidates and path not in by_path:
         # An edited source can contain new short words absent from the index.
         try:
@@ -2251,7 +2356,7 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
           continue
         if st.st_ino == indexed_inode and st.st_size == indexed_size and st.st_mtime == indexed_mtime:
           continue
-      if path not in by_path and extractor in (extract_rows, extract_rows_v1) and ts and TS_RAW_RE.match(ts):
+      if path not in by_path and extractor in LINE_EXTRACTORS and ts and TS_RAW_RE.match(ts):
         status, payload = resolve_or_prefilter_hit(
           db, dup_cache, path_id, path, vendor, ordinal, ts, role, short_tokens,
           indexed_mtime, indexed_size, indexed_inode, args.context, full_prefiltered, extractor=extractor,
@@ -2267,6 +2372,7 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
           if snippet is None:
             continue
           print_hit(path, ts, role, snippet)
+          shown.add(vendor, path, ordinal)
           if args.context > 0:
             for adjacent, _, cts, crole in before_rows:
               print_context("-", cts, crole, adjacent)
@@ -2291,6 +2397,7 @@ def search_contentless(db, extractor, args, fts_query, short_tokens):
       if snippet is None:
         continue
       print_hit(path, ts, role, snippet)
+      shown.add(vendor, path, ordinal)
       if args.context > 0:
         for adjacent, _, cts, crole in rows[max(0, ordinal - args.context):ordinal]:
           print_context("-", cts, crole, adjacent)
@@ -2468,11 +2575,25 @@ def file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list,
     os.close(fd)
 
 
+def warn_partial_short_scan(scanned, total, oldest):
+  if total > scanned:
+    print(f"ccsi: --short-scan covered only the {scanned:,} most recently changed of {total:,} files, back to "
+          f"{datetime.fromtimestamp(oldest):%Y-%m-%d %H:%M}; older sessions were NOT searched. Use a term of 3+ "
+          "characters, or --scan-limit 0 to scan everything (slow).", file=sys.stderr)
+
+
 def search_short_scan_legacy(db, args, short_tokens, version):
   if args.k == 0:
     return 0
   filters, path_params = path_filters(args, "+path", db=db)
+  coverage = None
   if version == 2 and args.scan_limit > 0:
+    total = db.execute("SELECT count(*) FROM files WHERE 1=1" + filters, path_params).fetchone()[0]
+    scanned, oldest = db.execute(
+      "SELECT count(*), min(mtime) FROM (SELECT mtime FROM files WHERE 1=1" + filters + " ORDER BY mtime DESC LIMIT ?)",
+      [*path_params, args.scan_limit],
+    ).fetchone()
+    coverage = (scanned, total, oldest)
     filters = (
       " AND rowid IN ("
       "SELECT mid FROM (SELECT path FROM files WHERE 1=1" + filters
@@ -2495,47 +2616,54 @@ def search_short_scan_legacy(db, args, short_tokens, version):
         marker = "-" if context_mid < mid else "+" if context_mid > mid else ">"
         print_context(marker, context_ts, context_role, ctext)
     found += 1
+  if coverage and found < args.k:
+    warn_partial_short_scan(*coverage)
   return found
 
 
 def search_short_scan_contentless(db, extractor, args, short_tokens):
   if args.k == 0:
     return 0
-  filters, params = path_filters(args, "paths.path", db=db)
+  filters, params = path_filters(args, "paths.path", db=db, vendor_column="paths.vendor")
   sql = (
-    "SELECT paths.path, paths.vendor, files.size, files.ino "
+    "SELECT paths.path, paths.vendor, files.size, files.ino, files.mtime "
     "FROM paths JOIN files USING (path_id) WHERE 1=1" + filters
     + " ORDER BY files.mtime DESC"
   )
   if args.scan_limit < 0:
     sys.exit("query error: --scan-limit must be >= 0")
+  scan_params = list(params)
   if args.scan_limit > 0:
     sql += " LIMIT ?"
-    params.append(args.scan_limit)
+    scan_params.append(args.scan_limit)
   token_bytes_list = [
     t.translate(SQLITE_LIKE_FOLD).encode("utf-8")
     for t in short_tokens
   ]
   escaped_token = None
-  if extractor in (extract_rows, extract_rows_v1):
+  if extractor in LINE_EXTRACTORS:
     for token, raw in zip(short_tokens, token_bytes_list):
       pattern = non_ascii_token_pattern(token)
       if pattern is not None:
         escaped_token = (raw, pattern)
         break
-  found = 0
-  for path, vendor, indexed_size, indexed_inode in db.execute(sql, params):
+  shown = ShownRollouts()
+  found = scanned = 0
+  oldest = None
+  for path, vendor, indexed_size, indexed_inode, oldest in db.execute(sql, scan_params):
+    scanned += 1
     if not file_may_contain_tokens(path, indexed_size, indexed_inode, token_bytes_list, escaped_token=escaped_token):
       continue
     rows = read_hit_rows(extractor, path, vendor, indexed_size, indexed_inode)
     for ordinal in range(len(rows) - 1, -1, -1):
       text, _, ts, role = rows[ordinal]
-      if not short_match(text, short_tokens):
+      if not short_match(text, short_tokens) or shown.repeats(vendor, path, ordinal):
         continue
       snip = short_snippet_for(text, short_tokens)
       if snip is None:
         continue
       print_hit(path, ts, role, snip)
+      shown.add(vendor, path, ordinal)
       if args.context > 0:
         for adjacent, _, cts, crole in rows[max(0, ordinal - args.context):ordinal]:
           print_context("-", cts, crole, adjacent)
@@ -2545,7 +2673,29 @@ def search_short_scan_contentless(db, extractor, args, short_tokens):
       found += 1
       if found == args.k:
         return found
+  if scanned == args.scan_limit:
+    total = db.execute("SELECT count(*) FROM paths JOIN files USING (path_id) WHERE 1=1" + filters, params).fetchone()[0]
+    warn_partial_short_scan(scanned, total, oldest)
   return found
+
+
+def unavailable_root_notes(db, vendors):
+  # Hits are re-read from the source file, so an absent root (unplugged disk) keeps its index entries
+  # but cannot show them; say so instead of letting "(no hits)" read as "never happened".
+  notes = []
+  # v2 indexes have no paths table and are still searchable until upgraded.
+  if not db.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'paths'").fetchone():
+    return notes
+  for vendor, root in ROOTS:
+    if (vendors and vendor not in vendors) or os.path.isdir(root):
+      continue
+    prefix = root.rstrip(os.sep) + os.sep
+    n = db.execute("SELECT count(*) FROM paths WHERE path LIKE ? ESCAPE '!'",
+                   (escape_like_prefix(prefix),)).fetchone()[0]
+    if n:
+      notes.append(f"ccsi: {n} indexed files under {root} are unavailable (folder missing, e.g. disk not "
+                   "mounted); their matches cannot be shown until it is back")
+  return notes
 
 
 def search_note(found, k):
@@ -2605,6 +2755,7 @@ def cmd_search(args):
     with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
       db.execute("BEGIN")
       found = search_index(db, args, fts_query, short_tokens)
+      missing_notes = unavailable_root_notes(db, args.vendor)
   except sqlite3.DatabaseError as exc:
     if isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc).lower() or "busy" in str(exc).lower()):
       sys.exit(f"query error: {exc}")
@@ -2612,6 +2763,106 @@ def cmd_search(args):
   if not found:
     print("(no hits)")
   print(search_note(found, args.k), file=sys.stderr)
+  for note in missing_notes:
+    print(note, file=sys.stderr)
+
+
+def parse_ls_since(value):
+  try:
+    if re.fullmatch(r"[0-9W-]+", value):
+      return datetime.combine(date.fromisoformat(value), datetime_time.min).timestamp()
+    if re.fullmatch(r"[0-9W-]+[T ][0-9].*", value):
+      parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+      if parsed.tzinfo is not None:
+        return parsed.timestamp()
+  except (ValueError, OverflowError, OSError):
+    pass
+  raise argparse.ArgumentTypeError("expected an ISO date or a datetime with a timezone")
+
+
+def read_ls_index(args, vendors):
+  if not DB_PATH.is_file():
+    sys.exit(f"ccsi: index database not found at {DB_PATH}; run ccsi index first")
+
+  sources = {vendor: [] for vendor in vendors}
+  missing = {}
+  for vendor, root in ROOTS:
+    if vendor not in vendors:
+      continue
+    available = os.path.isdir(root)
+    if not available:
+      missing[(vendor, root)] = 0
+    spellings = [root, *(alias for (owner, alias), target in ROOT_ALIASES.items()
+                         if owner == vendor and target == root)]
+    prefixes = tuple(path.rstrip(os.sep) + os.sep for path in spellings)
+    sources[vendor].append((root, available, prefixes))
+
+  checked_prefixes = {}
+
+  def under_source(path, vendor, prefixes, available):
+    for prefix in prefixes:
+      if vendor == "cc" and path.startswith("codex" + os.sep, len(prefix)):
+        continue
+      if path.startswith(prefix):
+        return True
+      stored = path[:len(prefix)]
+      if available and stored.translate(SQLITE_LIKE_FOLD) == prefix.translate(SQLITE_LIKE_FOLD):
+        key = (stored, prefix)
+        if key not in checked_prefixes:
+          checked_prefixes[key] = same_source_root(stored, prefix)
+        if checked_prefixes[key]:
+          return True
+    return False
+
+  paths = set()
+  placeholders = ",".join("?" * len(vendors))
+  with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    rows = db.execute(
+      "SELECT path, vendor, mtime FROM paths JOIN files USING (path_id) "
+      f"WHERE vendor IN ({placeholders})", tuple(vendors),
+    )
+    for path, vendor, mtime in rows:
+      can_list = False
+      for root, available, prefixes in sources[vendor]:
+        if under_source(path, vendor, prefixes, available):
+          if available:
+            can_list = True
+          else:
+            missing[(vendor, root)] += 1
+      if can_list and (args.since is None or mtime >= args.since):
+        path = os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
+        if args.subagents == "include" or f"{os.sep}subagents{os.sep}" not in path:
+          paths.add(path)
+
+  if args.strict and missing:
+    for _, root in missing:
+      print(f"ccsi: source unavailable: {root}", file=sys.stderr)
+    sys.exit(3)
+  for (_, root), count in missing.items():
+    if count:
+      print(f"ccsi: {count} indexed files under {root} are unavailable (folder missing)", file=sys.stderr)
+  return sorted(paths)
+
+
+def cmd_ls(args):
+  vendors = set(args.vendor or VENDORS)
+  try:
+    if args.refresh:
+      t0 = time.time()
+      with index_lock():
+        # A zero-byte live index was truncated. New databases are installed after initialization.
+        if DB_PATH.is_file() and DB_PATH.stat().st_size == 0:
+          sys.exit("ccsi: index database is corrupted (empty file)")
+        counts = index_locked(vendors, allow_upgrade=vendors == set(VENDORS), recover_corruption=False)
+        if counts[2]:
+          print(index_summary(counts, t0), file=sys.stderr)
+        paths = read_ls_index(args, vendors)
+    else:
+      paths = read_ls_index(args, vendors)
+  except (sqlite3.DatabaseError, OSError) as exc:
+    sys.exit(f"ccsi: could not read or update the index database ({exc})")
+  for path in paths:
+    print(path)
 
 
 _EVENTS_PARALLEL_MIN_FILES = 8
@@ -2634,7 +2885,7 @@ def _emit_events_files(files, write_bytes, since, kinds, roles, tool_only, tool_
   for vendor, p, _sz in files:
     try:
       for ev in events_for(vendor, p, since=since, tool_only=tool_only, kinds=kinds, roles=roles):
-        if since and ev["ts"] and ev["ts"][:10] < since:
+        if since and ev["ts"] and ev["ts"][:len(since)] < since:
           continue
         if kinds and ev["kind"] not in kinds:
           continue
@@ -2780,7 +3031,8 @@ def _run_events_parallel(files, total_bytes, out_buf, since, kinds, roles, tool_
 
 
 def cmd_events(args):
-  since = args.since or ""
+  # Event timestamps are UTC; compare them with the requested instant, not with a bare date.
+  since = "" if args.since is None else datetime.fromtimestamp(args.since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
   kinds = set(args.kind) if args.kind else None
   roles = set(args.role) if args.role else None
   exclude_subagents = bool(args.exclude_subagents)
@@ -2789,8 +3041,13 @@ def cmd_events(args):
   out_buf = getattr(out, "buffer", None)
   files = []
   total_bytes = 0
+  seen_rollouts = set()
   for vendor, p in iter_files(set(args.vendor or VENDORS), exclude_subagents=exclude_subagents):
-    if args.session and args.session not in os.path.basename(p):
+    name = os.path.basename(p)
+    if args.session and args.session not in name:
+      continue
+    # A mirror registered as an extra root holds the same rollouts; default roots come first.
+    if vendor == "codex" and name in seen_rollouts:
       continue
     try:
       st = os.stat(p)
@@ -2798,8 +3055,10 @@ def cmd_events(args):
       if not since:
         print(f"skip unreadable file: {p}: {e}", file=sys.stderr)
       continue
-    if since and time.strftime("%Y-%m-%d", time.localtime(st.st_mtime)) < since:
+    if since and st.st_mtime < args.since:
       continue
+    if vendor == "codex":
+      seen_rollouts.add(name)
     files.append((vendor, p, st.st_size))
     total_bytes += st.st_size
 
@@ -3143,6 +3402,13 @@ def main():
   p_index.add_argument("--vendor", action="append", choices=VENDORS, help="restrict to one vendor (default all)")
   p_index.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for index lock before exiting (default 60 or CCSI_LOCK_TIMEOUT)")
   p_index.set_defaults(fn=cmd_index)
+  p_ls = sub.add_parser("ls", help="list indexed transcript paths")
+  p_ls.add_argument("--vendor", action="append", choices=VENDORS, help="select a vendor (repeatable, default all)")
+  p_ls.add_argument("--since", type=parse_ls_since, help="minimum file modification time (ISO date or timezone-aware datetime)")
+  p_ls.add_argument("--subagents", choices=("include", "exclude"), default="include", help="include subagent transcripts by default")
+  p_ls.add_argument("--refresh", action="store_true", help="incrementally index the selected vendors before listing")
+  p_ls.add_argument("--strict", action="store_true", help="exit 3 if any selected source folder is unavailable")
+  p_ls.set_defaults(fn=cmd_ls)
   p_search = sub.add_parser("search", help="full-text search indexed messages")
   p_search.add_argument("query", nargs="+")
   p_search.add_argument("-k", type=int, default=10)
@@ -3154,7 +3420,7 @@ def main():
   p_search.set_defaults(fn=cmd_search)
   p_events = sub.add_parser("events", help="stream normalized events as JSONL (vendor, session, ts, cwd, role, kind, tool, model, text)")
   p_events.add_argument("--vendor", action="append", choices=VENDORS)
-  p_events.add_argument("--since", help="YYYY-MM-DD; skip files older than this and events before it")
+  p_events.add_argument("--since", type=parse_ls_since, help="skip events before this time (ISO date = local midnight, or timezone-aware datetime)")
   p_events.add_argument("--session", help="substring of the session file name")
   p_events.add_argument("--kind", action="append", choices=("text", "tool_call", "tool_result", "session_meta", "turn_context"))
   p_events.add_argument("--role", action="append", help="only events matching this role (e.g. user, assistant)")
@@ -3172,6 +3438,8 @@ def main():
   p_query.add_argument("--format", choices=("jsonl", "json", "tsv"), default="jsonl", help="output format (default jsonl)")
   p_query.set_defaults(fn=cmd_query)
   args = ap.parse_args()
+  if __name__ == "__main__" and args.fn in (cmd_index, cmd_ls, cmd_search, cmd_events):
+    init_roots()
   args.fn(args)
 
 

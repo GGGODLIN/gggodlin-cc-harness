@@ -49,7 +49,7 @@ Before generating the condition or plan, invoke `/research-before-answer` skill 
 - Platform / OS version requirement
 - Recent feature / API / release
 
-Use chrome nav + WebSearch parallel per ticket model. **Don't accept training data on version-specific facts** — recent miss case: training data 推 Qwen3-4B 給已在跑 Qwen3.6 的使用者，差兩世代。
+查法照 `~/.claude/rules/common/fact-check.md`。 **Don't accept training data on version-specific facts** — recent miss case: training data 推 Qwen3-4B 給已在跑 Qwen3.6 的使用者，差兩世代。
 
 Surface fact-check results in the response so the generated plan reflects current ground truth, not stale training data.
 
@@ -75,7 +75,7 @@ Plan 階段做的 fact-check 只查文件 / API，**查不出「user 環境實�
 | Git push | `git remote -v` + `gh auth status` | SSH key 沒設 / token 過期 |
 | 任務會 git commit | `git status --porcelain` | 工作區有**非本任務**的未 commit 改動 → 自主 per-task commit 會把無關改動吸進 commit、破壞 clean-rollback；列 ⚠️ 請 user 先 stash / commit 掉 |
 | sudo 需求 | grep task description「sudo / install / system」字 | 必須 user 自己跑 |
-| GUI / Mic / Camera 權限 | `tccutil get Microphone <bundle>` | 跑前要先給 permission |
+| Mic / Camera / 輔助使用等系統權限 | 沒有查詢指令（`tccutil` 只有 `reset`，會清掉既有授權，不要拿來查） | 直接列 ⚠️ 請 user 確認已授權 |
 
 ### Output format
 
@@ -84,7 +84,7 @@ Plan 階段做的 fact-check 只查文件 / API，**查不出「user 環境實�
 
 ✅ <prereq>: already satisfied / probe 通過
 ⚠️ <prereq>: **USER ACTION REQUIRED** — <具體動作>
-   - 為什麼 Claude 做不到：<sudo / GUI / interactive auth>
+   - 為什麼 Claude 做不到：<sudo / 登入、2FA、CAPTCHA / 系統權限>
    - 確認命令：<跑完這個應該變 ✅>
 
 請完成所有 ⚠️ 項目後再貼下方 condition 進 /goal。
@@ -106,9 +106,9 @@ Split task steps into:
 
 | Type | Examples | Where it goes |
 |---|---|---|
-| Claude-autonomous | bash / file edit / curl / git clone / build / config write / memory update | Plan + condition evidence |
+| Claude-autonomous | bash / file edit / curl / git clone / build / config write / memory update / 用 LCU 讀畫面與點擊 | Plan + condition evidence |
 | Human-required (pre) | sudo / GUI install / 互動式 auth / sensitive credential 設定 / 系統升級 | Pre-flight checklist（chat / PLAN-goal.md，跑 goal 前） |
-| Human-required (post) | macOS GUI / mic / physical action / subjective judgment | Hand-off list（PLAN-goal.md，跑完 goal 後） |
+| Human-required (post) | 登入、2FA、CAPTCHA、付款 / macOS 安全與隱私權限 / mic / physical action / subjective judgment | Hand-off list（PLAN-goal.md，跑完 goal 後） |
 
 **「互動式 auth」歸類約束**（per `feedback_dont_overapply_interactive_cli_rule.md`）：把互動式 CLI 步驟歸 Human-required 前先查三點——(a) 有無 `config set` / 非互動 `--flag` / `--stdin` / `--file` 變體 (b) 能不能 inspect schema 後直接寫 config 檔（key 從鎖檔帶入、不 echo、改前備份）(c) 是不是 stdin 餵不了的 auth / OAuth / 密碼 prompt。(a) 或 (b) 可行 → 歸 Claude-autonomous；三點查完只剩純 (c) 才歸 human blocker。
 
@@ -174,7 +174,7 @@ Turn budget: [N] (hard cap [M])
 ⚠️ <user-action-required prereqs，含具體命令 / GUI 路徑>
 
 ## Hand-off (post-goal manual steps)
-<numbered list，每 item: action + 為什麼 Claude 做不到 (GUI / mic / decision)>
+<numbered list，每 item: action + 為什麼 Claude 做不到 (登入或付款 / mic / decision)>
 含 background task lifecycle: long-lived service (如 `rapid-mlx serve`) 怎麼 stop / restart / 開機自啟
 
 ## Risk + fallback
@@ -215,7 +215,8 @@ One code block, ready for direct paste into `/goal <condition>`. Follow CC docs'
 
 Constraints:
 - [User-specified constraints from $ARGUMENTS]
-- 不要 git commit / push 任何東西
+- 每完成一個邏輯單元就 commit 一次，只交本任務改的檔（`git commit --only -- <路徑>`）；公司 repo 先切到 feature branch 再 commit
+- 不要 push、不要開 PR、不要改寫既有 commit
 - 不要動 user 既有 setup 的主要組件（保留可恢復）
 
 Retry / unblock policy:
@@ -229,11 +230,11 @@ External unblock 狀態：
 
 Sensitive credential 處理：
 - 任何 API key / token / password / OAuth secret 走 hand-off「請在 terminal 跑 `<cli-login>` 自設」，不要請 user 貼進 chat
-- 若 user 主動貼，提醒 transcript 會留紀錄 + 建議事後 revoke 重發
+- 若 user 主動貼，提醒 transcript 會留紀錄，要不要更換由 user 決定
 
-GUI / Mic / 人主觀：
-- 不嘗試 GUI automation
-- 直接記錄到 hand-off 後繼續或停下
+畫面操作 / Mic / 人主觀：
+- 能用 LCU 讀畫面或點擊的步驟自己做，並把讀回的文字印出來當證據（evaluator 只看 transcript，看不到畫面）
+- 登入、2FA、CAPTCHA、付款、macOS 安全與隱私權限、mic、實體動作、主觀判斷，以及 LCU 不可用時，記錄到 hand-off 後繼續或停下
 
 or stop after [N] turns
 ```
@@ -246,7 +247,7 @@ Writing rules:
 - **Complex path 額外**: evidence 仍須 self-contained transcript-printable，**不能寫「PLAN-goal.md 所有 phase 完成」**（evaluator 看不到 PLAN.md，只看 transcript），要抽具體 stop evidence 寫進 condition
 - **Constraints that matter**: 列出什麼不能變
 - **Bound clause**: `or stop after N turns`（不要省略）
-- **Max 4000 chars** (CC /goal hard limit) — complex path reference PLAN.md 而非 inline 整 plan 才不撞牆。**寫完 condition code block 必須 `printf '%s' "<condition>" | wc -c` 確認 < 3800（留 200 buffer 給 `/goal ` wrap 跟引號 escape）**。超就精簡，常見手段：(a) 同類別多條 evidence 合一（如 UI 紀律 7 條展開 → 「ui-design.md §8 7 條紀律全照（見 evidence X 完整列表）」）(b) Retry policy 簡寫，細節進 PLAN.md (c) Constraints 不重複寫（「不上 shadcn」這類已在 task description 不必再列）。**先給 user 字數超限版會浪費一個來回**——self-validate 是寫條件前最後一步。
+- **Max 4000 chars** (CC /goal hard limit) — complex path reference PLAN.md 而非 inline 整 plan 才不撞牆。**寫完 condition code block 必須 `printf '%s' "<condition>" | python3 -c 'import sys; print(len(sys.stdin.read()))'` 確認 < 3800 字元（不用 `wc -c`，它算 bytes，中文一字算 3）（留 200 buffer 給 `/goal ` wrap 跟引號 escape）**。超就精簡，常見手段：(a) 同類別多條 evidence 合一（如 UI 紀律 7 條展開 → 「ui-design.md §8 7 條紀律全照（見 evidence X 完整列表）」）(b) Retry policy 簡寫，細節進 PLAN.md (c) Constraints 不重複寫（「不上 shadcn」這類已在 task description 不必再列）。**先給 user 字數超限版會浪費一個來回**——self-validate 是寫條件前最後一步。
 - **Internal consistency lint**：對 condition 自掃一遍 — evidence 跟 system prompt / config 內容有沒有衝突？（例：evidence 要 output 含「冒號」vs prompt rule 寫「英文程式專名原樣保留」，「colon」屬英文 → 矛盾 → 改 prompt 加例外 或 改 evidence 措辭）
 
 Condition 寫完（含 wc -c self-validate）→ 必進 Step 5.5 red-team，不要直接跳 Final delivery。
@@ -288,7 +289,7 @@ End with:
 ## Anti-patterns to avoid
 
 - ❌ 沒 turn cap（甚至「不設 cap」）→ Stop hook 每 turn 阻擋燒 turn budget
-- ❌ Constraint 漏「不要 commit」→ Claude 可能 git push 你不想要的東西
+- ❌ Constraint 漏「不要 push、不要開 PR」→ Claude 可能把 user 還沒看過的東西推上遠端
 - ❌ Plan section 跟 condition section 不一致（plan 寫 10 步 condition 只 cover 3 步）
 - ❌ Retry policy 寫「每 phase 2 次」太死板：dev 任務常需 5-10 次 unblock；改寫「同 root cause 2 次後 escalate hand-off」
 - ❌ Sensitive credential 在 chat 接收 → transcript 留紀錄 + session backup 同步到 GitHub repo
@@ -302,7 +303,7 @@ End with:
 
 - CC `/goal` 官方 docs: https://code.claude.com/docs/en/goal.md
 - `~/.claude/skills/research-before-answer/SKILL.md` — fact-check 觸發條件
-- `~/.claude/rules/common/fact-check.md` — 13 條 fact-check 紀律正本
+- `~/.claude/rules/common/fact-check.md` — fact-check 紀律正本
 - `feedback_session_topic_shift_refetch.md` — 為什麼強制 fact-check
 - `feedback_goal_gen_scope_implementation_phase.md` — goal-gen scope = implement-phase bridge / PLAN.md 引用模式 origin
 - `reference_cc_goal_command.md` — `/goal` 機制細節（Stop hook + Haiku evaluator）

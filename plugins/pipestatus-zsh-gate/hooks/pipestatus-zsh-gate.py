@@ -5,6 +5,7 @@
 # 3. 掃描常見測試／型別檢查／lint／格式化／建置／相依安裝與具名驗收命令（含 prettier／eslint／stylelint／biome、pnpm exec、含 `--prefix`/`--dir`/`--cwd`/`-C` 旗標的 npm/pnpm/yarn/bun test|install|ci、外包一層 `bash <wrapper.sh>` 的測試命令、Node 測試與 `*e2e*.[cm]js`／`tdd-policy.mjs`／`check_ui.mjs`、直接執行的 Python 測試檔、`session-retro.py validate`、`openspec validate`、`test-*.sh`、`pack-clean-archive.sh`、`playwright test`、以變數指向的 `$PY -m pytest|unittest`、react-doctor、herdr-app check；前綴 `time` 或包在 `{ … }` 內亦同）直接 `| tail`／`| head`／`| grep`（含 command 前綴）且未設 pipefail 或 PIPESTATUS 的吞錯寫法並 deny；
 # 4. 掃描測試／型別檢查／建置／具名驗收命令後段以分號直接接輸出指令或 eslint／prettier，讓後段狀態覆蓋前段退出碼的寫法並 deny（`else` 分支內亦同）；換行分隔只在測試失敗後仍會往下執行時算（該行已接 `||`、`&&` 或續行就不算）；第一句是 `set -e` 且測試段沒有 `||` 時放行。
 # 5. 掃描測試命令（不含 lint／格式化／建置／打包腳本）直接接 `|| true`（或 `|| :`）把失敗改成成功的寫法並 deny；管線末端接 `|| true` 仍由第 3 條處理。
+# 第 3、4 條另放行四種看得出沒吞錯的寫法（2026-12-22）：測試名稱只在 grep／rg 樣式或 printf 文字裡、管線在測試的 `$(…)` 參數裡、`|| rc=1` 累加後以 `exit $rc` 結束、`bash -c '…'` 內層先開 `set -e`。`測試; echo "exit=$?"` 維持擋。
 # 只豁免可辨認的獨立查用法／查版本旗標（`|| true` 只豁免查版本），以及明確由 cat、tee、Python、Node 消費的 quoted heredoc 內文；寫出檔案後段出現任何 shell 執行入口，或 heredoc 包在群組／子 shell／命令替換內時，照常掃描。抓取與發布類命令（git push、curl）的退出碼契約另計。
 # 第 6 條（缺 GNU timeout 時擋裸 `timeout N cmd`）只另豁免一種：`timeout` 落在 `sed`（或 /usr/bin/sed、/bin/sed）呼叫的引號參數內，且該雙引號段在它之前沒有未跳脫的 `$(` 或反引號；整段指令含 `<<`、引號跨行、同段重新定義 sed（alias／函式）或指令字不是裸 sed 時照舊 deny。本機 sed 為 BSD 版（無 GNU `e` 旗標）；若日後 PATH 換成 GNU sed，`…/e` 旗標會執行替換結果，本豁免不檢查。heredoc 寫出後交給 bash 執行的腳本內文，舊版就會整段略過，本次不補（封頂只減不加）。
 # 明文不保證防止刻意規避或完整解析 shell；寫出的檔案交給 Python／Node 執行時，不追蹤它內部再呼叫 shell。查用法豁免以真實工具收到 --help／-h 只印用法為前提，自製腳本收到旗標仍跑測試則不保證。遇到不明的 heredoc 語法則沿用原判定，仍可能攔到範例文字，也保留舊版已放行的寫法（含部分交給 shell 的 heredoc）。範例資料也可用 Write/Edit 落檔。
@@ -572,18 +573,200 @@ def is_list_only(match, tail):
   return match['runner'].strip().startswith('cargo') and bool(CARGO_LIST_ONLY_TAIL.search(tail))
 
 
+# 只修誤擋：以下四個豁免都只移除既有命中，只收看得懂的寫法，判不出來就照舊擋。
+# `測試; echo "exit=$?"` 不在其中，維持擋下：後段的 echo 會蓋掉測試的退出碼。
+SEARCH_COMMAND_WORDS = ('grep', 'rg')
+# 每次豁免都要從頭掃引號，命中太多時會拖住 Bash 呼叫；超過就照舊擋。
+EXEMPTION_LIMIT = 50
+# `$(…)` 參數裡只認「列檔名 | 文字過濾」的單一管線；其他階段可能就是測試本身（如 `… | xargs pytest --collect-only | head`）。
+LISTING_PIPELINE = re.compile(
+  r'\s*(?:git(?:\s+-C\s+\S+)?\s+(?:diff|ls-files|log|show|status|grep)|echo|printf|ls|cat|rg|(?:command\s+)?grep)\b[^;&|\n()`]*'
+  r'(?:\|\s*(?:(?:command\s+)?grep|head|tail|sort|uniq|cut|tr|sed)\b[^;&|\n()`]*)*')
+# 只收一到兩位數：退出碼超過 255 會繞回，`rc=256` 等於 0。
+ACCUMULATED_FAILURE = re.compile(r'\|\|\s*(?P<var>[A-Za-z_][A-Za-z0-9_]*)=[1-9][0-9]?$')
+FINAL_EXIT = re.compile(r'[;\n]\s*exit\s+(?:\$(?P<a>\w+)|\$\{(?P<b>\w+)\}|"\$(?P<c>\w+)"|"\$\{(?P<d>\w+)\}")\s*$')
+# 變數作用域、改寫方式或提早結束看不出來的寫法：函式、算術、read、註解、其他可能回 0 的 exit 等。
+UNTRACKED_STATUS = re.compile(
+  r'\(\(|\(\s*\)|(?:^|\s)#|(?:^|[\s;&|])\.\s|\b(?:bash|sh|zsh)\s+-[A-Za-z]*c\b|\bprintf\s+-v\b|\b(?:function|local|declare|typeset|read|mapfile|readarray|getopts|let|unset|eval|source'
+  r'|trap|return|exec)\b|\bexit\b(?!\s+[1-9][0-9]?(?![0-9]))'
+)
+REDIRECT_AMPERSAND = re.compile(r'[0-9]*>&[0-9-]*|&>>?')
+COMPOUND_END = re.compile(r'(?:\b(?:done|fi|esac)\b|\})')
+COMPOUND_START = re.compile(r'\s*(?:while|until|for|if|case|\{)(?=\s|$)')
+NESTED_SHELL_OPEN = re.compile(r'(?:^|[\s/])(?:bash|sh|zsh)\s+-[A-Za-z]*c\s*$')
+NESTED_PREAMBLE = re.compile(r'^(?:\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=' + _ENV_VALUE + r'[ \t]*[;\n])+')
+# 這些寫法會讓 `set -e` 對其中的測試失效。
+ERREXIT_SUSPENDED = re.compile(
+  r'\|\||[{()]|\bset\s+\+|\b(?:if|while|until|for|case|select|eval|trap|source)\b|(?:^|\s)!\s|(?:^|[\s;&|])\.\s')
+# 自成一行的 `(cd web && 測試)`：子 shell 失敗，外層 set -e 照樣結束。
+CD_SUBSHELL_LINE = re.compile(r'^[ \t]*\(cd [^()|;&\n]*&&[^()|;&\n]*\)[ \t]*$', re.M)
+
+
+def _open_quote(command, pos):
+  # pos 所在的引號：回傳 (引號, 開頭位置, 該引號前同一段指令的字)；不在引號內或看不出來回 None。
+  if '<<' in command[:pos]:
+    return None
+  quote, quote_start, seg_start, i = None, 0, 0, 0
+  while i < pos:
+    ch = command[i]
+    if quote == "'":
+      if ch == "'":
+        quote = None
+    elif ch == '\\':
+      i += 2
+      continue
+    elif quote == '"':
+      if ch == '"':
+        quote = None
+      elif ch == '`' or command.startswith('$(', i):
+        return None
+    elif command.startswith("$'", i):
+      # `$'…\'…'` 的跳脫規則不同，不猜。
+      return None
+    elif ch in '\'"':
+      quote, quote_start = ch, i
+    elif ch == '#' and (i == 0 or command[i - 1] in ' \t\n;&|()'):
+      # 註解裡的撇號不是引號。
+      newline = command.find('\n', i)
+      if newline < 0 or newline >= pos:
+        return None
+      i = newline
+      seg_start = i + 1
+    elif ch in ';&|()\n`':
+      seg_start = i + 1
+    i += 1
+  if quote is None:
+    return None
+  return quote, quote_start, command[seg_start:quote_start].split()
+
+
+def is_quoted_text(command, pos):
+  # 測試名稱只是 grep／rg 的樣式或 printf 要印的文字。printf 的輸出可能被接給別的程式或寫成腳本再執行，有這種跡象就不豁免。
+  opened = _open_quote(command, pos)
+  if opened is None:
+    return False
+  words = opened[2][1:] if opened[2][:1] == ['command'] else opened[2]
+  if not words:
+    return False
+  if words[0] in SEARCH_COMMAND_WORDS:
+    return True
+  if words[0] != 'printf':
+    return False
+  # 帶空白的引號內容是文字，不是執行入口；單一個字（如 "run.sh"）只去引號，照樣檢查。
+  rest = QUOTED_SEGMENT.sub(
+    lambda part: 'Q' if re.search(r'\s', part[0]) else part[0][1:-1], opened[0] + command[pos:])
+  return not (
+    '|' in rest.replace('||', '') or re.search(r'\b(?:make|just|xargs|chmod)\b', rest)
+    or HEREDOC_FOLLOWUP_EXEC.search(rest) or HEREDOC_PATH_COMMAND.search(rest)
+    or any(HEREDOC_LINE_START_PATH_COMMAND.match(line) for line in rest.split('\n')[1:])
+  )
+
+
+def _listing_argument(command, start, sink):
+  # 管線若落在測試命令的 `$(git diff … | grep …)` 參數裡，吞掉的是列檔名那段的退出碼，不是測試的。
+  opened = command.find('$(', start, sink)
+  if opened < 0 or "'" in command[start:opened]:
+    return None
+  end, quote, i = -1, None, opened + 2
+  while i < len(command):
+    ch = command[i]
+    if quote is not None:
+      if ch == quote:
+        quote = None
+    elif ch == '\\':
+      i += 1
+    elif ch in '\'"':
+      quote = ch
+    elif ch in '()`':
+      end = i if ch == ')' else -1
+      break
+    i += 1
+  if end < sink:
+    return None
+  inner = command[opened + 2:end]
+  if '$(' in inner or '`' in inner or not LISTING_PIPELINE.fullmatch(QUOTED_SEGMENT.sub('Q', inner)):
+    return None
+  return opened + 2, end
+
+
 def find_unprotected_test_pipe(command):
   if PIPEFAIL_GUARD.search(command):
     return None
-  for match in TEST_PIPE_SWALLOW.finditer(command):
-    if not is_usage_query(match, match['tail']) and not is_list_only(match, match['tail']):
-      return f"{match.group('runner').strip()} | {match.group('sink')}"
-  return None
+  position = exempted = 0
+  while True:
+    match = TEST_PIPE_SWALLOW.search(command, position)
+    if not match:
+      return None
+    if is_usage_query(match, match['tail']) or is_list_only(match, match['tail']):
+      position = match.end()
+      continue
+    exempted += 1
+    if exempted <= EXEMPTION_LIMIT:
+      if is_quoted_text(command, match.start('runner')):
+        position = match.end('runner')
+        continue
+      inner = _listing_argument(command, match.end('runner'), match.start('sink'))
+      if inner is not None:
+        # 把參數內容遮掉再看一次，外層自己接的 `| tail` 照樣要擋。
+        command = command[:inner[0]] + 'x' * (inner[1] - inner[0]) + command[inner[1]:]
+        position = match.start()
+        continue
+    return f"{match.group('runner').strip()} | {match.group('sink')}"
+
+
+def _status_lost_in_subshell(code):
+  # 迴圈或群組接管線、放背景時，累加的變數留在子 shell，最後的 exit 讀不到。
+  code = REDIRECT_AMPERSAND.sub(' ', code).replace('&&', ';').replace('||', ';')
+  if '&' in code:
+    return True
+  for segment in re.split(r'[;\n]', code):
+    stages = segment.split('|')
+    if len(stages) > 1 and (COMPOUND_END.search(segment) or any(COMPOUND_START.match(stage) for stage in stages)):
+      return True
+  return False
+
+
+def _failure_reaches_exit(command, match, code_tail):
+  # `測試 || rc=1` 累加、最後 `exit $rc`：失敗會留到整條命令的退出碼。
+  accumulated = ACCUMULATED_FAILURE.search(code_tail)
+  final = FINAL_EXIT.search(command)
+  if not accumulated or not final or accumulated['var'] not in final.groups():
+    return False
+  before = QUOTED_SEGMENT.sub('Q', command[:match.start('runner')])
+  body = QUOTED_SEGMENT.sub('Q', command[:final.start()])
+  # 還剩落單的引號，表示測試在另一層 shell 的字串裡，跟最後的 exit 不是同一個變數。
+  if (re.search(r'[\'"]', before) or before.count('(') != before.count(')')
+      or UNTRACKED_STATUS.search(body) or _status_lost_in_subshell(body)):
+    return False
+  var = re.escape(accumulated['var'])
+  if re.search(r'\bfor\s+' + var + r'\b', body):
+    return False
+  # 除了開頭的初始化，之後只准設成非 0；迴圈裡重設或 `rc=$?` 都會蓋掉前面的失敗。
+  for assigned in re.finditer(r'(?<![\w$])' + var + r'\+?=(\S*?)(?=[\s;)]|$)', body):
+    if re.fullmatch(r'[1-9][0-9]?', assigned[1]):
+      continue
+    if assigned.start() > len(before) or re.search(r'\bdo\b', body[:assigned.start()]):
+      return False
+  return True
+
+
+def _nested_errexit(command, match):
+  # `bash -lc '…'` 內層先設變數再 `set -e`：測試失敗內層就結束。只認單引號、內層是整條命令的最後一段。
+  opened = _open_quote(command, match.start('runner'))
+  if opened is None or opened[0] != "'" or not NESTED_SHELL_OPEN.search(command[:opened[1]]):
+    return False
+  end = command.find("'", opened[1] + 1)
+  if end < 0 or command[end + 1:].strip():
+    return False
+  script = NESTED_PREAMBLE.sub('', LEADING_COMMENTS.sub('', command[opened[1] + 1:end]))
+  # 測試在 `&&` 左側或管線裡時，失敗不會觸發 set -e。
+  return (bool(TOP_LEVEL_ERREXIT.match(script)) and not re.search(r'[&|]', REDIRECT_AMPERSAND.sub(' ', match['tail']))
+          and not ERREXIT_SUSPENDED.search(CD_SUBSHELL_LINE.sub('', QUOTED_SEGMENT.sub('Q', script))))
 
 
 def find_trailing_test_mask(command):
   errexit = bool(TOP_LEVEL_ERREXIT.match(LEADING_COMMENTS.sub('', command)))
-  position = 0
+  position = exempted = 0
   while True:
     match = TEST_TRAILING_MASK.search(command, position)
     if not match:
@@ -595,6 +778,13 @@ def find_trailing_test_mask(command):
     # 頂層 set -e 讓測試一失敗 shell 就退出；只看測試這一段自己有沒有 `||`，下一行指令自帶的 fallback 不影響。
     exempt = exempt or (errexit and '||' not in tail)
     exempt = exempt or bool(STATUS_CAPTURED.search(code_tail)) or is_list_only(match, code_tail)
+    if not exempt and exempted < EXEMPTION_LIMIT:
+      exempted += 1
+      exempt = _failure_reaches_exit(command, match, code_tail) or _nested_errexit(command, match)
+      if not exempt and is_quoted_text(command, match.start('runner')):
+        # 同一行後面可能還有真的測試，只略過這個名稱。
+        position = match.end('runner')
+        continue
     if not exempt and not is_usage_query(match, code_tail):
       mask_cmd = match.group('mask').strip().split()[0]
       separator = ';' if match.group('sep') == ';' else '⏎'
@@ -697,6 +887,7 @@ def main():
       '單引號 `python3 -c \'...\'` 內含 `\\"` 且無法通過 Python AST 語法解析。'
       '在單引號腳本的雙引號 f-string 表達式內寫 `\\"` 會直接觸發 SyntaxError；'
       '請改用 `python3 - <<\'PY\'` 多行單引號 heredoc、在 f-string 內改用單引號（或 Python 3.12+ 直接不加反斜線），或先抽為局部變數。'
+      '如果原指令靠管線把資料餵給 python，不要改用 heredoc（腳本會佔掉 stdin，資料讀不到），改用 Write 寫成腳本檔後執行 `… | python3 script.py`。'
       f'解析錯誤：{py_err}'
     )
     print(json.dumps({

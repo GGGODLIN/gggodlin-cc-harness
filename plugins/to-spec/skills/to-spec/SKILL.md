@@ -17,7 +17,7 @@ upstream-pinned: 6654f6b
 
 0a. **Sharpen offer（Step 1 前，僅未讀一手材料時）**：若本 session 已實讀目標程式碼／外部 API 文件、已跑 `/sharpen` 或使用者已答過此題，說明命中條件後跳過直進 Step 1；否則僅問一句（預設推薦跑）：「要不要先跑 /sharpen（唯讀查到底，再帶發現回來對齊）？我推薦跑，因為〈一句指出尚未實查的第一手程式碼或 API 材料〉。」同意則 invoke `Skill(sharpen)` 並將其發現回帶 Step 0 檢查；拒絕則進 Step 1。
 
-1. 必要時先查 repo 確認受影響模組與現有邊界，全程沿用領域詞彙與相關 ADR。如果實質改變權限、資料、對外行為、部署或架構假設，就在第 2 步前讀[決策回查](references/decision-revalidation.md)，把已查實的影響併入原討論，交接與送審依該指引分開。
+1. 必要時先查 repo 確認受影響模組與現有邊界，全程沿用領域詞彙與相關 ADR。如果這次有實質改動（只改字、排版或不改行為的整理除外），就在第 2 步前讀[決策回查](references/decision-revalidation.md)，把已查實的影響併入原討論，交接與送審依該指引分開。
 
 2. 擬定測試 seam（優先沿用既有、越高越少越好，理想為 1 個）。如果需求涉及不變量（含權限、跨端契約），就在確認 seam 前讀 `references/verification-recipes-and-probes.md`「不變量驗證」，依該段合問或自選，不另開一輪。Check with the user that these seams match their expectations. Done when: the user has confirmed the seams. Then continue to step 2a.
 

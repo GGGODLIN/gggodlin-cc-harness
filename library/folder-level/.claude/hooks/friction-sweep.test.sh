@@ -9,7 +9,9 @@ FIX=$(mktemp -d "${TMPDIR:-/tmp}/friction-sweep.XXXXXX") || exit 1
 trap 'rm -rf "$FIX"' EXIT
 export HOME="$FIX/home" TMPDIR="$FIX/tmp" TRIAL_REVIEW_MARKER_DIR="$FIX/tmp"
 mkdir -p "$HOME/Desktop/projects/.claude/trials" "$TMPDIR" || exit 1
-unset FRICTION_STATE_DIR FRICTION_THRESHOLD TRIAL_REVIEW_QUERY_ONLY
+unset FRICTION_STATE_DIR FRICTION_THRESHOLD FRICTION_MAX_AGE_DAYS TRIAL_REVIEW_QUERY_ONLY
+# 既有案例的條目多寫死 2026-08-06；固定「今天」讓它們不逾期，只有 case 10 測逾期
+export FRICTION_TODAY=2026-08-10
 PASS=0; FAIL=0; SKIP=0
 
 run_hook() { # $1=session_id $2=scan_home
@@ -261,6 +263,53 @@ assert "待折總數低於門檻時唯讀預檢不報" no "$OUT"
   echo; echo "## 已折／已否決"; } > "$G7J"
 OUT=$(run_hook_q c7j_g "$H7J")
 printf '%s' "$OUT" | grep -q '🧰' && { echo "FAIL: 待落地項被計入唯讀預檢門檻"; echo "$OUT"; FAIL=$((FAIL+1)); } || { echo "PASS: 待落地項不計入唯讀預檢門檻"; PASS=$((PASS+1)); }
+
+# === case 10: 放超過 30 天的零星條目也提報（2026-12-25）===
+# known-bad：只看單檔 ≥3 時，每檔 1～2 條的紀錄永遠不會進任何提醒或批次，盤點當天已有 35 條超過 30 天。
+ok() { # $1=desc $2=exit code $3=失敗時印的輸出
+  if [ "$2" -eq 0 ]; then echo "PASS: $1"; PASS=$((PASS+1)); else echo "FAIL: $1"; echo "${3:-}"; FAIL=$((FAIL+1)); fi
+}
+raw() { # $1=path，其餘每個參數一整行條目
+  local p="$1"; shift; mkdir -p "$(dirname "$p")"
+  { echo "# fixture"; echo; echo "## 待折"; echo; printf '%s\n' "$@"; echo; echo "## 已折／已否決"; } > "$p"
+}
+H10="$FIX/h10"; L10="$H10/.claude/skills/mech-a/friction-log.md"
+S10="$H10/.claude/logs/friction-sweep/.claude_skills_mech-a_friction-log.md.notified"
+mkdir -p "$H10/.claude/friction"
+# 邊界：2026-07-11 距 2026-08-10 剛好 30 天不報，2026-07-10 是 31 天要報
+raw "$L10" "- 2026-07-11 剛好三十天"
+OUT=$(run_hook c10a "$H10"); assert "剛好 30 天不報" no "$OUT"
+OUT=$(run_hook_q c10b "$H10"); assert "剛好 30 天唯讀預檢不報" no "$OUT"
+raw "$L10" "- 2026-07-10 三十一天"
+OUT=$(run_hook_q c10c "$H10"); assert "31 天單檔 1 條唯讀預檢要報" yes "$OUT"
+[ ! -e "$S10" ]; ok "唯讀預檢不寫逾期標記" $?
+OUT=$(run_hook c10d "$H10"); assert "31 天單檔 1 條白天要報" yes "$OUT"
+printf '%s' "$OUT" | grep -q '放超過 30 天：.claude/skills/mech-a/friction-log.md(1)'; ok "逾期原因與檔名寫在提醒行" $? "$OUT"
+! printf '%s' "$OUT" | grep -q '過門檻：'; ok "只因逾期而報時不寫成過門檻" $? "$OUT"
+OUT=$(run_hook c10e "$H10"); assert "同一條逾期白天只提醒一次" no "$OUT"
+OUT=$(run_hook_q c10f "$H10"); assert "提醒過的逾期條目唯讀預檢仍報" yes "$OUT"
+# 旁路：逾期提醒不得把同檔新條目算成已提醒，否則它們湊滿 3 條時不會報
+raw "$L10" "- 2026-07-10 三十一天" "- 2026-08-09 新一"
+OUT=$(run_hook c10g "$H10"); assert "逾期提醒過後加 1 條新的不報" no "$OUT"
+raw "$L10" "- 2026-07-10 三十一天" "- 2026-08-09 新一" "- 2026-08-09 新二"
+OUT=$(run_hook c10h "$H10"); assert "逾期 1 條加新 2 條湊滿門檻要報" yes "$OUT"
+printf '%s' "$OUT" | grep -q '過門檻：'; ok "湊滿門檻時寫過門檻" $? "$OUT"
+# 先跟整批提醒過、之後放到逾期：再提醒一次
+OUT=$(FRICTION_TODAY=2026-09-20 run_hook c10i "$H10"); assert "整批提醒過的條目逾期時再提醒一次" yes "$OUT"
+OUT=$(FRICTION_TODAY=2026-09-21 run_hook c10j "$H10"); assert "隔天不再重複" no "$OUT"
+# 同一次掃描同時過門檻又有逾期：兩個原因都要看得到，檔案只算一次
+H11="$FIX/h11"; mkdir -p "$H11/.claude/friction"
+raw "$H11/.claude/skills/mech-b/friction-log.md" "- 2026-07-10 舊" "- 2026-08-09 新一" "- 2026-08-09 新二"
+OUT=$(run_hook c11a "$H11")
+printf '%s' "$OUT" | grep -q '1 檔共 3 項，過門檻：.claude/skills/mech-b/friction-log.md(3，其中 1 項放超過 30 天)'; ok "同時過門檻與逾期時兩個原因都顯示" $? "$OUT"
+OUT=$(run_hook c11b "$H11"); assert "兩個原因都提醒過後不重複" no "$OUT"
+# 不計入：公司側、已拍板待落地、休眠；沒有日期的條目不會逾期；0 可關閉
+raw "$L10" "- 2026-01-01 [target=rule:~/Desktop/work/acme/a.md] 公司側" "- 2026-01-01 [pending_implementation x] 待落地" "- 沒有日期"
+printf '\n## 休眠\n\n- 2026-01-01 休眠條目\n' >> "$L10"
+OUT=$(run_hook_q c10k "$H10"); assert "公司側、待落地、休眠、無日期都不因逾期提報" no "$OUT"
+raw "$L10" "- 2026-07-10 三十一天"
+OUT=$(FRICTION_MAX_AGE_DAYS=0 run_hook_q c10l "$H10"); assert "天數設 0 關閉逾期條件" no "$OUT"
+OUT=$(FRICTION_TODAY=garbage run_hook_q c10m "$H10"); assert "日期無法解析時不誤報" no "$OUT"
 
 # === case 8: 個人側具名檔進掃描範圍（2026-09-12）===
 # pr-review/friction.md 被 gitignore 單獨排除、不能搬進 skills/ 樹，改由 PRIVATE_FRICTION_FILES 具名掃描。

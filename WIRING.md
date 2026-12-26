@@ -335,7 +335,6 @@
 
 ### 用到的元件
 
-- `library/agents/semble-search.md`
 - `library/hooks/semble-root-block.py`
 - `library/rules/common/code-search.md`
 
@@ -423,7 +422,6 @@
 - `library/references/strong-models.md`
 - `library/scripts/pr-review-codex-set.mjs`
 - `library/scripts/skillevaluator-trial.py`
-- `library/skills/handoff-impl`
 - `library/skills/implement`
 - `library/skills/multi-ai-ideate`
 - `library/social-info/scripts/local-analysis/recap-daily.sh`

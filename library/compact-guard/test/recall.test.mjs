@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { renderRecoveryPacket, withUserLines } from "../src/text.mjs";
-import { recall } from "../src/recall.mjs";
+import { canLocateUserLine, recall } from "../src/recall.mjs";
 
 const script = fileURLToPath(new URL("../bin/recall.mjs", import.meta.url));
 const sessionId = "fixture-main";
@@ -166,4 +166,18 @@ test("locator keeps first and latest positions, marks gaps and never displaces e
   assert.match(guided, /使用者行 10,…,.*8920；/u);
   assert.ok(guided.length <= 8500);
   assert.equal(guided.slice(guided.indexOf("\nRecords:")), full.slice(full.indexOf("\nRecords:")));
+});
+
+test("lists and locates a prompt sent while the agent was busy", async t => {
+  const queued = (prompt, kind = "human") => ({
+    sessionId, type: "attachment",
+    attachment: { type: "queued_command", commandMode: "prompt", prompt, origin: { kind } }
+  });
+  const { run } = await fixture(t, [user("刪掉它"), assistant("處理中"), queued("先不要刪"), queued("別的 agent", "peer")]);
+  const text = success(run());
+  assert.match(text, /U1.*刪掉它.*U3.*先不要刪/su);
+  assert.doesNotMatch(text, /別的 agent|來源不明/u);
+  assert.equal(canLocateUserLine(queued("先不要刪"), sessionId), true);
+  assert.equal(canLocateUserLine(queued("先不要刪"), "other"), false);
+  assert.equal(canLocateUserLine(queued("別的 agent", "peer"), sessionId), false);
 });

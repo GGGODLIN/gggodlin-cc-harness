@@ -1,5 +1,5 @@
 ---
-description: "Use when 使用者對當前 main model 這一輪的思考品質不滿意、想把單次判斷外包給另一個模型，而不想為此把整個 session 換成更貴的 model；或明說「問一下 advisor」「找個顧問」「換顆腦袋看」「這個叫 Fable 想想」。也用於使用者只輸入 `/advisor`，或尚未決定方案、想請顧問獨立提出候選方案時。Do not use for：要外部模型實際動手改檔或跑第二次實作嘗試（實作委外走 handoff-impl、卡關救援走 codex:rescue）、spec 對抗式審查（review-spec）、事實查證（research-before-answer）。分界是顧問只回判斷、不留下任何改動；需要它動手就不是這支。"
+description: "Use when 使用者對當前 main model 這一輪的思考品質不滿意、想把單次判斷外包給另一個模型，而不想為此把整個 session 換成更貴的 model；或明說「問一下 advisor」「找個顧問」「換顆腦袋看」「這個叫 Fable 想想」。也用於使用者只輸入 `/advisor`，或尚未決定方案、想請顧問獨立提出候選方案時。Do not use for：要外部模型實際動手改檔或跑第二次實作嘗試（實作委外走 agent-dispatch、卡關救援走 codex:rescue）、spec 對抗式審查（review-spec）、事實查證（research-before-answer）。分界是顧問只回判斷、不留下任何改動；需要它動手就不是這支。"
 argument-hint: "[--blind|--full] [顧問代號] <要問的問題>；空參數 = 從當前 context 整理理解並列出選項"
 ---
 
@@ -122,7 +122,7 @@ printf '%s' "$FABLE_RECEIPT" | jq -e '
 
 需要 GPT 視角時，推薦可讀本機的 `advisor-codex`。能自查之席位給 session jsonl 路徑。**同模型排除**：main 本身是 Fable 時不推選項 1，改推 `advisor-codex` 或明示為同模型複查。選項 1 的 `<fable-ok>` 必放 `description`（T2-routing-gate 只認 description）。
 
-**完成條件**：使用者已選定顧問（或有明示參數），材料足且非未答／取消。選項 1（CC）確認 description 含 `<fable-ok>` 且 main 非 Fable；選項 1（Codex Desktop）核對 first-party `claude-fable-*`、非空結果與 session id；第三方 Fable／選項 2 均經 `open-seat.py` 啟動唯讀鎖、`worker-turns.py` 驗首行「做完了」並關席，回報標成第三方 Fable／Codex（不冒充原生）。
+**完成條件**：使用者已選定顧問（或有明示參數），材料足且非未答／取消。選項 1（CC）確認 description 含 `<fable-ok>`，main 是 Fable 時已明示為同模型複查；選項 1（Codex Desktop）核對 first-party `claude-fable-*`、非空結果與 session id；第三方 Fable／選項 2 均經 `open-seat.py` 啟動唯讀鎖、`worker-turns.py` 驗首行「做完了」並關席，回報標成第三方 Fable／Codex（不冒充原生）。
 ## Step 4：打包問題
 
 固定四段，缺一即補（無參數沿用 Step 0 自由文字目的）：

@@ -67,7 +67,7 @@
 
 ⚠️ **本段最重要的 review 訊號**：11 條裡 10 條出生於 **opus-4-7／4-8 世代**（2026-04〜06）。opus-5 已於 2026-07-25 經 alias 位移入役、隔了兩個世代 → 下次換代 review 的最高優先重驗對象就是這一批。
 
-### a3. `rules/common/performance.md`
+### a3. `rules/common/performance.md`（2026-12-22 已刪檔，僅存的 `rules-dont-pin-model-name` 移到 `skills/skill-creator/SKILL.md` 本地規範第 15 條）
 
 | slug | scope | 類別傾向 | 出生證明／備註 |
 |---|---|---|---|
@@ -176,7 +176,6 @@
 printf "CLAUDE.md規則行 %s\n"    "$(grep -c '^- \|^## ' ~/.claude/CLAUDE.md)"
 printf "fact-check條 %s\n"       "$(grep -c '^[0-9]\+\. \*\*' ~/.claude/rules/common/fact-check.md)"
 printf "dispatch規則行 %s\n"     "$(grep -c '^- \|^[0-9]\+\. \*\*' ~/.claude/rules/common/dispatch-and-verify.md)"
-printf "performance行 %s\n"      "$(grep -c '^- ' ~/.claude/rules/common/performance.md)"
 printf "routing-SSOT段 %s\n"     "$(grep -c '^## \|^### ' ~/.claude/references/subagent-routing.md)"
 printf "agents參數行 %s\n"       "$(grep -rh -E '^(model|effort):' ~/.claude/agents/*.md | wc -l | tr -d ' ')"
 printf "workflows參數處 %s\n"    "$(grep -roh -E "model: *'[a-z0-9.-]+'|effort: *'[a-z]+'" ~/.claude/workflows/*.js | wc -l | tr -d ' ')"

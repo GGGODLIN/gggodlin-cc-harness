@@ -18,13 +18,13 @@ c. **Stack 對標摘要（兩軸）**，寫成一段可嵌進 subagent prompt �
    - **活系統清單**（會漂移，動態撈、不硬編）：逐一讀取四個來源，按固定格式產出收據，再用完整集合整理當前持續優化中的系統：
      ```text
      STACK_RECEIPT v1
-     active-trials: 來源=~/Desktop/projects/.claude/trials/active.md；抽取=以含 YYYY-MM-DD 的括號收尾之全部 H2 trial 標題；完整新格式逐項讀 `started`／`status`／`detail` 索引欄位、按 detail 指針讀長段並核對前兩行 `detail-key`／`detail-title`；沒有索引欄位的 legacy H2 直接讀 H2 下長段；索引不完整、detail 缺檔或身分不符報 `detail-missing`／`detail-mismatch`；count=<N>；items=<完整名稱集合>
+     active-trials: 來源=~/Desktop/projects/.claude/trials/active.md；抽取=以含 YYYY-MM-DD 的括號收尾之全部 H2 trial 標題；名稱清單只需要標題，不逐筆開明細；標題看得出和本 pack 主題相關的，才按 `detail` 指針讀長段並核對前兩行 `detail-key`／`detail-title`（沒有索引欄位的 legacy H2 直接讀 H2 下長段），缺檔或身分不符報 `detail-missing`／`detail-mismatch`；count=<N>；items=<完整名稱集合>
      local-analysis-channels: 來源=~/.claude/workflows/local-analysis.js；定位=CHANNELS；抽取=陣列內全部 key；count=<N>；items=<完整 key 集合>
      work-index: 來源=~/.claude/memory/work/_INDEX.md；抽取=目標以 /_INDEX.md 結尾的全部 Markdown link；count=<N>；items=<完整標題集合>
      projects-index: 來源=~/.claude/memory/projects/_INDEX.md；抽取=目標以 /_INDEX.md 結尾的全部 Markdown link；count=<N>；items=<完整標題集合>
      ```
      `count` 與 `items` 必須來自當次讀檔，無命中寫 `count=0；items=NONE`；不得填 yes/no、`read`、`done` 或憑印象補寫，兩個 memory index 不得合併。吸收候選才能路由到具體活系統而非籠統「放 memory」。
-   - 附使用者環境的 **deny / 衝突清單**（AskUserQuestion deny、Explore deny、haiku deny、不寫註解等），subagent 對標時直接標衝突
+   - 附使用者環境的 **deny / 衝突清單**（以當下 `settings.json` 的 `permissions.deny` 與 context 裡的全域規則為準，例如 AskUserQuestion、Explore），subagent 對標時直接標衝突
 
 完成判準：舊裁決全部標了 unchecked prior 或「無既評」、N 已計；`STACK_RECEIPT v1` 四個命名欄位各恰出現一次，來源可定位，`count` 與完整 `items` 已填實值且無 `<...>`；active-trials 逐項分辨完整新格式與無索引欄位的 legacy H2，索引不完整、detail 缺檔或身分不符明報 `detail-missing`／`detail-mismatch`；同一份收據已原樣帶入 Step 2 prompt；對標摘要含七層 + 活系統 + deny 清單三塊。任一來源讀取失敗或收據不完整時停在 Step 1，不派 Step 2 agents。
 

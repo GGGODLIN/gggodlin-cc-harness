@@ -83,6 +83,7 @@ description: "舞台與技術棧已定時，先查規則與 SDK 再平行派多�
 
 若執行超過 30 秒，使用 `Bash` 的 `run_in_background: true` 啟動，等待背景完成通知（禁止用 `sleep` 輪詢）。若使用者同時提供了外部 AI 產出的 Markdown 檔案，一併納入下一步的讀取清單。
 
+
 **Done when**：腳本執行完畢並印出 6 席 `SEAT_RESULT` 狀態列，每席皆確認為 `completed`、`completed_retry`、`skipped_probe` 或明確記錄 `failed`（不把空檔當成成功），主 session 已用 `Read` 讀完所有非空產出檔。完成後接步驟 4。
 ### 4. Synthesize, Extract "1+2 Hybrid", and Present Top 5
 

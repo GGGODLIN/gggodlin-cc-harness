@@ -28,7 +28,7 @@ A permit issued by any harness command (review-spec Tier 3 dual run, review-spec
 
 ### Requirement: Sameness of content is checked by stored text, not hash
 
-Where a gate must confirm that a dispatched call equals what the command prepared (pr-review C4 dispatch, bitbucket-pr-mutation proposal), the command SHALL keep the prepared text in its existing owner-only state file and the gate SHALL compare the dispatched text to it for equality. A gate SHALL NOT re-verify its own owner-only state file by digest (the matt-tdd-gate prefix check is removed, not replaced). Snapshot copies of subjects SHALL remain; immutability MUST rely on copying and file permissions, not on a digest.
+Where a gate must confirm that a dispatched call equals what the command prepared (pr-review C4 dispatch, bitbucket-pr-mutation proposal), the command SHALL keep the prepared text in its existing owner-only state file and the gate SHALL compare the dispatched text to it for equality. For the pr-review C4 dispatch the gate MAY instead accept a short dispatch whose prompt names the session's permit and whose other fields equal the stored ones; it SHALL then hand the stored text to the runtime as the tool input (PreToolUse `updatedInput`), so the dispatched content is the stored text by construction and the model never retypes it. A gate SHALL NOT re-verify its own owner-only state file by digest (the matt-tdd-gate prefix check is removed, not replaced). Snapshot copies of subjects SHALL remain; immutability MUST rely on copying and file permissions, not on a digest.
 
 #### Scenario: Dispatched packet equals stored packet
 - **WHEN** the dispatched prompt's packet section equals the stored text byte for byte
@@ -37,6 +37,14 @@ Where a gate must confirm that a dispatched call equals what the command prepare
 #### Scenario: Dispatched packet differs
 - **WHEN** any byte differs
 - **THEN** the gate denies the call with a reason saying the packet was altered after preparation
+
+#### Scenario: Short C4 dispatch receives the stored text
+- **WHEN** the dispatched prompt is exactly `C4_DISPATCH permit=<permit_id>` for the session's unconsumed, unexpired permit and every other field equals the stored one with no extra field
+- **THEN** the gate allows the call, consumes the permit, and replaces the tool input with the stored text
+
+#### Scenario: Short C4 dispatch does not match the permit
+- **WHEN** the short dispatch names another permit_id, changes a stored field, or adds a field
+- **THEN** the gate denies the call without consuming the permit
 
 ### Requirement: Receipts, manifests and envelopes carry no digest fields
 

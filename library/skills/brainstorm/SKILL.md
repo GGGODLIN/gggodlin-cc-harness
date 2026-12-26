@@ -14,7 +14,7 @@ A topic that has not taken shape yet is not a small version of a decided one, an
 3. **A missing dimension** — the thing gets designed well and then never used, because nobody asked "in what situation would you reach for this".
 4. **Evaporating residue** — "we considered X and dropped it because Y" lives only in this session's context and is re-derived from scratch next time.
 
-The first three are invisible from the inside: an anchored discussion feels focused, and a missing dimension leaves no trace until months later. So the countermeasures below are unconditional structural steps, not things to stay alert for. Run them even when the topic looks obvious.
+The first three are invisible from the inside: an anchored discussion feels focused, and a missing dimension leaves no trace until months later. So the countermeasures below are unconditional structural steps, not things to stay alert for. Run them even when the topic looks obvious. One exception: if the user has already locked a single direction and is refining it, go straight to the discriminating questions (step 3).
 
 ## Process
 
@@ -150,4 +150,4 @@ Any of these: back up to the step that was skipped and run it.
 
 ## 踩過的坑
 
-- 2026-08-05 實例（trial-review 認領鎖設計 session）：skill 在討論已進行約百餘則、方向大致成形後才被 invoke——載入了但五步協議詞彙零出現，流程被既有討論吸收。這不是失敗模式而是邊界：協議的價值窗在「開場未定形」，討論已收斂到單一設計題時，invoke 只是載入背景紀律、五步自然退位。判準：invoke 時若使用者已鎖定唯一方向且在細化，直接進鑑別式提問（步驟 3）即可、不必回頭硬跑框架發散。
+- 實例：skill 在討論已進行約百餘則、方向大致成形後才被 invoke——載入了但五步協議詞彙零出現，流程被既有討論吸收。這不是失敗模式而是邊界：協議的價值窗在「開場未定形」，討論已收斂到單一設計題時，invoke 只是載入背景紀律、五步自然退位。對應的例外寫在上方「Run them even when…」那段。

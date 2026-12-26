@@ -33,8 +33,8 @@ from pathlib import Path
 import sys
 lines = Path(sys.argv[1]).read_text().splitlines()
 validator = next((index for index, line in enumerate(lines) if 'node ' in line and 'agent-contract-validator.mjs' in line), -1)
-pointer = next((index for index, line in enumerate(lines) if '接 §10.3 Agent contract validator closeout' in line), -1)
-closeout = next((index for index, line in enumerate(lines) if line.startswith('### 10.3 Agent contract validator closeout')), -1)
+pointer = next((index for index, line in enumerate(lines) if '接 §10.2 Agent contract validator closeout' in line), -1)
+closeout = next((index for index, line in enumerate(lines) if line.startswith('### 10.2 Agent contract validator closeout')), -1)
 pitfalls = next((index for index, line in enumerate(lines) if line.startswith('## 踩過的坑')), -1)
 if validator < 0 or pointer < 0 or closeout < 0 or pitfalls < 0 or pointer >= closeout or closeout >= pitfalls:
     raise SystemExit(1)
@@ -45,7 +45,7 @@ python3 - "$SKILL" "$TMP/closeout.sh" <<'PY'
 from pathlib import Path
 import sys
 lines = Path(sys.argv[1]).read_text().splitlines()
-anchor = next(index for index, line in enumerate(lines) if line.startswith('### 10.3 Agent contract validator closeout'))
+anchor = next(index for index, line in enumerate(lines) if line.startswith('### 10.2 Agent contract validator closeout'))
 start = next(index for index in range(anchor, len(lines)) if lines[index].strip() == '```bash')
 end = next(index for index in range(start + 1, len(lines)) if lines[index].strip() == '```')
 Path(sys.argv[2]).write_text('\n'.join(lines[start + 1:end]) + '\n')

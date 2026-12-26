@@ -26,7 +26,7 @@
 # - subagent_type != "general-purpose" → 跳過；routed-mech 例外，description 必須含 <mech-ok>
 # - workflow context 偵測（transcript_path 含 /workflows/wf_*/） → 跳過（workflow fan-out 不擋）
 # - CC_FABLE_MAIN=1（fable-gate 注入、main 為 Fable）且未指定 tool_input.model 且無 <fable-ok> → deny
-# - model:fable 只接受 description 的失敗升級 <fable-ok>、architecture-critic 消耗可信 Tier 3 permit，或 routed-judge 消耗可信 YAGNI batch permit
+# - model:fable 只接受 description 的 <fable-ok>（失敗升級，或 /review-spec yagni 的 c 席在使用者明選原生 Fable 後帶的輕量標記 `<fable-ok> yagni-c:<stories|decisions>`）、architecture-critic 消耗可信 Tier 3 permit；routed-judge 消耗可信 YAGNI batch permit 只是帶舊 <review-spec-yagni:v1 …> 標記時的回退分支
 # - YAGNI permit 由同 session 真實 /review-spec yagni、模型選單與後續人類 Fable 選擇建立，以身分欄位綁定（session、事件 uuid、permit_id、batch、packet 路徑、到期時間）；固定 marker、別 session、重放 batch、過期、model mapping 漂移均 fail closed
 # - subagent_type=fork（CC v2.1.232 起內建、model 恆 = main、override 被忽略）：
 #   兩軸分開（2026-09-05 起，取代 2026-08-14 B 案）——

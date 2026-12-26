@@ -34,6 +34,8 @@ description: Use when 自然語言要求探索／固化瀏覽器 E2E、擴案例
 
 如果是 `work-kind=contract`，就呼叫 `Skill(e2e-contract)`，交入原始任務、已選工具、契約位置及同題確認／續做資料，註明由 route 正式選派；然後結束路由，不直接進執行子 skill。e2e-contract 負責核對人的確認再交選定工具。
 
+交入任一子 skill 時，在交入內容加上這句：「如果在 M5 上，第一次真正執行 e2e（`npx playwright test`、`npx e2e run`、`npx e2e explore` 等，平行探索也算）前，先用 `cloud-sandbox` 選外派目標。」子 skill 的執行步驟沒寫這點，TesterArmy 是上游原檔，不在那裡改。
+
 如果是普通工作，保留下面原路徑：
 
 1. 如果選舊版，就呼叫 `Skill(e2e-explore-then-batch)`，把原始任務與本次選擇一起交入，註明本次由 e2e-route 選派。

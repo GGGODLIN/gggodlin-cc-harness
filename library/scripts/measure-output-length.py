@@ -2,14 +2,15 @@
 """按 model 統計 Claude Code 互動閱讀窗的可見文字負荷。"""
 
 import collections
-import glob
 import json
-import os
 import statistics
 import sys
 from datetime import datetime
+from pathlib import Path
 
-DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from ccsi_transcripts import CcsiError, TranscriptSourcesUnavailable, check_transcript_sources, list_transcripts
+
 DEFAULT_SINCE = "2026-07-18"
 LOCAL_TIMEZONE = None  # Use the system's local offset for each timestamp.
 
@@ -245,10 +246,6 @@ def read_entries(path, before=None):
   return entries
 
 
-def candidate_files(root):
-  return sorted(glob.glob(os.path.join(root, "*", "*.jsonl")))
-
-
 def primary_model(window):
   if window["closed_by"] != "next_human" or len(window["models"]) != 1:
     return None
@@ -258,11 +255,10 @@ def primary_model(window):
   return model
 
 
-def collect(root, since, before=None):
+def collect(files, since, before=None):
   before_timestamp = parse_timestamp(before)
   if before and before_timestamp is None:
     raise ValueError("invalid before timestamp: %s" % before)
-  files = candidate_files(root)
   windows = []
   uncertain_boundaries = []
   for path in files:
@@ -347,8 +343,16 @@ def main(argv=None):
   since = args[0] if args else DEFAULT_SINCE
   datetime.strptime(since, "%Y-%m-%d")
   before = args[1] if len(args) > 1 else None
-  print_report(collect(DEFAULT_ROOT, since, before), since)
+  query = dict(vendors=["cc"], since=since, subagents="exclude")
+  result = collect(list_transcripts(**query), since, before)
+  check_transcript_sources(**query)
+  print_report(result, since)
 
 
 if __name__ == "__main__":
-  main()
+  try:
+    main()
+  except TranscriptSourcesUnavailable as error:
+    sys.exit(error.skip_message)
+  except CcsiError as error:
+    sys.exit(str(error))

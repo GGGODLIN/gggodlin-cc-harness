@@ -2,7 +2,7 @@
 
 程式沒改就把同一個驗證指令再跑一次，不會產生新證據；這支 hook 在偵測到一字不差的重跑時提醒換驗證角度。
 
-**解決的問題**：指令失敗或連續重跑同一驗證時提醒先查根因、換角度驗證，不原地盲重跑
+**解決的問題**：程式沒改又原樣重跑已成功的驗證時，提醒換角度驗證，不原地盲重跑
 
 ## 快速安裝（Claude Code 2.1.275+）
 
@@ -30,19 +30,6 @@ claude plugin install repeat-verify-reminder@claude-harness --scope user
 
 ```json
 {
-  "PostToolUseFailure": [
-    {
-      "matcher": "Bash",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "~/.claude/hooks/repeat-verify-reminder.sh",
-          "timeout": 10,
-          "statusMessage": "repeat-verify 失敗重跑檢查..."
-        }
-      ]
-    }
-  ],
   "PostToolUse": [
     {
       "matcher": "Bash|Edit|Write|NotebookEdit|Agent",

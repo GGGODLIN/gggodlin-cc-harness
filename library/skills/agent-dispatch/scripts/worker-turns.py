@@ -199,6 +199,16 @@ def locate_turn_file(harness: str, session: str, cwd: str | None) -> tuple[Path 
   return matches[0], None
 
 
+def last_text_run(content) -> list[dict]:
+  runs: list[list[dict]] = [[]]
+  for block in content if isinstance(content, list) else []:
+    if isinstance(block, dict) and block.get("type") == "text":
+      runs[-1].append(block)
+    elif runs[-1]:
+      runs.append([])
+  return next((run for run in reversed(runs) if run), [])
+
+
 def extract_pi_turn(records: list[dict], session: str, turn: int) -> tuple[str | None, str | None]:
   matched_header = False
   for r in records:
@@ -240,6 +250,10 @@ def extract_pi_turn(records: list[dict], session: str, turn: int) -> tuple[str |
   final_text = text_of(content)
   if not final_text.strip():
     return None, f"第 {turn} 輪回覆是空白"
+  # pi 會把交件前的進度話和交件放在同一則訊息，中間隔著 thinking；整則接起來，首行就變成進度話。
+  last_run = text_of(last_text_run(content))
+  if not classify_reply(final_text)["delivered"] and classify_reply(last_run)["delivered"]:
+    return last_run, None
   return final_text, None
 
 

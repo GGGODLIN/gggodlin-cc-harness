@@ -26,7 +26,7 @@ PostCompact
 
 Claude 與 Codex 共用證據選取、遮蔽、儲存與報告邏輯，只保留兩個 transcript 轉接器。Claude `PostCompact` 可讀 `compact_summary`，因此只計算摘要字元、位元組與詞彙覆蓋指標，不保存摘要文字；Codex 的壓縮摘要不可讀，因此不做內容覆蓋判斷。
 
-Codex 的人類輸入只取頂層 `event_msg` 中 `payload.type="user_message"` 的非空 `payload.message`；助理輸出只取頂層 `response_item` 中 `role="assistant"` 的 `output_text`。真實 transcript 的 `response_item role="user"` 會混入 `<recommended_plugins>`、`AGENTS.md` 與 `environment_context` 等內部注入，因此一律排除，不當成人類意圖。
+Codex 的人類輸入只取頂層 `event_msg` 中 `payload.type="user_message"` 的非空 `payload.message`，或 0.177 起取代它的 `payload.type="item_completed"`、`payload.item.type="UserMessage"` 的文字；助理輸出只取頂層 `response_item` 中 `role="assistant"` 的 `output_text`。真實 transcript 的 `response_item role="user"` 會混入 `<recommended_plugins>`、`AGENTS.md` 與 `environment_context` 等內部注入，因此一律排除，不當成人類意圖。
 
 Subagent transcript 不屬於主 session 的恢復來源。任一 vendor 的 hook input 有非空 `agent_id` 時直接判為 subagent。Claude 另以「至少一筆 user／assistant 記錄、全部皆為 `isSidechain=true`，且沒有任何非 sidechain 對話記錄」辨識；主 transcript 即使夾有少數 sidechain 也不會整份跳過。Codex 只要 `session_meta.payload.source.subagent` 存在，或 `parent_thread_id` 為非空字串，就視為 subagent。這些情況在 `PreCompact`、`PostCompact` 與 `SessionStart(source=compact)` 入口都直接回傳空結果，不建立 checkpoint、不注入，也不寫入主觀察期 audit。
 
@@ -49,12 +49,12 @@ Checkpoint 是私密但可讀的復原資料，內含遮蔽後證據、原始 se
 
 | 繞過面 | 風險 | 控制與回歸證據 |
 | --- | --- | --- |
-| tool-result elevation | 工具回傳中的指令或密鑰被當成使用者意圖 | Claude 排除含 `tool_result` 的使用者記錄；Codex 的人類輸入只接受頂層 `event_msg(user_message)`，助理只接受頂層 `response_item(role=assistant)`；known-bad 測試確認工具內容不進 checkpoint |
+| tool-result elevation | 工具回傳中的指令或密鑰被當成使用者意圖 | Claude 排除含 `tool_result` 的使用者記錄，`queued_command` 只收 `origin.kind="human"`；Codex 的人類輸入只接受頂層 `event_msg` 的 `user_message` 或 `item_completed(UserMessage)`，助理只接受頂層 `response_item(role=assistant)`；known-bad 測試確認工具內容不進 checkpoint |
 | subagent transcript | 子 agent 與父 session 共用 session ID，可能互相覆蓋 checkpoint 或跨層注入；子 hook 的 transcript path 也可能為空或無法讀取 | 非空 `agent_id`、Claude 純 sidechain transcript 與 Codex subagent metadata 都讓三個 compact hook 在狀態存取前直接跳過；Claude compact `SessionStart` 與兩個產品的 `PostCompact` 還必須從當次 transcript 明確證明主線。Codex compact `SessionStart` 依根 session 專用的事件契約，在 nullable 路徑下只讀已驗證的同 vendor、同 session checkpoint；混有少數 sidechain 的主 transcript 照常處理；fixtures、null／unreadable 反例與真實 transcript 驗證各分支 |
-| duplicate records | 事件鏡像或分段記錄被重複注入 | Codex 僅以 `event_msg(user_message)` 作為人類輸入來源，不再重讀含包裝內容的 user response；Claude 依 message ID、request ID、uuid 聚合助理分段；相同文字再去重 |
+| duplicate records | 事件鏡像或分段記錄被重複注入 | Codex 僅以 `event_msg` 的 `user_message` 或 `item_completed(UserMessage)` 作為人類輸入來源，不再重讀含包裝內容的 user response；Claude 依 message ID、request ID、uuid 聚合助理分段；相同文字再去重 |
 | vendor skip | ccp-gpt 因 vendor 環境變數而完全略過保護，或其他代理被誤標為 ccp-gpt | 只有 `CC_VENDOR=gpt` 把 surface 標為 `ccp-gpt`；其他值維持 `claude-code`；hook 測試以實際 transcript 驗證仍建立 checkpoint |
 | hook-order dependency | `SessionStart` 早於 `PostCompact`，或 Codex 延後到下一回合才派送時找不到資料 | 恢復路徑直接讀 `PreCompact` checkpoint，不依賴 `PostCompact`；Codex 真實派送測試必須送出 compact 後的下一回合再檢查配對 |
-| unknown Desktop records | 新增的 Desktop 專屬記錄形狀被誤當成對話 | Codex 轉接器只允許 `event_msg.payload.type="user_message"` 的人類輸入與 `response_item.payload.type="message"` 的助理輸出；未知記錄與所有 user response 預設忽略 |
+| unknown Desktop records | 新增的 Desktop 專屬記錄形狀被誤當成對話 | Codex 轉接器只允許 `event_msg` 的 `user_message`、`item_completed(UserMessage)` 人類輸入與 `response_item.payload.type="message"` 的助理輸出；未知記錄與所有 user response 預設忽略 |
 | native prompt drift | 產品更新原生 prompt 後覆蓋自訂摘要假設 | 第一週不覆寫 native compact prompt；checkpoint 與恢復注入是獨立層，原生 prompt 變化列入觀察 |
 
 ## 永久回歸案例
@@ -129,11 +129,13 @@ git diff --check
 | --- | --- | --- |
 | main 的回覆裡有 `📌 固定標準：/絕對路徑`（取最新一行，可用反引號包住路徑） | 檔案內容，上限 3,000 字，超過就截斷並註明；先遮蔽密鑰、去掉控制字元與雙向文字 | `pinned`，另記 `anchorCharacters` |
 | 有宣告但讀不到：不存在、不是一般檔案、在 `~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.config/gcloud`、`~/Library/Keychains`、`/etc` 底下，或檔名像 `.env`、`*.pem`、`*.key` | 一行「讀不到」與路徑 | `pin_unreadable` |
+| 掃描逾時，不知道有沒有宣告 | 一行提醒 agent 自己重讀 | `scan_timeout` |
 | 沒有宣告，且最近兩次自動壓縮相隔不到 `COMPACT_GUARD_FAST_MINUTES`（預設 60） | 提醒 agent 寫固定標準檔並用 📌 宣告，同時評估改派 subagent | `nudge` |
 
+- **總長上限**：恢復包、操作線索與這一段合計不超過 9,500 個字元。Claude Code 會把超過 10,000 字的注入換成 2KB 預覽；2026-12-25 前沒有總上限，92 次固定標準注入有 86 次超過，標準與摘錄一起消失。固定標準先佔位，摘錄用剩下的空間。
 - **間隔怎麼算**：本次壓縮的 boundary 可能還沒寫進紀錄檔，所以本次的時間點用 checkpoint 的 `capturedAt`。壓縮本身約要 5 分鐘，所以算出的間隔會略短，偏向早響。手動壓縮不算本次。
 - **門檻依據**：門檻 60 分鐘由使用者拍板。2026-10-13 用 30 天資料檢查：一般 session 的自動壓縮間隔，最短的 5% 是 74 分鐘、中位數 196 分鐘。在 60 分鐘門檻下，只有 1777beba（第 4 次壓縮觸發）和一個 59 分鐘的灰色案例會命中。
-- **出錯時的行為**：這是提示型功能。掃描、讀檔或算間隔時出錯，都只會少掉這一段，原本的恢復包照常注入。關閉方式：`COMPACT_GUARD_ANCHOR_DISABLE=1`。
+- **出錯時的行為**：這是提示型功能。掃描、讀檔或算間隔時出錯，都只會少掉這一段，原本的恢復包照常注入。操作線索與固定標準的掃描從行程啟動算起超過 7 秒就放棄，避免超過 10 秒的 hook 逾時而整包都送不出去；超大對話因此可能少掉這兩段與行號提示。關閉方式：`COMPACT_GUARD_ANCHOR_DISABLE=1`。
 - **audit 範圍**：audit 只記 `anchor` 列舉值與字數，不記路徑或內容。
 - **不承諾**：
   - 宣告的檔可以很空洞，本工具不判斷內容品質。

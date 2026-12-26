@@ -310,6 +310,22 @@ else:
     self.assertEqual(len(self.hc_sends()), 1)
     self.assertIn("未驗證", self.hc_sends()[0])
 
+  def test_herdr_core_expired_watch_of_a_working_worker_is_not_reported_as_unverified(self):
+    # 2026-12-10：考試 worker 跑超過 2 小時仍在工作，卻通知 main 身分未驗證，一天誤報 6 次。
+    for last in ({"ended": False, "reason": "timeout"}, {"ended": True, "reason": "status", "status": "working"}):
+      with self.subTest(last=last):
+        self.stub_log.unlink(missing_ok=True)
+        seq = self.root / "hc-seq.json"
+        seq.write_text(json.dumps({"wait": [{"terminal": "t9", "turn": 5, **last}], "get": [{"address": "t3", "state": "live"}]}))
+        result = self.watch_hc(HC_SEQ_FILE=str(seq), HC_WAIT_MAX_TIMEOUTS="2", HC_WAIT_TRANSITION_SLEEP="0.01")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.hc_sends()), 1)
+        message = self.hc_sends()[0]
+        self.assertIn("監看時間到，worker 仍在執行（turn 5）", message)
+        self.assertIn("重新掛", message)
+        self.assertNotIn("未驗證", message)
+        self.assertNotIn("stopped", message)
+
   def test_herdr_core_dead_parent_is_not_sent_message(self):
     result = self.watch_hc(HC_PARENT_DEAD="1")
     self.assertNotEqual(result.returncode, 0)

@@ -32,11 +32,11 @@ description: Use when e2e-route 選派 Playwright 探索固化、e2e-contract �
 └── trajectories/*.md    探索軌跡原始記錄（appendix：實跑輸出）
 ```
 
-已定約定：oldco-shop → `docs/owner/e2e/`（gitignored 個人空間，2026-08-14 拍板）。其他 repo 首次使用時按專案慣例定位，定了就寫進該 repo 的專案指示。
+首次在某個 repo 使用時按專案慣例定位，定了就寫進該 repo 的專案指示。
 
 ## Step 1 — 探索（agent 驅動跑通一次）
 
-1. 用可用的瀏覽器面（Chrome MCP / Codex / Playwright-assisted 皆合法）跑通目標 flow 的單一 case。oldco-shop 場景先讀 memory `pw-live-store-e2e-env-traps` 再動手，別重撞已解過的坑。
+1. 用可用的瀏覽器面（Chrome MCP / Codex / Playwright-assisted 皆合法）跑通目標 flow 的單一 case。動手前先查記憶裡有沒有同一產品或平台的環境坑，別重撞已解過的。
 2. 沿路寫 `trajectories/<flow>-<YYYY-MM-DD>.md`，兩類內容缺一不可：
    - 環境坑＋解法（含機制，不是只寫「繞過了」）
    - 成功軌跡：進入點 URL、每一步的 role/label 定位方式、斷言觀察點、清理動作
@@ -87,8 +87,8 @@ R4【坑有落點】本次探索遇到的環境解法已在 fixture 中（引述
 
 ## 踩過的坑
 
-- oldco-shop 真店三個環境坑（CDN proxy cookie 帶不到、Chrome LNA 擋 127.0.0.1、stale compiled build）解法細節在 memory `pw-live-store-e2e-env-traps`（2026-08-13 實戰），該場景探索前必讀。
+- 對線上真店測試時常見三個環境坑：CDN proxy cookie 帶不到、Chrome LNA 擋 127.0.0.1、stale compiled build。先逐項排除這三項，再判斷是不是產品問題。
 - agent 探索期的 BLOCKED 常是環境不是受測物（OAuth 被 adblock 攔、cookie 撐爆 431——2026-08-12 spike-evidence 實例），誤判成 bug 會白修。
 - grep compiled build 驗 route 存在性不可靠（Closure 重組字串），用 runtime 探針（curl 打 endpoint 看 404 vs 401）。
 - Playwright 版本要跟 `~/Library/Caches/ms-playwright` 既有 browser build 對上，對不上直接 `chromium.launch({ channel: 'chrome' })` 用系統 Chrome 零下載。
-- 宿主 repo 沒有 Playwright 依賴時，在 e2e 資產目錄內自帶獨立 `package.json` 裝 `@playwright/test`，不動 repo 依賴（目錄 gitignored 時尤其該這樣，2026-08-14 GREEN 測試現場發現 oldco-shop 即此型）。
+- 宿主 repo 沒有 Playwright 依賴時，在 e2e 資產目錄內自帶獨立 `package.json` 裝 `@playwright/test`，不動 repo 依賴（目錄 gitignored 時尤其該這樣）。

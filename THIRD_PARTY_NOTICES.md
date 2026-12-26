@@ -39,15 +39,6 @@ For to-questionnaire, see the [local copy of the mattpocock/skills MIT license](
 - Paths: `skills/gate-authoring/SKILL.md`
 - License text: `skills/gate-authoring/SKILL.md.LICENSE`
 
-### MinishLab/semble
-
-- Source: https://github.com/MinishLab/semble
-- License: MIT
-- Copyright holder: Thomas van Dongen
-- Modified: yes
-- Paths: `agents/semble-search.md`
-- License text: `agents/semble-search.md.LICENSE`
-
 ### UditAkhourii/adhd
 
 - Source: https://github.com/UditAkhourii/adhd

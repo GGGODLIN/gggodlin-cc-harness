@@ -1,10 +1,9 @@
 ---
 name: to-questionnaire
-description: "Turn a decision the user can't answer alone into a Markdown questionnaire for a specific person (PM / designer / coworker) to fill in async. Use when a discussion hits something outside the user's own authority — 你我敲不定、但必須向第三方釐清 — and a person holds the answer: surface this tool and offer to draft the questionnaire (要問 同事甲 / 要跟 同事乙 對 / 收需求 / to-questionnaire). Do not use for: questions the user can answer themselves (訪談模式), dispatching work to an LLM implementer (handoff-impl), or facts findable by research (research-before-answer)."
+description: "Turn a decision the user can't answer alone into a Markdown questionnaire for a specific person (PM / designer / coworker) to fill in async. Use when a discussion hits something outside the user's own authority — 你我敲不定、但必須向第三方釐清 — and a person holds the answer: surface this tool and offer to draft the questionnaire (要問 同事甲 / 要跟 同事乙 對 / 收需求 / to-questionnaire). Do not use for: questions the user can answer themselves (訪談模式), dispatching work to an LLM implementer (agent-dispatch), or facts findable by research (research-before-answer)."
 upstream: mattpocock/skills
 upstream-path: skills/productivity/to-questionnaire/SKILL.md
 upstream-pinned: 6654f6b
-disable-model-invocation: true
 ---
 
 Turn something the user can't answer alone into a **questionnaire** — a Markdown document they hand to one person to fill in async, or fill out together over a meeting. The recipient holds knowledge the user lacks; the questionnaire pulls it out of them.

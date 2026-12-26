@@ -67,6 +67,8 @@ assert_order "checks precede the side review" '^6\. Discover the project' '^7\. 
 assert_order "side review precedes finishing" '^7\. \*\*Review every conflicted file' '^8\. \*\*Finish the merge'
 
 python3 "$TEST_DIR/test_prepare_merge_review.py"
+# 這支沒有 test_ 函式，pytest 收不到，只能直接執行
+python3 "$TEST_DIR/test_extract_conflict_context.py"
 
 printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
 

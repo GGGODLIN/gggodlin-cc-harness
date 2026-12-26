@@ -59,7 +59,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --min-bytes)
-      MIN_BYTES="${2:-200}"
+      MIN_BYTES="${2:-800}"
       shift 2
       ;;
     --probe-timeout)

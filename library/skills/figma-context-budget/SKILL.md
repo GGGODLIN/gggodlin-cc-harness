@@ -9,7 +9,7 @@ description: Use BEFORE any Figma MCP tool call during design-to-code work — r
 
 `get_design_context` on a full Frame can return 50k+ tokens of raw node JSON and blow the context window. This skill enforces four rules that keep Figma MCP usage context-efficient.
 
-This skill **complements** `implement-design` — it adds context discipline on top of the code-generation workflow. Do not skip the code-gen skill; run this one alongside it.
+This skill adds context discipline on top of whatever Figma code-generation skill or workflow is available. Run it alongside that workflow, not instead of it.
 
 ## Skill Boundaries
 
@@ -73,7 +73,7 @@ export const typography = { /* ... */ } as const
 ### Protocol
 
 1. When `get_metadata` reveals an instance of a mapped component, note its `mainComponent` name.
-2. Check `components/`, `features/*/components/`, or `proj-app/libs/*/components/` for the mapped React component.
+2. Check `components/`, `features/*/components/`, or the shared component package for the mapped React component.
 3. If found: emit `<LocalComponent {...propsFromFigma} />` directly. Do NOT call `get_design_context` on the instance — the component's own implementation is the source of truth, not Figma's node data.
 4. Only call `get_design_context` when the component is net-new or intentionally being redesigned.
 
@@ -138,7 +138,7 @@ Annotations encode the things that aren't visually obvious: which trigger behavi
 ## Session Hygiene
 
 - After Plan phase completes, write the task list to `docs/` or a plan file. For the `/clear` between phases, see Required flow Step 2.
-- For multi-component implementation, prefer the Task tool (sub-agent) per component so main-session context stays small. Sub-agent returns only the file paths and a short summary.
+- For multi-component implementation, prefer the Agent tool (sub-agent) per component so main-session context stays small. Sub-agent returns only the file paths and a short summary.
 - Never keep `get_design_context` output from a previous component in context while working on the next one.
 
 ---
@@ -157,10 +157,9 @@ This skill enforces **HOW** to talk to Figma MCP efficiently (context engineerin
 
 If the project has a workflow-side companion skill, invoke both:
 
-- **oldco-shop repo:** [`.claude/skills/figma-to-production/SKILL.md`](../../../Desktop/work/oldco-shop/.claude/skills/figma-to-production/SKILL.md) — 5-stage process (figma-scan → spec/plan → implement → QA → ship), artifact templates, retrospective references. Invoke at first Figma MCP call alongside this skill.
-- **Other projects:** check `.claude/skills/` for `figma-*` workflow skills. If none, this skill alone is sufficient.
+- Check `.claude/skills/` for `figma-*` workflow skills. If none, this skill alone is sufficient.
 
-**Phase split discipline** (resolves the `figma-to-production` Phase 1 "三欄 raw 屬性" requirement vs this skill's `get_design_context`-forbidden Plan phase):
+**Phase split discipline** (for a workflow skill that asks for raw attributes during planning, where this skill forbids `get_design_context`):
 - Plan phase (this skill's tool restriction): `get_metadata` + `get_screenshot` → produce structure / node-ID map / component breakdown in figma-spec.md, leave raw-attr columns as TODO
 - Implement phase: per-component sub-agent runs `get_design_context` → fills raw fills/dimensions/typography + scans annotations into the same figma-spec.md (Rule 5 applies)
 

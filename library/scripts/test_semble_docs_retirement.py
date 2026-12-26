@@ -102,7 +102,6 @@ class SembleDocsRetirementTest(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         documents = {
             "CLAUDE.md": root / "CLAUDE.md",
-            "agents/semble-search.md": root / "agents" / "semble-search.md",
             "skills/agent-authoring/SKILL.md": (
                 root / "skills" / "agent-authoring" / "SKILL.md"
             ),
@@ -116,15 +115,6 @@ class SembleDocsRetirementTest(unittest.TestCase):
                 "cache",
                 "多語模型",
                 "常駐",
-            ),
-            "agents/semble-search.md": (
-                "Local policy",
-                "technically accepts `content`",
-                "return Markdown",
-                "docs index",
-                "cache",
-                "multilingual model",
-                "resident",
             ),
             "skills/agent-authoring/SKILL.md": (
                 "本機散文搜尋政策",

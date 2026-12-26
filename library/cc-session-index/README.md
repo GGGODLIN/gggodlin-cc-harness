@@ -16,14 +16,14 @@ On the author's machine (measured 2026-11-19), `index.sqlite` went from `17.2 GB
 
 1. `ccsi index` walks the transcript roots for Claude Code, Codex, and Pi. It stores `(mtime, size, offset, ino, rows)` per file. If a file grows with the same inode and has a saved offset, `ccsi` reads only the appended bytes. If the trailing JSON record is incomplete, the cursor stays at its start until the next run. If a Claude Code config directory's `projects` is a symlink, `ccsi` follows that link, so config directories pointing at the same transcript root share one set of entries in the same index.
 2. The FTS5 `messages` table indexes text with `tokenize='trigram'`, `content=''`, and `contentless_delete=1`. It stores no copy of the message text. `paths` stores each file path once, and `message_refs` records the file ID, the row's ordinal in that file, its timestamp, and its role.
-3. The extractor keeps conversation text and summarizes searchable tool arguments such as file paths, shell commands, search patterns, skill names and arguments, and agent prompts. It skips tool calls without searchable text, expanded skill bodies, and most `<system-reminder>` blocks. It keeps slash commands and the summary and result from task notifications.
+3. The extractor keeps conversation text and summarizes searchable tool arguments such as file paths, shell commands, search patterns, skill names and arguments, and agent prompts. It skips tool calls without searchable text, expanded skill bodies, and most `<system-reminder>` blocks. It keeps slash commands, prompts you typed while the agent was busy, and the summary and result from task notifications.
 4. `ccsi search` re-reads each candidate `.jsonl` file once and runs the same extractor used to build the index. It puts the reconstructed hit text in a temporary in-memory FTS5 table and calls SQLite's `snippet()`, producing the same excerpt as v2 for the same text and query.
 5. `ccsi events` reads the same transcripts and emits one normalized JSONL object per event so you can query all three tools with `jq`.
 6. `ccsi schema` prints the SQLite DDL and join notes, and `ccsi query` runs read-only SQL (`SELECT` / `WITH` / allowlisted read-only `PRAGMA`s) against `index.sqlite` with an authorizer guard, in-memory temp store, query timeout, and row/byte output caps.
 
 | Vendor | Default Root (override env var) | Transcript Format |
 |---|---|---|
-| `cc` | `~/.claude/projects/**/*.jsonl` (`$CLAUDE_CONFIG_DIR/projects`, excluding the mirrored `codex/` subtree) | `type=user/assistant` + `message` |
+| `cc` | `~/.claude/projects/**/*.jsonl` (`$CLAUDE_CONFIG_DIR/projects`, excluding the mirrored `codex/` subtree) | `type=user/assistant` + `message`; `type=attachment` + `queued_command` for prompts typed while the agent was busy |
 | `codex` | `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/**/*.jsonl` (`$CODEX_HOME`) | `session_meta` / `turn_context` / `response_item` + `payload` |
 | `pi` | `~/.pi/agent/sessions/**/*.jsonl` (`$PI_CODING_AGENT_DIR/sessions`) | `session` / `model_change` / `message` |
 
@@ -73,9 +73,9 @@ GROUP BY day ORDER BY day DESC;
 SQL
 ```
 
-After every successful search, `ccsi search` prints one note to stderr: its hits are text matches capped by `-k`, and an empty result does not prove zero calls. To count how often a tool, skill, or command actually ran, filter `ccsi events --kind tool_call --tool <Tool>` (for skills, `--tool Skill` and the `skill` field) instead of counting search hits. stdout is unchanged.
+After every successful search, `ccsi search` prints one note to stderr: its hits are text matches capped by `-k`, and an empty result does not prove zero calls. To count how often a tool, skill, or command actually ran, filter `ccsi events --kind tool_call --tool <Tool>` (for skills, `--tool Skill` and the `skill` field) instead of counting search hits. stdout is unchanged. `--short-scan` reads only the most recent files (`--scan-limit`, default 400); when that leaves files out, stderr says how far back it got. A Codex rollout present under two roots (for example a mirror listed in `extra-roots`) is counted and shown once.
 
-`events` emits `vendor`, `session`, `path`, `ts`, `cwd`, `role`, `kind`, `text` (up to 8,000 characters), and `model`, with `tool` on applicable events. Claude Code adds `agent_type` and `agent_model` for `Agent` calls and `skill` for `Skill` calls. Codex adds `effort`, the subagent's `agent_role` from `session_meta`, and `agent_type` for `spawn_agent`. Codex takes the model from `turn_context` and carries it forward to later events.
+`--since` takes an ISO date (local midnight) or a datetime with a timezone, as `ccsi ls` does. `events` emits `vendor`, `session`, `path`, `ts`, `cwd`, `role`, `kind`, `text` (up to 8,000 characters), and `model`, with `tool` on applicable events. Claude Code adds `agent_type` and `agent_model` for `Agent` calls and `skill` for `Skill` calls. Codex adds `effort`, the subagent's `agent_role` from `session_meta`, and `agent_type` for `spawn_agent`. Codex takes the model from `turn_context` and carries it forward to later events.
 
 ### Storage & Environment Variables
 
@@ -83,6 +83,7 @@ After every successful search, `ccsi search` prints one note to stderr: its hits
   - macOS: `~/Library/Caches/cc-session-index/index.sqlite`
   - Linux / other: `${XDG_CACHE_HOME:-~/.cache}/cc-session-index/index.sqlite` (absolute `XDG_CACHE_HOME` only)
   - Override: set `CCSI_DB_DIR=/custom/path`
+- Extra roots: list more transcript folders in `${XDG_CONFIG_HOME:-~/.config}/cc-session-index/extra-roots`, one `<vendor> <absolute path>` per line (`#` starts a comment), for example `cc /Volumes/Archive/claude-projects` for old transcripts moved to removable storage. A file moved from a default root into an extra root is re-indexed under its new path. If an extra root is missing at index time (disk unplugged), its entries stay in the index; because hits are read back from the source files, `search` cannot show them until the folder is back and says so on stderr.
 - `ccsi index` holds an exclusive `flock` on `<DB_DIR>/index.lock`. If the schema or text extractor version changes, run `ccsi index` without `--vendor` to rebuild from all configured sources. It builds the replacement in the same directory and atomically swaps it in under the lock. Searches can still use the old index during the rebuild.
 
 ### Scheduled Background Refresh (Optional)

@@ -7,8 +7,6 @@ paths:
 ---
 # TypeScript/JavaScript Testing
 
-> This file extends the Testing section in `~/.claude/CLAUDE.md` with TypeScript/JavaScript specific content.
-
 ## E2E Testing
 
 - 瀏覽器 E2E 先經 `e2e-route` 入口選路：**TesterArmy `e2e`** 為新版框架，**Playwright** 為舊版流程。

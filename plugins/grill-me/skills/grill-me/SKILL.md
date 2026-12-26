@@ -3,7 +3,7 @@ name: grill-me
 description: 'Relentlessly interview the user on a plan or design to resolve every decision-tree branch. Use when asked to grill/stress-test a design, or proactively when pre-spec requirements stay fuzzy (to-spec step 0). Do not use for confirmed plans in execution, throwaway scripts, or non-interactive spec review (/review-spec).'
 upstream: mattpocock/skills
 upstream-path: skills/productivity/grilling/SKILL.md
-upstream-pinned: 7739eaed7f8f3915437a8def198a6d0d7206dbc7
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 <!-- 本檔在契約測試底下：bash ~/.claude/commands/tests/memory-audit-contract.test.sh -->

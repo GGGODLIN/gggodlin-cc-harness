@@ -200,11 +200,16 @@ if [ -f "$TRIALS_FILE" ]; then
 fi
 
 # ===== 事件制分區：friction-log sweep（通用摩擦協議 2026-08-06，規則見 ~/.claude/friction/PROTOCOL.md）=====
-# 口徑：各檔「## 待折」段內以 "- " 開頭的行數；「單檔 ≥ 門檻」才報一行（不是總和制）。
+# 口徑：各檔「## 待折」段內以 "- " 開頭的行數；「單檔 ≥ 門檻」或「有條目逾期」才報（不是總和制）。
 # 協議的「同類摩擦第 2 次」條件屬語意判斷、sweep 不實作——由錨點 append 當下自行判斷提早提出（review finding 7）。
 # 公司側新增檔案 → 改 COMPANY_FRICTION_FILES 清單。FRICTION_SCAN_HOME 供 fixture 測試覆寫。
 FRICTION_THRESHOLD="${FRICTION_THRESHOLD:-3}"
 [[ "$FRICTION_THRESHOLD" =~ ^[0-9]+$ ]] || FRICTION_THRESHOLD=3
+# 只看「單檔 ≥ 門檻」時，每檔 1～2 條的零星紀錄永遠不會被提報（2026-12-25 盤點：35 檔 44 條，最舊卡 141 天）。
+# 所以另加時間條件：捕捉日距今超過這個天數的條目，單檔只有 1 條也提報。設 0 可關閉。FRICTION_TODAY 供 fixture 固定日期。
+FRICTION_MAX_AGE_DAYS="${FRICTION_MAX_AGE_DAYS:-30}"
+[[ "$FRICTION_MAX_AGE_DAYS" =~ ^[0-9]+$ ]] || FRICTION_MAX_AGE_DAYS=30
+FRICTION_TODAY="${FRICTION_TODAY:-$(date +%Y-%m-%d)}"
 SCAN_HOME="${FRICTION_SCAN_HOME:-$HOME}"
 COMPANY_FRICTION_FILES=(
   # acme 的檔案存在但尚無「## 待折」段 → 目前恆計 0；補段後自動生效。
@@ -239,6 +244,7 @@ FRICTION_STATE_DIR="${FRICTION_STATE_DIR:-$SCAN_HOME/.claude/logs/friction-sweep
 FRICTION_DUE_TOTAL=0
 FRICTION_DUE_FILE_HITS=0
 FRICTION_DUE_NAMES=""
+FRICTION_AGED_NAMES=""
 FRICTION_PENDING_TOTAL=0
 FRICTION_PENDING_NAMES=""
 # 本 hook 刻意不開 set -u；若日後要開，空陣列展開需改 ${FRICTION_FILES[@]+"${FRICTION_FILES[@]}"}（bash 3.2 空陣列 + set -u 會炸 unbound）
@@ -254,15 +260,23 @@ for f in "${FRICTION_FILES[@]}"; do
   # 用 basename 當鍵會讓它們共用同一個 .notified，而寫入是覆寫（open(state,"w")）不是累加——
   # 後報的檔會把先報的檔水位整個抹掉，抑制對 skill 層等於沒作用（2026-09-14 修；case 7i 釘住）。
   FRICTION_STATE_FILE="$FRICTION_STATE_DIR/$(printf '%s' "${f#$SCAN_HOME/}" | tr '/' '_').notified"
-  UNNOTIFIED=$(FRICTION_FILE="$f" FRICTION_NOTIFIED="$FRICTION_STATE_FILE" python3 -c '
-import hashlib, os, re, sys
+  # 一併算出逾期數與「逾期且還沒以逾期名義提醒過」的數量。逾期另記 aged:<hash>，不共用一般水位：
+  # 條目可能早就跟著整批提醒過一次，放到逾期是新的理由，要再提醒一次、也只再一次。
+  COUNTS=$(FRICTION_FILE="$f" FRICTION_NOTIFIED="$FRICTION_STATE_FILE" FRICTION_TODAY="$FRICTION_TODAY" FRICTION_MAX_AGE_DAYS="$FRICTION_MAX_AGE_DAYS" python3 -c '
+import datetime, hashlib, os, re, sys
 path = os.environ["FRICTION_FILE"]
 state = os.environ["FRICTION_NOTIFIED"]
 try:
     lines = open(path, encoding="utf-8").read().splitlines()
 except Exception:
     sys.exit(1)
-pending, seen, flag = [], False, False
+pending, aged, seen, flag = [], [], False, False
+max_age = int(os.environ["FRICTION_MAX_AGE_DAYS"])
+def is_aged(l):
+    m = re.match(r"- (\d{4}-\d{2}-\d{2})", l)
+    if not m or not max_age: return False
+    try: return (datetime.date.fromisoformat(os.environ["FRICTION_TODAY"]) - datetime.date.fromisoformat(m[1])).days > max_age
+    except ValueError: return False
 company_target_re = re.compile(r"target=[^;\]]*/Desktop/work/")
 for l in lines:
     if re.fullmatch(r"## 待折", l):
@@ -273,32 +287,51 @@ for l in lines:
         continue
     if flag and l.startswith("- ") and "[pending_implementation " not in l and not company_target_re.search(l):
         pending.append(hashlib.sha256(l.encode("utf-8")).hexdigest())
+        if is_aged(l): aged.append("aged:" + pending[-1])
 try:
     known = set(open(state, encoding="utf-8").read().split())
 except Exception:
     known = set()
-print(sum(1 for h in pending if h not in known))
+print(sum(1 for h in pending if h not in known), len(aged), sum(1 for h in aged if h not in known))
 ' 2>/dev/null)
+  read -r UNNOTIFIED AGED AGED_UNNOTIFIED <<< "$COUNTS"
   [[ "$UNNOTIFIED" =~ ^[0-9]+$ ]] || UNNOTIFIED="$CNT"
+  [[ "$AGED" =~ ^[0-9]+$ ]] || AGED=0
+  [[ "$AGED_UNNOTIFIED" =~ ^[0-9]+$ ]] || AGED_UNNOTIFIED=0
   FRICTION_REPORT=0
+  FRICTION_AGED_REPORT=0
   # 水位只管白天提醒行不重複。唯讀預檢（晨間工廠、/trial-review 盤點）問的是「現在有沒有工作」，
   # 要數待折總數：若也套水位，白天任一 session 顯示過提醒，夜裡工廠就判 0 候選、待折永遠沒人處理
   # （2026-11-07～11-10 doc-drift 白天提醒 10 次、累積 51 條，工廠四晚都判摩擦 0 檔；case 7j 釘住）。
   if [ "$QUERY_ONLY" = "1" ]; then
     [ "$CNT" -ge "$FRICTION_THRESHOLD" ] && FRICTION_REPORT=1
+    [ "$AGED" -gt 0 ] && FRICTION_AGED_REPORT=1
   else
     [ "$UNNOTIFIED" -ge "$FRICTION_THRESHOLD" ] && FRICTION_REPORT=1
+    [ "$AGED_UNNOTIFIED" -gt 0 ] && FRICTION_AGED_REPORT=1
   fi
-  if [ "$FRICTION_REPORT" -eq 1 ] && [ "$QUERY_ONLY" != "1" ]; then
-    # 報了就把當前待折段全部項目記為已通知（提醒一行指向整個檔，人進 review 時看得到全部）
+  if [ $((FRICTION_REPORT + FRICTION_AGED_REPORT)) -gt 0 ] && [ "$QUERY_ONLY" != "1" ]; then
+    # 過門檻：把當前待折段全部項目記為已通知（提醒一行指向整個檔，人進 review 時看得到全部）
+    # 只因逾期而報：只加 aged 標記，不動一般水位，否則還沒逾期的新條目會被提早算成已提醒、湊不滿門檻
     # TRIAL_REVIEW_QUERY_ONLY=1 時（如預檢或 --dry-run）跳過寫入，避免未開 TUI 就吃掉通知水位
-    FRICTION_FILE="$f" FRICTION_NOTIFIED="$FRICTION_STATE_FILE" FRICTION_DIR="$FRICTION_STATE_DIR" python3 -c '
-import hashlib, os, re
+    FRICTION_FILE="$f" FRICTION_NOTIFIED="$FRICTION_STATE_FILE" FRICTION_DIR="$FRICTION_STATE_DIR" FRICTION_TODAY="$FRICTION_TODAY" FRICTION_MAX_AGE_DAYS="$FRICTION_MAX_AGE_DAYS" FRICTION_BY_COUNT="$FRICTION_REPORT" python3 -c '
+import datetime, hashlib, os, re
 path = os.environ["FRICTION_FILE"]
 state = os.environ["FRICTION_NOTIFIED"]
 os.makedirs(os.environ["FRICTION_DIR"], mode=0o700, exist_ok=True)
 lines = open(path, encoding="utf-8").read().splitlines()
 out, seen, flag = [], False, False
+max_age = int(os.environ["FRICTION_MAX_AGE_DAYS"])
+by_count = os.environ["FRICTION_BY_COUNT"] == "1"
+try:
+    known = set(open(state, encoding="utf-8").read().split())
+except Exception:
+    known = set()
+def is_aged(l):
+    m = re.match(r"- (\d{4}-\d{2}-\d{2})", l)
+    if not m or not max_age: return False
+    try: return (datetime.date.fromisoformat(os.environ["FRICTION_TODAY"]) - datetime.date.fromisoformat(m[1])).days > max_age
+    except ValueError: return False
 company_target_re = re.compile(r"target=[^;\]]*/Desktop/work/")
 for l in lines:
     if re.fullmatch(r"## 待折", l):
@@ -308,14 +341,22 @@ for l in lines:
         flag = False
         continue
     if flag and l.startswith("- ") and "[pending_implementation " not in l and not company_target_re.search(l):
-        out.append(hashlib.sha256(l.encode("utf-8")).hexdigest())
+        h = hashlib.sha256(l.encode("utf-8")).hexdigest()
+        if by_count or h in known: out.append(h)
+        if is_aged(l): out.append("aged:" + h)
 open(state, "w", encoding="utf-8").write("\n".join(out) + ("\n" if out else ""))
 ' 2>/dev/null
   fi
-  if [ "$FRICTION_REPORT" -eq 1 ]; then
+  if [ $((FRICTION_REPORT + FRICTION_AGED_REPORT)) -gt 0 ]; then
     FRICTION_DUE_TOTAL=$((FRICTION_DUE_TOTAL + CNT))
     FRICTION_DUE_FILE_HITS=$((FRICTION_DUE_FILE_HITS + 1))
-    FRICTION_DUE_NAMES="${FRICTION_DUE_NAMES}${FRICTION_DUE_NAMES:+、}${f#$SCAN_HOME/}(${CNT})"
+    if [ "$FRICTION_REPORT" -eq 1 ]; then
+      FRICTION_AGED_NOTE=""
+      [ "$FRICTION_AGED_REPORT" -eq 1 ] && FRICTION_AGED_NOTE="，其中 ${AGED} 項放超過 ${FRICTION_MAX_AGE_DAYS} 天"
+      FRICTION_DUE_NAMES="${FRICTION_DUE_NAMES}${FRICTION_DUE_NAMES:+、}${f#$SCAN_HOME/}(${CNT}${FRICTION_AGED_NOTE})"
+    else
+      FRICTION_AGED_NAMES="${FRICTION_AGED_NAMES}${FRICTION_AGED_NAMES:+、}${f#$SCAN_HOME/}(${CNT})"
+    fi
   fi
   if [ "$PENDING_CNT" -gt 0 ]; then
     FRICTION_PENDING_TOTAL=$((FRICTION_PENDING_TOTAL + PENDING_CNT))
@@ -323,8 +364,10 @@ open(state, "w", encoding="utf-8").write("\n".join(out) + ("\n" if out else ""))
   fi
 done
 FRICTION_LINE=""
-if [ -n "$FRICTION_DUE_NAMES" ]; then
-  FRICTION_LINE="🧰 摩擦待折：${FRICTION_DUE_FILE_HITS} 檔共 ${FRICTION_DUE_TOTAL} 項，過門檻：${FRICTION_DUE_NAMES}（跑 /trial-review 處理；協議 ~/.claude/friction/PROTOCOL.md）\n"
+if [ "$FRICTION_DUE_FILE_HITS" -gt 0 ]; then
+  FRICTION_WHY="${FRICTION_DUE_NAMES:+過門檻：${FRICTION_DUE_NAMES}}"
+  [ -n "$FRICTION_AGED_NAMES" ] && FRICTION_WHY="${FRICTION_WHY}${FRICTION_WHY:+；}放超過 ${FRICTION_MAX_AGE_DAYS} 天：${FRICTION_AGED_NAMES}"
+  FRICTION_LINE="🧰 摩擦待折：${FRICTION_DUE_FILE_HITS} 檔共 ${FRICTION_DUE_TOTAL} 項，${FRICTION_WHY}（跑 /trial-review 處理；協議 ~/.claude/friction/PROTOCOL.md）\n"
 fi
 # 公司側採週期批次開 PR，白天一般 session 不顯示待落地提醒以免每日打擾；僅 QUERY_ONLY=1 供 /trial-review 盤點讀取。
 if [ "$QUERY_ONLY" = "1" ] && [ -n "$FRICTION_PENDING_NAMES" ]; then

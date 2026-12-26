@@ -67,7 +67,7 @@ class PrReviewCcGroupContractTest(unittest.TestCase):
     self.assertIn("單輸入沿用原流程", step)
     head = self.command[:self.command.index("## Step 1: Parse Input")]
     self.assertIn("test_pr_review_cc_group_contract.py", head)
-    self.assertIn("十一套都要跑", head)
+    self.assertIn("`~/.claude/commands/tests/test_pr_review_*.py` 全部都要跑", head)
 
   def test_chunked_dispatch_respects_five_concurrent_subagent_wave_cap(self):
     step3 = self.section("## Step 3:", "### Codex Review")

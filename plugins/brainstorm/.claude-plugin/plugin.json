@@ -1,6 +1,6 @@
 {
   "name": "brainstorm",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Use when opening a session with an unformed topic（還沒定形／想聊聊方向／值不值得做）; pipeline-neutral. Do not use for user-held Q&A (訪談模式), fixed-stage multi-AI ideation (multi-ai-ideate), stress-testing a formed plan (grill-me), or writing a spec (to-spec).",
   "author": {
     "name": "Harness maintainers"

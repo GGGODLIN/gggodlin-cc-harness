@@ -3,7 +3,7 @@ name: wayfinder
 description: Plan huge, multi-session foggy work as a local map of decision tickets resolved one at a time. Use when /wayfinder or to-spec step 0 reports wayfinder-scale fog and user agrees. Do not use for well-scoped single-session features (to-spec/to-tickets) or without user go-ahead.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/wayfinder/SKILL.md
-upstream-pinned: 7739eaed7f8f3915437a8def198a6d0d7206dbc7
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 <!-- 本檔在契約測試底下：python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py -->

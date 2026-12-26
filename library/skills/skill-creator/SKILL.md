@@ -61,7 +61,7 @@ A pointer is incomplete when it omits any slot.
 
 Follow Steps 1–6 in order, skipping only when clearly inapplicable:
 
-1. **Understand with concrete examples** (skip if usage is already clear): Clarify representative prompts and triggers. Put open questions to the user in one round, each with your recommended answer, unless they asked to be interviewed one at a time.
+1. **Understand with concrete examples** (skip if usage is already clear): Clarify representative prompts and triggers. Clarify facts in one round. For open decisions, follow the question rule already in context (how many at a time, with a recommended answer).
 2. **Plan reusable contents**: For each example, decide what belongs in `scripts/` (repeated/deterministic code), `references/` (schemas/policies/detailed guides), or `assets/` (output templates/boilerplate).
 3. **Initialize** (new skill only): Run `scripts/init_skill.py <skill-name> --path <output-directory>`, then customize or delete unused example files/dirs.
 4. **Edit the skill**:
@@ -105,7 +105,7 @@ Static validation (grep or contract test) does not replace behavioral evidence; 
 
 ## 使用者本地規範（每次建/改 skill 都適用）
 
-### 寫 skill 三判準
+### 寫 skill 的判斷標準
 
 1. **先過濾**——只固化「領域性解題流程」，純基礎對話能力（追問 / 清單 / 推薦）不做成 skill；提議新增規則或固化前先對照 `~/.claude/references/mechanism-iteration-materiality.md`（H1–H4／N1–N4）並檢查是否僅對單一對話偶發錯誤過擬合（需跨 ≥2 個獨立場景或屬不可逆高風險邊界）：AI 主動提案若僅命中 N1–N4（零 H1–H4）不得標為推薦新增規則或約束，但須照列理由且不新增停點；使用者當面點名替 skill 新增長期行為約束且實查僅命中 N1–N4（零 H1–H4）時，先簡短提醒兩句引用條目並請求**單次確認**後再動工，命中 H1–H4 紅線需求與一般非約束性微調不另設確認停點；能做成確定性檢查腳本／hook 或放入按需載入的 skill／reference 時優先走該處，不塞入 always-on `CLAUDE.md`／`rules/common/`
 2. **寫「為何有效／關鍵轉折」**而非步驟流水帳；`description` 只寫觸發與排除條件、絕不摘要流程（防 Claude 照 description 走捷徑跳讀 body）。
@@ -130,8 +130,9 @@ Static validation (grep or contract test) does not replace behavioral evidence; 
 12. **改 description 必同日對齊 body 觸發段**：防止 router 看的與執行時讀的兩表面漂移。
 13. **同段不混 instruction altitude**：高海拔原則與低海拔硬規則勿交錯擠同段（例外：硬規則緊跟其量化的原則）。
 14. **環境即權威、文件只 cache 查不到的**：scripts/config/`--help` 本身即權威，文件只留不成文慣例、設計理由與 gotcha（理由落點仍守三層分工）。
+15. **規則不釘模型名**：主力模型由使用者切換決定，寫死型號的規則換代就過期；需要指定執行模型時引用 `~/.claude/references/subagent-routing.md`。
 
-**收工動線**：三判準＋Step 1–6 → 上方 `RED → GREEN → REFACTOR`（機械替換改跑三項程式檢查）→ 下方「6 種失敗模式」自檢 → 摩擦盤點（有摩擦 append 該 skill `friction-log.md` 或 `~/.claude/friction/workflow-general.md`，新 skill 依 `PROTOCOL.md` 評是否配檔）→ 帳本盤點（引入被 append 且供未來 agent 讀的檔須登記 registry）。如果本次實際改動會改 harness 或改到 3 個以上檔案，就在交回報前讀 `~/.claude/references/advisor-checkpoint.md` 的「4. 改檔入口」段判斷是否命中未覆蓋新風險；未命中直接交回報。預設不補 `~/.codex` 端入口，使用者明確要求才補。
+**收工動線**：上列判斷標準＋Step 1–6 → 上方 `RED → GREEN → REFACTOR`（機械替換改跑三項程式檢查）→ 下方「6 種失敗模式」自檢 → 摩擦盤點（有摩擦就照 `~/.claude/friction/PROTOCOL.md` 用 Edit 插進該 skill `friction-log.md` 或 `~/.claude/friction/workflow-general.md` 的 `## 待折` 段，不接在檔尾；新 skill 依 `PROTOCOL.md` 評是否配檔）→ 帳本盤點（引入被 append 且供未來 agent 讀的檔須登記 registry）。如果本次實際改動會改 harness 或改到 3 個以上檔案，就在交回報前讀 `~/.claude/references/advisor-checkpoint.md` 的「4. 改檔入口」段判斷是否命中未覆蓋新風險；未命中直接交回報。預設不補 `~/.codex` 端入口，使用者明確要求才補。
 
 ### 診斷：6 種失敗模式（authoring 自檢＋debug）
 

@@ -109,11 +109,11 @@ grep -q "Thread ready" "$LOG" || { echo "companion 起不來"; head -20 "$LOG"; 
 
 ```bash
 ~/.claude/scripts/poll-liveness.sh poll \
-  --pgrep "app-server-broker.mjs.*${REVIEW_ROOT##*/}" \
+  --pgrep "app-server-broker.mjs.*--cwd ${REVIEW_ROOT} " \
   --success '# Codex Adversarial Review' \
   --stuck 300 --deadline 540 "$LOG"
 # 0 DONE → 讀 findings + token；1 STILL_RUNNING → 續 poll；2 DEAD → retry 一次
-# 3 STUCK_SUSPECT → (a) log 含「Turn completed」只剩 broker 卡 shutdown → pkill -f "app-server-broker.mjs.*${REVIEW_ROOT##*/}" 照 DONE；(b) 無「Turn completed」→ 不 kill，上報使用者
+# 3 STUCK_SUSPECT → (a) log 含「Turn completed」只剩 broker 卡 shutdown → pkill -f "app-server-broker.mjs.*--cwd ${REVIEW_ROOT} " 照 DONE；(b) 無「Turn completed」→ 不 kill，上報使用者
 ```
 
 **Finish → 讀 findings + token**：

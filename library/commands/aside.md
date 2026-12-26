@@ -10,7 +10,7 @@ Ask a question mid-task and get an immediate, focused answer — then continue r
 
 Do NOT touch, edit, create, or delete any files during the aside.
 
-### Step 2: Answer the question directly
+### Step 1: Answer the question directly
 
 Answer only what was asked; leave the supporting detail for after the task.
 
@@ -28,7 +28,7 @@ ASIDE: [restate the question briefly]
 — Back to task: [one-line description of what was being done]
 ```
 
-### Step 3: Resume the main task
+### Step 2: Resume the main task
 
 After delivering the answer, immediately continue the active task from the exact point it was paused. Do not ask for permission to resume unless the aside answer revealed a blocker or a reason to reconsider the current approach (see Edge Cases).
 

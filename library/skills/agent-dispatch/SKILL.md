@@ -14,7 +14,7 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 1. 只有 main 能開 Herdr session；subagent、workflow agent、受委派 worker 都不開。需要另一席時回報 main；workflow 內部席位依目錄例外沿原路。
 2. 小改 main 自己做；同模型的搜尋或盤點用 subagent，不開 Herdr。有已驗證 Herdr 身分（`HC_TERMINAL_ID`，或 `HERDR_PANE_ID`＋`HERDR_WORKSPACE_ID` 齊全）且需另開 session（特別是跨模型或 Codex／pi 外殼）即主動走本入口。
 3. 第二意見或委派禁照貼 headless 指令（不跑 `claude -p`、`codex exec`、launcher 加 `-p`，不用 subagent model override 取跨模型意見，不自寫啟動器；僅 `config/second-opinion-seats.json` 明列例外者沿用）。如果使用者在當輪明確點名要用 `claude -p`、`codex exec` 這類 headless 呼叫，就照做，並提醒它會繼承本 session 的模型映射；顧問建議、上一輪的指定或「用什麼都行」不算點名。尚未遷移的呼叫端既有路徑照舊（advisor 的原生 Fable Agent）；啟動前判定例外讀 `references/session-routing.md`。
-4. 無完整 Herdr 身分回報「該席目前不可用（無 Herdr 身分）」，不退 headless、不換模型、不自動拉起 Herdr server；backend 未跑或 target 不 live 亦停止回報。只有 ccroute Router main 的一般派工（含動態總管開啟中的互動 main），如果 Herdr 未運行、無身分或開席失敗，就依 Router 規則改派原生 `Agent` 並用一句說明原因。
+4. 無完整 Herdr 身分回報「該席目前不可用（無 Herdr 身分）」，不退 headless、不換模型、不自動拉起 Herdr server；backend 未跑或 target 不 live 亦停止回報。只有 ccroute Router main 的一般派工（含總管為「嚴格」的互動 main），如果 Herdr 未運行、無身分或開席失敗，就依 Router 規則改派原生 `Agent` 並用一句說明原因。
 5. 外部額度席未被使用者明確選定時不開（通道選路不授選席權）。如果席位目錄沒有該席或尚未啟用，就回報該席目前不可用，不退回 headless 或換模型。
 6. 目錄新路席（如 `harness: "pi"` 審查驗收席）→「單席交接（新路）」；既有第二意見唯讀席 →「唯讀單席」（唯讀單席不另問派工同意）；唯讀掃描 worker（既有 repo 目錄、不建 worktree）與實作 worker（worktree）→ Step 0 取得當次同意。
 
@@ -55,7 +55,7 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 
 一般實作授權不等於 agent-dispatch 派工授權。建立 worktree、寫 brief、建立收據目錄或啟動 worker 之前，先確認使用者是否已明確同意這一次派工。使用者明說「派 worker」或「用 agent-dispatch」且指向本次任務才算同意（「可以實作」「照做」「繼續」或同意 plan 皆不算）；自動模式開啟且派工停點有標註推薦開啟 Herdr 實作 worker 時，依 ADR 0012 經 `decision.py` 回 `allow-auto` 處理並寫入自決紀錄（推薦外殼標「未拍板」、壓低動作與一般模式照舊）。呈現派工資訊前讀 `references/harness-recommendations.md`：模型在表上即附推薦外殼、理由、證據強度並標「未拍板」（表上無則不推薦；使用者指定外殼照辦）。
 
-只有 ccroute Router main 可將使用者這次直接要求的任務與 repo 視為這次派 Herdr pi worker 的同意（含由 Herdr 控制列開啟動態總管模式的互動 main）：同時最多 4 個，在回覆中一行公告數量、repo 與工作（非 repo 寫目標目錄）。超出範圍仍先問，不取代高風險動作的本人確認。符合例外就不另問，依 ccroute Router 的派工規則準備 cwd，接 Step 2。
+只有 ccroute Router main 可將使用者這次直接要求的任務與 repo 視為這次派 Herdr pi worker 的同意（含在 Herdr 控制列把總管切到「嚴格」的互動 main，「寬鬆」與「日常」不算）：同時最多 4 個，在回覆中一行公告數量、repo 與工作（非 repo 寫目標目錄）。超出範圍仍先問，不取代高風險動作的本人確認。符合例外就不另問，依 ccroute Router 的派工規則準備 cwd，接 Step 2。
 
 未取得同意時以短訊息交代：(1) 任務與 repo；(2) main 不自做理由；(3) worker 數；外殼、配方與 backend 寫在同一則同意訊息（未指定外殼寫 Claude Code；推薦表別殼另起句標「未拍板」；配方為 Claude Code `model+effort`／`cc-pick`、Codex `model+effort`、pi `pi-pick`）；(4) 額外 token／等待成本與 worktree 隔離。外殼為 Codex 或 pi 時（含使用者已明說時）必附一句：**這個 worker 不套用 repo 的 Claude Code hook、skill 與 settings，驗收靠 main 核對 commit、測試、票與收據。**
 
@@ -66,7 +66,7 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 >
 > 本次任務、repo 與 worker 數沿用已取得的同意；外殼改為 pi，使用已具備的完整 pi-pick 配方。worker 不套用 repo 的 Claude Code hook、skill 與 settings，驗收靠 main 核對 commit、測試、票與收據；接著啟動。
 
-同意後一次收齊缺漏參數（預設 Claude Code `opus[1m]` high；Codex 缺 effort 或 pi 缺完整 pi-pick 配方只問缺參不重問同意）。backend 固定 Herdr，不增第二條 backend 決策。達成後接 Backend routing 與 Step 1。
+同意後一次收齊缺漏參數（預設 Claude Code `opus[1m]` 走號池；Codex 缺 effort 或 pi 缺完整 pi-pick 配方只問缺參不重問同意）。backend 固定 Herdr，不增第二條 backend 決策。達成後接 Backend routing 與 Step 1。
 
 ## Backend routing
 
@@ -85,7 +85,7 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 
 1. 照 `assets/brief-template.md` 寫 brief 檔放正本目錄（多行文字走檔案避免 terminal 拆送），逐字貼使用者原話標「以下為使用者原話」、main 判讀另段標明。
 2. 跑 `scripts/start-worker.sh <name> <worktree> <brief> [外殼與配方] [--agent <agent-name>] [--inline-brief] [--label L] [--log-dir D] [--no-watch]`，外殼與配方擇一：
-   - **Claude Code**：不帶外殼，用 `--model M --effort E`（預設 `opus[1m]` high）或 `--recipe '<cc-pick JSON>'`（含 `main`/`fable`/`opus`/`sonnet`/`subagent` 五槽位，空字串＝原生）。
+   - **Claude Code**：不帶外殼。預設走號池，帳號額度用完會自動換下一個：`--recipe '{"main":"opus[1m]","fable":"","opus":"","sonnet":"","subagent":""}'`（換模型就改 `main`；五槽位空字串＝原生；思考強度用設定預設值）。如果使用者點名思考強度，就改用 `--model M --effort E`，並告知這種直連單一帳號，額度用完會停住等人處理。
    - **Codex**：`--harness codex --model <id> --effort <e>`（兩者必給）。
    - **pi**：`--harness pi --recipe '<pi-pick JSON>'`（照 `pi-pick --last --dry-run` 的 `recipe` 欄）。
    - **launcher**：`--launcher <name>`（如 `ccp-sol`），僅支援 Herdr App／Core（舊版拒絕；launcher 不存在時不建 terminal，並指名缺哪一個），不得配 `--recipe` 或明確 `--model`，不補預設模型，`--agent`／session id／明確 `--effort` 原樣傳入。

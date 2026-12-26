@@ -28,7 +28,7 @@ class PrReviewMergedRangeContractTest(unittest.TestCase):
   def test_header_marker_lists_this_suite(self):
     head = self.command[:self.command.index("## Input")]
     self.assertIn("python3 test_pr_review_merged_range_contract.py", head)
-    self.assertIn("`--merged` 範圍模式另有第十二套 `commands/tests/test_pr_review_merged_range_contract.py`", head)
+    self.assertIn("`--merged` 範圍模式由 `commands/tests/test_pr_review_merged_range_contract.py` 保護", head)
     self.assertIn("> `python3 ~/.claude/commands/tests/test_pr_review_merged_range_contract.py`", head)
 
   def test_input_and_step1_accept_merged_without_widening_the_list(self):

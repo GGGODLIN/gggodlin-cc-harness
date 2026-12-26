@@ -21,7 +21,7 @@ claude plugin install read-image-shrink@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、macOS、`/opt/homebrew/bin/python3`、`/usr/bin/sips`。
+- **必要條件**：支援 plugin 的 Claude Code、macOS、Python 3、`/usr/bin/sips`。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
 
 ## 如果以前手動裝過（舊版註冊對照）
@@ -36,7 +36,7 @@ claude plugin install read-image-shrink@claude-harness --scope user
       "hooks": [
         {
           "type": "command",
-          "command": "/opt/homebrew/bin/python3 -I ~/.claude/hooks/read-image-shrink.py",
+          "command": "python3 -I ~/.claude/hooks/read-image-shrink.py",
           "timeout": 30
         }
       ]

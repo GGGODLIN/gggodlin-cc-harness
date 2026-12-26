@@ -151,13 +151,10 @@ git clean -fd
 
 ```bash
 # Dry-run: print 改之後的 content（不寫檔）
-sed 's/...//' <file>     # 不加 -i
-# 用 git diff 比（wiki entity 是 git tracked）
-sed -i.wikiactions.bak 's/...//' <file>
-diff <file>.wikiactions.bak <file>
+sed 's/...//' <file> | diff <file> -     # 不加 -i
 ```
 
-User 看 diff 後決定：confirm → 刪 `.wikiactions.bak`；reject → `mv <file>.wikiactions.bak <file>`（restore）。
+User 看 diff 後決定：confirm → 先照 Guard 4 備份再用 `sed -i` 寫入；reject → 檔案沒動過，不用還原。
 
 **Guard 4 — Backup（補保險）**：執行寫入前 `cp <file> <file>.wikiactions.bak.<timestamp>`，跑完 user 確認沒問題後 `rm` backup。
 

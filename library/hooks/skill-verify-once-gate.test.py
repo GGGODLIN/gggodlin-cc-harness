@@ -953,6 +953,30 @@ class FileSnapshotPrecheck(GateCase):
     self.assertEqual(res_ok.returncode, 0)
     self.assertEqual(json.loads(res_ok.stdout), {})
 
+  def test_rba_post_agent_preflight_failure_is_not_reported_as_content_violation(self):
+    payload = {
+      "session_id": "sess-rba-preflight",
+      "tool_name": "Agent",
+      "tool_input": {
+        "subagent_type": "skill-verify-auditor",
+        "description": "skill-verify:research-before-answer audit draft",
+        "prompt": "full draft",
+      },
+      "tool_response": "R1: FAIL — 方法組未載入\nR2: FAIL — 方法組未載入\nVERDICT: VIOLATIONS: R1, R2\nagentId: 0a1b2c3d4e5f",
+    }
+    res = self.run_gate("post-agent", payload)
+    self.assertEqual(res.returncode, 0)
+    context = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+    self.assertIn("方法組未載入", context)
+    self.assertIn("SKIPPED", context)
+    self.assertNotIn("同步修正", context)
+
+    # A real review that only quotes the phrase as a finding is still a content violation.
+    payload["tool_response"] = "R1: PASS\nR2: FAIL — 草稿稱「方法組未載入」卻沒附來源\nVERDICT: VIOLATIONS: R2\nagentId: 1a2b3c4d5e6f"
+    context = json.loads(self.run_gate("post-agent", payload).stdout)["hookSpecificOutput"]["additionalContext"]
+    self.assertIn("同步修正", context)
+    self.assertNotIn("SKIPPED", context)
+
   def test_rba_post_agent_reads_structured_tool_response_content_only(self):
     # Production delivers tool_response as a dict whose content is a list of text blocks; the
     # string-only fixture above let the reminder ship dead from 2026-11-21 to 2026-12-03.

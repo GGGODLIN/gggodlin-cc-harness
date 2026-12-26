@@ -130,3 +130,10 @@ openjdk@17
 
 # brew：歸忽略——專案專用 CLI，非 AI 工具鏈
 stellar-cli
+
+# brew：歸忽略——bash、coreutils 是一般系統工具；
+# peekaboo 日常桌面操作已改用 LCU，不升級也不追更新（原在 manifest 的 steipete/tap/peekaboo 已移除）
+bash
+coreutils
+peekaboo
+steipete/tap/peekaboo

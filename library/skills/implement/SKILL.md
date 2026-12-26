@@ -3,7 +3,7 @@ name: implement
 description: "Use when a spec or ticket set is ready to build and the user says implement / 開工 / 照 ticket 做 / start building, or the local pipeline reaches its implementation stage. Do not use for exploratory prototyping without a spec or debugging existing failures (debugging skill)."
 upstream: mattpocock/skills
 upstream-path: skills/engineering/implement/SKILL.md
-upstream-pinned: 49dd158
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 <!-- 本檔在契約測試底下：bash ~/.claude/skills/implement/scripts/tests/preflight-contract.test.sh && bash ~/.claude/skills/implement/scripts/tests/review-reception-contract.test.sh && bash ~/.claude/skills/implement/scripts/tests/review-implement-handoff-contract.test.sh && bash ~/.claude/skills/implement/scripts/tests/architecture-visual-gate-contract.test.sh && bash ~/.claude/skills/implement/scripts/tests/worker-guardrails-contract.test.sh && bash ~/.claude/skills/implement/scripts/tests/transport-contract.test.sh && bash ~/.claude/skills/implement/scripts/tests/review-dispatch-principles-contract.test.sh && bash ~/.claude/commands/tests/failure-mode-loop-contract.test.sh -->
@@ -58,7 +58,7 @@ If the session's usage window is heavily used, list it as a warning prereq with 
 **State degradation policy before user leaves**：明列可繞行記錄之失敗（工具斷線、可選檢查無法跑、單一路徑壞掉但另有證據）與真正停機條件（必要憑證過期、gate 票答案推翻規格前提）。
 
 **選路接線（取回同輪答案後依序執行）**：
-1. 將已批准模式、覆蓋票號與真人原話追加 Verification Log（OpenSpec：`tasks.md`；scratch：本批首票；同批有效紀錄不重寫；全 waived 記「沒有測試路線適用」）。首次派工或換 session 前，主控逐條記錄本次定案的不變量、驗法（含不適用）、範圍和選擇來源（真人／規格指定或 agent 自選）；`Testing Decisions` 已記清楚的只引用。續接先讀同一筆，不從測試模式推斷驗法。有選配驗收時，在同一份 Verification Log 記本批 QA 選擇、來源與範圍（含不跑），以及修復輪次是否已用。
+1. 將已批准模式、覆蓋票號與真人原話追加 Verification Log（OpenSpec：`tasks.md`；scratch：本批首票；同批有效紀錄不重寫；全 waived 記「沒有測試路線適用」）。首次派工或換 session 前，主控逐條記錄本次定案的不變量、驗法（含不適用）、範圍和選擇來源（真人／規格指定或 agent 自選）；`Testing Decisions` 已記清楚的只引用。續接先讀同一筆，不從測試模式推斷驗法。測試模式與狀態核驗的選擇（含範圍、來源與原話）寫成單獨一行、行內含 `本批開工選擇` 字樣，例如 `- <YYYY-MM-DD> 本批開工選擇（使用者原話「…」）：測試模式＝…；狀態核驗＝…，用於 <票號>`；scratch 這一行固定寫進同目錄的 `01-*.md`（本批首票不是 01 也一樣，其他紀錄仍在本批首票），因為票級 YAGNI 審查員只讀那張票的最後一筆這種行，拆成多行、少了字樣或寫在別張票就看不到。有選配驗收時，在同一份 Verification Log 記本批 QA 選擇、來源與範圍（含不跑），以及修復輪次是否已用。
 2. **Create decision manifest before dispatch**：用 TDD gate 注入的 session／run ID 跑 `node ~/.claude/skills/implement/scripts/tdd-policy.mjs init --session <session> --run <run> --tickets <approved-ticket-set> --testing-mode <tdd|regression-closeout>`（scratch 傳完整 `.scratch/<feature>/issues/` 目錄；OpenSpec 傳 `openspec/changes/<change>/tasks.md`）。每票須有 `required`＋非空 seam 或 `waived`＋已批准封閉理由（錯誤豁免回核票不自補）。本 run 已有 started manifest 則 validate 沿用不重 init；新 run 的續接用真正的新身分沿用同批真人選擇或 Verification Log 自動模式自決紀錄。全 waived 可省模式旗標。
 3. 只有 `testing_mode=tdd` 且有 required 票時，於 arming 後、Inline／dispatch 前真呼 `Skill(tdd)` 一次並確認成功；選 `regression-closeout` 且有 required 票時讀 [回歸收尾配方](/library/skills/implement/references/regression-closeout.md)（不呼 TDD skill、不讀其 SKILL.md）；全 waived 不載任何測試配方。配方只按已選路線載入，不把兩套配方同時交給 worker。
 

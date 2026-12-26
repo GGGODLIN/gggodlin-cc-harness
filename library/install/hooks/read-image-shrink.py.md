@@ -7,6 +7,6 @@
 要檢查原圖細節時，在 `~/.local/state/read-image-shrink/` 建立空檔 `disabled`（目錄不存在就先建立）。移除該檔即可恢復。撤下註冊不會刪除快取。
 
 **註冊**：在 `~/.claude/settings.json` 的 `hooks` 加入下列項目（與公開版 `settings.json` 相同）：
-- `PreToolUse`（matcher `Read`）：`/opt/homebrew/bin/python3 -I ~/.claude/hooks/read-image-shrink.py`
+- `PreToolUse`（matcher `Read`）：`python3 -I ~/.claude/hooks/read-image-shrink.py`
 
 **測試**：`hooks/read-image-shrink.test.py`。

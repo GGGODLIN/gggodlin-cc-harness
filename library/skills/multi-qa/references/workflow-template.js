@@ -95,7 +95,7 @@ CLI commands (only use persona "${p.id}"):
 - ${CLI} ${p.id} goto <path>
 - ${CLI} ${p.id} back
 - ${CLI} ${p.id} reload
-- ${CLI} ${p.id} wait <ms>
+- ${CLI} ${p.id} wait <ms>  (one call waits 50-5000 ms; the reply says how long it waited, so call it again for longer)
 
 Mission:
 ${p.mission}

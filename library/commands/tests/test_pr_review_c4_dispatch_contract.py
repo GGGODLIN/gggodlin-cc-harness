@@ -32,6 +32,15 @@ class PrReviewC4DispatchContractTest(unittest.TestCase):
     self.assertIn("field set is exactly those four keys", self.c4)
     self.assertIn("do not add `resume`, `run_in_background`, `isolation`", self.c4)
 
+  def test_c4_dispatch_defaults_to_short_permit_form(self):
+    self.assertIn("`prompt` set to `C4_DISPATCH permit=<envelope.permit_id>`", self.c4)
+    self.assertIn("Never retype `envelope.agent.prompt`", self.c4)
+    self.assertIn("substitutes the stored prompt through `updatedInput`", self.c4)
+    self.assertLess(
+      self.c4.index("C4_DISPATCH permit=<envelope.permit_id>"),
+      self.c4.index("still accepts the four fields copied byte-for-byte"),
+    )
+
   def test_source_preflight_precedes_envelope_and_preserves_result_validation(self):
     preflight = self.c4.index("pr-review-c4.py preflight-sources")
     envelope = self.c4.index("pr-review-c4.py dispatch-envelope")

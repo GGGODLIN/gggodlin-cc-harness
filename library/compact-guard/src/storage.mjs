@@ -39,7 +39,7 @@ export const AUDIT_ENUM_VALUES = Object.freeze({
     "checkpoint_read_failed",
     "postcompact_failed"
   ]),
-  anchor: Object.freeze(["pinned", "pin_unreadable", "nudge"])
+  anchor: Object.freeze(["pinned", "pin_unreadable", "scan_timeout", "nudge"])
 });
 const AUDIT_ENUMS = Object.fromEntries(
   Object.entries(AUDIT_ENUM_VALUES).map(([field, values]) => [field, new Set(values)])

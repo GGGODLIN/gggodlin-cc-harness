@@ -357,6 +357,121 @@ hook register "$(reg_input 'Ticket 03 failed worker' "$REPO" 'Async agent launch
 hook deliver "$(notif fail010000 failed $SESSION)"
 check "D9 failed task status -> not reviewed" "[ \$RC -eq 0 ] && grep -q deliver-not-completed '$AUD' && [ ! -e '$TICKET_YAGNI_ROOT/$SESSION/${RUN}__03/fail010000/verdict.json' ]"
 
+echo "== cross-project same ticket number (2026-12-24: 前一專案的 kill 擋下新專案的票) =="
+XS="sess-cross-0001"; XA="$T/proj-a"; XB="$T/proj-b"
+XTA="$XA/.scratch/alpha/issues/09-wire.md"; XTB="$XB/.scratch/beta/issues/09-wire.md"
+xrun(){ # run_id：寫成最新的 decision
+  mkdir -p "$MATT_TDD_ROOT/$XS/$1"
+  printf '{"status":"started","run_id":"%s","tickets":[{"id":"09","decision":"required"}]}' "$1" > "$MATT_TDD_ROOT/$XS/$1/decision.json"
+  python3 -c 'import os,sys,time;t=time.time()+float(sys.argv[2]);os.utime(sys.argv[1],(t,t))' "$MATT_TDD_ROOT/$XS/$1/decision.json" "$2"
+}
+xreg(){ # run agent ticket_file verdict
+  mkdir -p "$TICKET_YAGNI_ROOT/$XS/${1}__09/$2"
+  python3 - "$TICKET_YAGNI_ROOT/$XS/workers.jsonl" "$@" <<'EOF'
+import json,sys,time
+reg,run,agent,tf,verdict=sys.argv[1:]
+e={'ts':time.time(),'agent_id':agent,'ticket':'09','run_id':run,'worktree':'/w','base_sha':'x'}
+if tf: e['ticket_file']=tf
+open(reg,'a').write(json.dumps(e)+'\n')
+vs=[{'item':'OldThing','verdict':verdict,'basis':'c','reason':'r'}]
+open(f"{reg.rsplit('/',1)[0]}/{run}__09/{agent}/verdict.json",'w').write(json.dumps({'verdicts':vs}))
+EOF
+}
+for f in "$XTA" "$XTB"; do mkdir -p "$(dirname "$f")"; printf '# 09\n\n**Status:** `ready-for-agent`\n' > "$f"; done
+xrun run-a 0; xreg run-a workera0001 "$XTA" kill
+xrun run-b 10
+hook gate "$(gate_input Edit "$XTB" "$DONE_LINE" $XS)"
+check "X1 other project's kill does not list its items on this ticket; unreviewed ticket denied as unregistered" 'echo "$OUT" | grep -q "沒有登記" && ! echo "$OUT" | grep -q OldThing'
+xreg run-a workera0002 "$XTA" keep
+hook gate "$(gate_input Edit "$XTB" "$DONE_LINE" $XS)"
+check "X2 other project's clean review does not let an unreviewed ticket close" 'echo "$OUT" | grep -q "沒有登記"'
+xreg run-b workerb0001 "$T/worktrees/b/.scratch/beta/issues/09-wire.md" keep
+hook gate "$(gate_input Edit "$XTB" "$DONE_LINE" $XS)"
+check "X3 known-good: this ticket's review registered from a worker worktree path -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+xreg run-b workerb0002 "$XTB" kill
+hook gate "$(gate_input Edit "$XTA" "$DONE_LINE" $XS)"
+check "X4 back to the first project after a newer run: its own clean review counts, the newer project's kill does not" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+xrun run-c 20; xreg run-c workerc0001 "" kill
+hook gate "$(gate_input Edit "$XA/.scratch/gamma/issues/09-new.md" "$DONE_LINE" $XS)"
+check "X5 entry without ticket_file falls back to the current run" 'echo "$OUT" | grep -q OldThing'
+xrun run-d 30
+hook gate "$(gate_input Edit "$XA/.scratch/gamma/issues/09-new.md" "$DONE_LINE" $XS)"
+check "X6 entry without ticket_file from an older run is ignored" 'echo "$OUT" | grep -q "沒有登記" && ! echo "$OUT" | grep -q OldThing'
+
+# 兩個 repo 用同樣的功能資料夾與票檔名，只有 repo 身分分得開
+YA="$T/repo-a"; YB="$T/repo-b"; TAIL=".scratch/init/issues/09-wire.md"
+for d in "$YA" "$YB"; do mkdir -p "$d/.scratch/init/issues"; printf '# 09\n\n**Status:** `ready-for-agent`\n' > "$d/$TAIL"
+  git -C "$d" init -q; git -C "$d" -c user.email=t@t -c user.name=t add -A; git -C "$d" -c user.email=t@t -c user.name=t commit -qm base; done
+xrun run-ya 40; xreg run-ya workerya001 "$YA/$TAIL" keep; xrun run-yb 50
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X7 same feature folder and file name in another repo does not count" 'echo "$OUT" | grep -q "沒有登記"'
+git -C "$YB" worktree add -q --detach "$T/yb-wt"
+xreg run-old workeryb001 "$T/yb-wt/$TAIL" keep
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X8 known-good: earlier run, same ticket file, registered from a linked worktree -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+xreg run-yb workeryb002 "$YB/.scratch/init/issues/09-old-name.md" kill
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X9 ticket renamed within this run: this run's kill wins over an older keep" 'echo "$OUT" | grep -q OldThing'
+xreg run-yb workeryb003 "$YB/.scratch/init/issues/09-old-name.md" keep
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X10 ticket renamed within this run and reviewed clean -> allow" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+XS=sess-cross-0002; xrun run-yc 0; mkdir -p "$TICKET_YAGNI_ROOT/$XS/run-yc__09/manual"
+printf '{"verdicts":[],"ticket_file":"%s"}' "$YA/$TAIL" > "$TICKET_YAGNI_ROOT/$XS/run-yc__09/manual/verdict.json"
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X11 manual review of another repo's ticket does not unlock this one" 'echo "$OUT" | grep -q "沒有登記"'
+hook gate "$(gate_input Edit "$YA/$TAIL" "$DONE_LINE" $XS)"
+check "X12 known-good: manual review unlocks the ticket it reviewed" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+# 真的走一次登記：票放在上層 repo、程式碼在子 repo
+SUB="$YA/sub"; mkdir -p "$SUB"; printf 'x\n' > "$SUB/f"; git -C "$SUB" init -q; git -C "$SUB" -c user.email=t@t -c user.name=t add -A; git -C "$SUB" -c user.email=t@t -c user.name=t commit -qm base
+hook register "$(reg_input 'Ticket 09 sub' "worktree: $SUB 票檔：$YA/$TAIL" 'Async agent launched successfully. agentId: suba090001 (internal)' $XS)"
+mkdir -p "$TICKET_YAGNI_ROOT/$XS/run-yc__09/suba090001"; printf '{"verdicts":[{"item":"SubThing","verdict":"kill","basis":"c","reason":"r"}]}' > "$TICKET_YAGNI_ROOT/$XS/run-yc__09/suba090001/verdict.json"
+hook gate "$(gate_input Edit "$YA/$TAIL" "$DONE_LINE" $XS)"
+check "X13 ticket in a parent repo with code in a nested repo still matches its registration" 'echo "$OUT" | grep -q SubThing'
+XS=sess-cross-0003; xrun run-e 0
+xreg run-gone workergone01 "$T/removed-wt/$TAIL" keep
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X14 older run whose ticket location can no longer be identified does not count" 'echo "$OUT" | grep -q "沒有登記"'
+for d in pkg-a pkg-b; do mkdir -p "$YB/$d/.scratch/init/issues"; cp "$YB/$TAIL" "$YB/$d/$TAIL"; done
+xreg run-e workerpkga01 "$YB/pkg-a/$TAIL" keep
+hook gate "$(gate_input Edit "$YB/pkg-b/$TAIL" "$DONE_LINE" $XS)"
+check "X15 same feature and file name in a sibling package of one repo does not count" 'echo "$OUT" | grep -q "沒有登記"'
+xreg run-e workerown001 "$YB/$TAIL" kill
+OS="$YA/openspec/changes/init"; mkdir -p "$OS"; printf -- '- [ ] 09 x\n' > "$OS/tasks.md"
+xrun run-os 10; mkdir -p "$TICKET_YAGNI_ROOT/$XS/run-os__09/workeros0001"
+printf '{"error":"openspec tasks.md tickets are not reviewable yet"}' > "$TICKET_YAGNI_ROOT/$XS/run-os__09/workeros0001/error.json"
+printf '{"ts":9999999999,"agent_id":"workeros0001","ticket":"09","run_id":"run-os","ticket_file":"%s"}\n' "$OS/tasks.md" >> "$TICKET_YAGNI_ROOT/$XS/workers.jsonl"
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X16 a later OpenSpec task's review error does not mask this ticket's kill" 'echo "$OUT" | grep -q OldThing'
+printf '{"status":"started","run_id":"run-os","tickets_source":"%s","tickets":[{"id":"09","decision":"required"}]}' "$OS/tasks.md" > "$MATT_TDD_ROOT/$XS/run-os/decision.json"
+printf '{"ts":9999999999,"agent_id":"workeros0001","ticket":"09","run_id":"run-os"}\n' >> "$TICKET_YAGNI_ROOT/$XS/workers.jsonl"
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X17 same without a ticket_file: the run's ticket source tells them apart" 'echo "$OUT" | grep -q OldThing'
+XS=sess-cross-0005; xrun run-p 0; BW="$T/broken-wt"; mkdir -p "$BW/.scratch/init/issues"; cp "$YB/$TAIL" "$BW/$TAIL"
+printf 'gitdir: %s/.git/worktrees/pruned\n' "$YB" > "$BW/.git"
+xreg run-p workerprun1 "$BW/$TAIL" keep
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X19 known-good: this run's registration from a worktree whose git data was pruned still counts" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+XS=sess-cross-0004; xrun run-m 0; MD="$TICKET_YAGNI_ROOT/$XS/run-m__09/manual"; mkdir -p "$MD"
+printf '{"verdicts":[{"item":"OldThing","verdict":"kill","basis":"c","reason":"r"}],"ticket_file":"%s"}' "$YA/$TAIL" > "$MD/verdict.json"
+printf '{"skip":"empty-diff","ticket_file":"%s"}' "$YB/$TAIL" > "$MD/skip.json"
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X18 manual folder with another ticket's verdict still honours this ticket's own result" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+
+XS=sess-cross-0006; MD="$TICKET_YAGNI_ROOT/$XS/run-n__09/manual"; mkdir -p "$MD" "$MATT_TDD_ROOT/$XS/run-n"
+printf '{"status":"started","run_id":"run-n","tickets_source":"%s","tickets":[{"id":"09","decision":"required"}]}' "$YB/.scratch/init/issues" > "$MATT_TDD_ROOT/$XS/run-n/decision.json"
+printf '{"verdicts":[],"ticket_file":"%s"}' "$T/removed-wt/$TAIL" > "$MD/verdict.json"
+hook gate "$(gate_input Edit "$YA/$TAIL" "$DONE_LINE" $XS)"
+check "X20 manual review from a removed worktree is checked against the run's ticket source" 'echo "$OUT" | grep -q "沒有登記"'
+hook gate "$(gate_input Edit "$YB/$TAIL" "$DONE_LINE" $XS)"
+check "X21 known-good: same result counts for the ticket the run covers" '[ $RC -eq 0 ] && [ -z "$OUT" ]'
+XS=sess-cross-0007; xrun run-q 0; MD="$TICKET_YAGNI_ROOT/$XS/run-q__09/manual"; mkdir -p "$MD"
+printf '{"skip":"empty-diff","ticket_file":"%s"}' "$YA/$TAIL" > "$MD/skip.json"
+python3 -c 'import os,sys,time;t=time.time()-60;os.utime(sys.argv[1],(t,t))' "$MD/skip.json"
+xreg run-q workerlate01 "$YA/$TAIL" kill; sleep 1
+printf '{"verdicts":[],"ticket_file":"%s"}' "$YB/$TAIL" > "$MD/verdict.json"
+hook gate "$(gate_input Edit "$YA/$TAIL" "$DONE_LINE" $XS)"
+check "X22 another ticket's later manual result does not revive this ticket's stale skip over a newer kill" 'echo "$OUT" | grep -q OldThing'
+
 echo "== empty-diff skip path (2026-09-13 review: 空 diff 佔 runner 失敗 29%) =="
 hook register "$(reg_input 'Ticket 03 skip worker' "$REPO" 'Async agent launched successfully. agentId: skip010000 (internal)' $SESSION)"
 STUB_MODE=skip hook deliver "$(notif skip010000 completed $SESSION)"

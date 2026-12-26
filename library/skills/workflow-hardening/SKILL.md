@@ -7,19 +7,17 @@ description: "Use when writing or designing any inline/dynamic Claude Code Workf
 
 # Workflow Hardening
 
-Apply when authoring a dynamic `Workflow({script})`. Adds durability (throttle + resume + robustness + observability) beyond the official Workflow API.
+Apply when authoring a dynamic `Workflow({script})`. Adds durability (throttle + resume + robustness) beyond the official Workflow API.
 
 ## 0. Gate first — does this workflow even need the discipline?
-
-每支動態 Workflow script 都先加入 §10.1 的低成本可觀測性合約。這個 gate 只決定 §§1–§5 是否適用；短 workflow 也不能略過合約。
 
 ```
 Will it (a) run long enough to plausibly be PAUSED / hit the 5h usage window,
       OR (b) fan out wide enough (many parallel agents) to risk a 429 burst?
   ── neither ──▶  STOP. Skip §1–§5. A short single-pass workflow needs no
                   determinism discipline; use no-barrier pipeline() for speed.
-  ── (b) only ──▶  apply §1 (throttle) + §5 (robustness) + §10.2 (fan-out template).
-  ── (a) yes ──▶  apply ALL of §1–§5 + §10.2 (fan-out template).
+  ── (b) only ──▶  apply §1 (throttle) + §5 (robustness) + §10.1 (fan-out template).
+  ── (a) yes ──▶  apply ALL of §1–§5 + §10.1 (fan-out template).
 ```
 
 - **Size fan-out before hardening:** simple fact-finding = 1 agent (3–10 calls); direct comparison = 2–4 agents (10–15 calls each); only complex research / full-inventory sweeps justify 10+.
@@ -97,29 +95,7 @@ Applies whenever any agent reads untrusted external content (web pages, emails, 
 
 ## 10. 出廠樣板
 
-所有動態 Workflow script 先完成 §10.1；需要 fan-out 的 workflow 再完成 §10.2。
-
-### 10.1 動態 Workflow 可觀測性合約
-
-在 script 頂層加入純 literal 的 `const OBSERVABILITY = Object.freeze({...})`。`Object.freeze()` 內必須是可直接 `JSON.parse` 的 object literal：key／string 用雙引號、不含 expression、comment 或 trailing comma。除 `schemaVersion` 與 `workflowName` 外，七個欄位一律是 array；`unknowns` 是 string array，其餘六欄是 object array，且 phase 參照必須對應 `phases[].name`。這是預期計畫，不是執行收據：值可用公式、range 或 unknown，不能把 expected 冒充 actual。
-
-```js
-const OBSERVABILITY = Object.freeze({
-  "schemaVersion": 1,
-  "workflowName": "example-workflow",
-  "phases": [{ "name": "scope" }, { "name": "fetch" }, { "name": "verify" }, { "name": "synthesize" }],
-  "fixedFanout": [{ "phase": "scope", "count": 1 }, { "phase": "synthesize", "count": 1 }],
-  "rangedFanout": [{ "phase": "fetch", "minimum": 0, "maximum": 6, "formula": "min(items.length, 6)" }],
-  "conditionalFanout": [{ "phase": "verify", "condition": "per eligible claim", "count": 3 }],
-  "agentOptions": [{ "phase": "fetch", "agentType": "url-fetcher" }, { "phase": "synthesize", "agentType": "routed-judge" }],
-  "declaredSideEffects": [{ "phase": "synthesize", "kind": "writes report file" }],
-  "unknowns": ["actual agent count", "retries", "tool calls", "side-effect outcome"]
-})
-```
-
-合約只描述 metadata（不得放完整 prompt/result/tool input，也不改動呼叫順序）；外部 `PostToolUse observer` 負責 script hash、args digest 與 runId，Workflow agent 不自報。
-
-### 10.2 Fan-out runner 出廠樣板
+### 10.1 Fan-out runner 出廠樣板
 
 長 fan-out workflow script 出廠必附兩個樣板：
 
@@ -140,9 +116,9 @@ if (!budget.total && items.length > 20) {
 
 **Prompt cache 前綴穩定**：fan-out 共用 prompt 模板把穩定文字放前段、動態值（日期 / run id / 計數）放**尾端**，避免 N 個 agent 各自打穿 prompt cache。
 
-完成本次 Workflow script 邏輯修改與適用的出廠樣板後，接 §10.3 Agent contract validator closeout，再跑較貴的 smoke／測試。
+完成本次 Workflow script 邏輯修改與適用的出廠樣板後，接 §10.2 Agent contract validator closeout，再跑較貴的 smoke／測試。
 
-### 10.3 Agent contract validator closeout
+### 10.2 Agent contract validator closeout
 
 完成一個邏輯修改單元後，在較貴的 smoke／測試前執行：
 
@@ -167,7 +143,7 @@ node "$CONFIG_ROOT/scripts/agent-contract-validator.mjs" --global-root "$CONFIG_
 
 - **`resumeFromRunId` 漏傳 `args` 會覆寫 journal 洗掉快取**：若腳本讀 `args` 且缺參時直接 `return`，漏傳 `args` 續跑會以 0 agents 「完成」並覆寫 journal、摧毀所有已快取前綴。續跑必重傳原 `args`（見 `workflow-monitor`），且設計時避免靜默 early-return 寫壞 journal。
 - **Prompt 文字不是稀缺資源的互斥鎖**：RAM / GPU / 本機模型槽位 / 獨佔 port 不可只靠 prompt 寫「建議不要載入模型」防衝突。必須用機制強制互斥：腳本層序列化（不對共用資源階段用 `parallel()`）或加 fail-closed pre-flight mutex probe（先驗 process/port 佔用再執行）。
-- **勿在 workflow 內加 logging agent**：會改變 agent 數、呼叫序列與 resume 快取而污染觀測；觀測一律交由外部 `PostToolUse observer`。
+- **勿在 workflow 內加 logging agent**：會改變 agent 數、呼叫序列與 resume 快取；要看實際 agent 數與重試，讀執行後的 journal 與 transcript。
 - **跨方案 5h 額度百分比不可直接比較**：不同訂閱方案同等工作量的百分比尺度不同。
 
 ## Cross-references (don't duplicate — read for the deep why)

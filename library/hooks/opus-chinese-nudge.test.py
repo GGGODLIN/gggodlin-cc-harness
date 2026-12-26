@@ -31,7 +31,7 @@ class OpusChineseNudgeTest(unittest.TestCase):
     self.cache = self.root / "cache"
     self.cache.mkdir()
 
-  def record(self, model="claude-opus-5-5", sidechain=False, text="I'm watching in the background."):
+  def record(self, model="claude-opus-5-6", sidechain=False, text="I'm watching in the background."):
     with self.transcript.open("a") as f:
       f.write(json.dumps({"type": "user", "origin": {"kind": "human"}, "message": {"content": "現在什麼狀況"}}) + "\n")
       row = {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": text}]}}
@@ -88,7 +88,7 @@ class OpusChineseNudgeTest(unittest.TestCase):
 
   # 邊界
   def test_model_with_1m_suffix_still_counts(self):
-    self.record(model="claude-opus-5-5[1m]")
+    self.record(model="claude-opus-5-6[1m]")
     self.assertIn("[opus-chinese-nudge]", self.context(self.run_hook()))
 
   def test_sidechain_model_is_ignored(self):
@@ -97,12 +97,12 @@ class OpusChineseNudgeTest(unittest.TestCase):
     self.assertIn("[opus-chinese-nudge]", self.context(self.run_hook()))
     self.transcript.unlink()
     self.record(model="claude-sonnet-5-5")
-    self.record(model="claude-opus-5-5", sidechain=True)
+    self.record(model="claude-opus-5-6", sidechain=True)
     self.assertEqual(self.run_hook(), {})
 
   def test_no_assistant_record_fails_open_silently(self):
     self.transcript.write_text(json.dumps({"type": "user", "origin": {"kind": "human"}, "message": {"content": "hi"}}) + "\n")
-    (self.cache / f"model-{SESSION}.txt").write_text("claude-opus-5-5\n")
+    (self.cache / f"model-{SESSION}.txt").write_text("claude-opus-5-6\n")
     self.assertEqual(self.run_hook(), {})
 
   def test_missing_transcript_fails_open_silently(self):

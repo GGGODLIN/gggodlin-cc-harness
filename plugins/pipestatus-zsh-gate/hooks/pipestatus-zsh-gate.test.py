@@ -126,6 +126,7 @@ def main():
         check(data['permissionDecision'] == 'deny', f'python -c case {index + 1} ({shell}) decision is deny')
         check('SyntaxError' in data['permissionDecisionReason'], f'python -c case {index + 1} ({shell}) names SyntaxError')
         check("<<'PY'" in data['permissionDecisionReason'], f'python -c case {index + 1} ({shell}) suggests heredoc')
+        check('python3 script.py' in data['permissionDecisionReason'], f'python -c case {index + 1} ({shell}) keeps piped stdin usable')
         check('-I - <<' not in data['permissionDecisionReason'], f'python -c case {index + 1} ({shell}) does not force -I')
 
     py_good_commands = [
@@ -195,6 +196,21 @@ def main():
       'cd ~/.claude && openspec validate demo-change --strict 2>&1 | tail -15; echo "validate rc=$?"',
       'MATT_TDD_ROOT=$(mktemp -d) node skills/implement/scripts/tdd-policy.mjs init --tickets "$T" 2>&1 | tail -12',
       'bash ~/.claude/skills/devin-cloud-sandbox/scripts/pack-clean-archive.sh /tmp/repo /tmp/out.tar.gz --ref abc123 2>&1 | tail -3',
+      # 2026-12-22 H1 豁免的反例：同一條指令裡真的有測試被吞，或引號內容會被 shell 執行。
+      "rg '(vitest|jest)' notes.md | head -3; npx vitest run | tail -5",
+      "rg '(vitest|jest)' $(npx vitest run | tail -1)",
+      'pnpm exec eslint $(git diff --name-only | command grep -v gen.ts) | tail -5',
+      'npx eslint "$(git diff --name-only | command grep -v gen.ts)" 2>&1 | head -20',
+      'npx eslint $(npx vitest run --reporter=json | tail -1)',
+      "bash -c '(vitest run | tail -3)'",
+      "bash -c \"rg '(vitest|jest)' notes.md; vitest run | tail -3\"",
+      # 同日獨立審查找到的漏洞。
+      "# grep's output follows\npytest -q | tail -3",
+      'npx eslint "$(command pytest --collect-only -q | head -1)"',
+      'npx eslint "$(git bisect run pytest -q | head -1)"',
+      'pytest $(' * 1000 + 'printf a | head -1' + ')' * 1000,
+      # 同日複審。
+      "pytest -q $(cat test-files.txt | xargs pytest --collect-only -q | grep '::')",
     ]
     for index, command in enumerate(pipe_bad_commands):
       out = run_hook(command, pipe_audit, '/bin/zsh')
@@ -232,6 +248,15 @@ def main():
       'openspec list | head -5',
       "node -p 'process.argv[1]' scripts/ui-check/check_ui.mjs | head -1",
       'node scripts/check_ui.mjs.bak | head -1',
+      # 不應誤擋：測試名稱只出現在 grep／rg 的引號樣式裡，或管線其實在 `$(…)` 參數裡面。
+      "command grep -nE '^\\s*\"(vitest|@vitest/[^\" ]+)\"' web/package.json | command grep -m 4 .",
+      "ps -eo pid,comm | rg '(vitest|bun)$' | sort -k3nr | head -18",
+      "git -C repo ls-files | command grep -E '(^|/)(eslint[^/]*|README.md)$' | head -45",
+      "rg -n '^\\s*(//|/\\*)\\s*(eslint-|@ts-)' src | head -30",
+      'rg -n "(eslint|prettier)-ignore" src | head -30',
+      "pnpm exec eslint $(git diff --name-only -- '*.ts' | command grep -v gen.ts) && git status --short",
+      'npx eslint "$(git diff --name-only | head -1)"',
+      "npx eslint $(git diff --name-only | sort -u | head -20)",
     ]
     for index, command in enumerate(pipe_good_commands):
       check(run_hook(command, pipe_audit, '/bin/zsh') == '', f'protected or non-test pipe case {index + 1} stays silent')
@@ -285,6 +310,55 @@ def main():
       'node ~/.claude/scripts/ui-check/check_ui.mjs http://localhost:4333/tier/ --out /tmp/out ; echo "EXIT=$?"',
       'python3 -I -W ignore scripts/local-analysis/session-retro.py validate --plan /tmp/plan.json --stage verify ; echo "exit=$?"',
       'python3 -I -Wignore "scripts/local-analysis/session-retro.py" validate --plan /tmp/plan.json --stage verify ; echo "exit=$?"',
+      # 2026-12-22 H1 豁免的反例：累加了卻沒用它結束、被重設、在子 shell／管線／背景裡遺失，或外層又蓋掉。
+      'rc=0; pytest -q || rc=1; echo done',
+      'pytest -q || rc=1; echo x; rc=0; exit $rc',
+      'pytest -q || rc=1; echo x; exit $other',
+      'pytest -q || rc=0; echo x; exit $rc',
+      'pytest -q || rc=1; echo x; ruff check; rc=$?; exit $rc',
+      '(pytest -q || rc=1; echo x); exit $rc',
+      'for f in a b; do rc=0; true; pytest $f || rc=1; echo $f; done; exit $rc',
+      'for f in a b; do true; pytest $f || rc=1; echo $f; done | tee run.log; exit $rc',
+      'cat list | while read f; do true; pytest $f || rc=1; echo $f; done; exit $rc',
+      '{ true; pytest -q || rc=1; echo x; } & wait; exit $rc',
+      'pytest -q || rc=1; echo "; exit $rc"',
+      "bash -lc 'export A=1\nset -e\npytest -q\necho ok'; echo done",
+      "bash -lc 'export A=1\npytest -q\necho mid\nset -e\necho ok'",
+      "bash -lc 'set -e\nset +e\npytest -q\necho ok'",
+      "printf '%s\\n' 'cd web && pytest -q; echo ok' | bash",
+      "printf '%s\\n' 'cd web && pytest -q' > run.sh; echo ok; bash run.sh",
+      "printf '%s\\n' 'cd web && pytest -q' > run.sh; echo ok; ./run.sh",
+      "printf '%s\\n' 'cd web && pytest -q' > \"$d/run.sh\"; echo ok; \"$d/run.sh\"",
+      "printf '%s\\n' 'cd web && pytest -q' > run.sh; echo ok; 'bash' run.sh",
+      "printf '%s\\n' 'x && pytest -q' && pytest -q; echo ok",
+      # 同日獨立審查找到的漏洞。
+      "# Inspect the log (grep's output follows)\npytest -q; echo \"exit=$?\"",
+      "echo ok # it's fine; printf '\npytest -q; echo done",
+      "echo $'it\\'s' && rg 'x' f; pytest -q; echo 'done'",
+      "printf '%s\\n' 'cd . && pytest -q; echo done' | make -f -",
+      "printf '%s\\n' 'cd . && pytest -q' > Makefile; echo ok; make all",
+      'rc=0; run_tests() { local rc=0; pytest -q || rc=1; echo done; }; run_tests; exit "$rc"',
+      'rc=0; pytest -q || rc=1; echo done; ((rc = 0)); exit "$rc"',
+      'rc=0; pytest -q || rc=1; echo done; read -r rc < s.txt; exit "$rc"',
+      'rc=0; pytest -q || rc=1; echo done; printf -v rc 0; exit "$rc"',
+      'rc=0; pytest -q || rc=1; echo done; [ -f summary.txt ] || exit 0; exit "$rc"',
+      'rc=0; pytest -q || rc=1; echo done # TODO: save report; exit $rc',
+      'rc=0; pytest -q || rc=256; echo done; exit $rc',
+      'rc=0; pytest -q || rc=1; echo done; [ -f s.txt ] || exit 256; exit $rc',
+      "bash -c 'MODE=ci; set -e; pytest -q && echo passed; echo done'",
+      "bash -c 'MODE=ci\nset -e\n{\npytest -q\necho mid\n} || true\necho done'",
+      'rc=0; pytest -q || rc=1; echo x; rc="0"; exit $rc',
+      "bash -c 'MODE=ci\nset -e\nif true; then\npytest -q\necho mid\nfi || true\necho done'",
+      # 同日複審：測試不在同一層 shell、共用腳本改寫狀態、群組或命令替換讓 set -e 失效、寫出的腳本用檔名直接執行。
+      "rc=0; bash -c 'rc=0; pytest -q || rc=1; echo done; exit \"$rc\"'; exit \"$rc\"",
+      'rc=0; pytest -q || rc=1; echo done; . ./reset-rc.sh; exit "$rc"',
+      "bash -c 'MODE=ci; set -e; (pytest -q; echo done) && echo success; echo finished'",
+      "bash -c 'MODE=ci\nset -e\n(pytest -q\necho done) | cat\necho finished'",
+      "bash -c 'MODE=ci\nset -e\nfor f in a b; do\npytest -q $f\necho $f\ndone && echo ok\necho finished'",
+      "bash -c 'MODE=ci; set -e; out=$(pytest -q 2>&1; echo \"exit=$?\"); printf \"%s\\n\" \"$out\"'",
+      "bash -c 'MODE=ci; set -e; source ./disable-errexit.sh; pytest -q; echo done'",
+      "bash -c 'MODE=ci; set -e; . ./disable-errexit.sh; pytest -q; echo done'",
+      "printf '%s\\n' '#!/bin/bash' 'cd . && pytest -q; echo done' > bin/run-smoke; chmod +x bin/run-smoke; run-smoke",
     ]
     for index, command in enumerate(mask_bad_commands):
       out = run_hook(command, mask_audit, '/bin/zsh')
@@ -319,6 +393,13 @@ def main():
       'pytest -q && # only print on success\necho done',
       'node ~/.claude/scripts/ui-check/check_ui.mjs http://localhost:4333/tier/ --out /tmp/out && echo "ok"',
       'python3 -I -W ignore scripts/local-analysis/session-retro.py inventory --out /tmp/inv ; echo "done"',
+      # 不應誤擋：失敗已累加進變數且最後以它結束、內層 shell 先開 set -e、測試名稱只是 printf 的文字。
+      'rc=0; npx vitest run a.test.ts > t.log 2>&1 || rc=1; echo "== tsc"; npx tsc --noEmit >> t.log 2>&1 || rc=1; echo "overall_rc=$rc"; exit $rc',
+      'rc=0; for f in a b; do n=$(basename $f); pnpm test $f > $n.log 2>&1 || rc=1; echo "$n: $(command grep Tests $n.log)"; done; exit $rc',
+      "runner --no-sync -- bash -lc 'export PATH=\"$HOME/.bun/bin:$PATH\"\nset -e\nbun test ./cli\n(cd web && bun run build)\necho \"all green\"'",
+      "{\n  printf '%s\\n' 'cd web && bunx vitest run --project dom'\n  printf '%s\\n' 'dom suite started later'\n} > notes.txt",
+      "{\n  printf '%s\\n' 'cd web && bunx vitest run --project dom'\n  printf '%s\\n' 'dom suite (git 0123456). Final commits changed docs only.'\n} > \"$receipts/checks/notes.txt\"",
+      'cd web || exit 1; rc=0; pytest -q > t.log 2>&1 || rc=1; echo "rc=$rc"; exit $rc',
     ]
     for index, command in enumerate(mask_good_commands):
       check(run_hook(command, mask_audit, '/bin/zsh') == '', f'non-masking trailing command case {index + 1} stays silent')

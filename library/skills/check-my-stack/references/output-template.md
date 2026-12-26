@@ -59,7 +59,7 @@ Every candidate not rejected must cite verified user incident count (>0 with cas
 
 ## Block 4b — 新做法 (new-practice try-it proposals)
 
-Rows that Step 4 guardrail 4 marked `新做法`, at most two. Write "none — every `Absence` row checked: <one reason each>" when there are none.
+Rows that Step 4 guardrail 3 marked `新做法`, at most two. Write "none — every `Absence` row checked: <one reason each>" when there are none.
 
 | 新做法 | 現在怎麼做 (evidence) | 會變好的地方 | 試做比較 + triage |
 |---|---|---|---|

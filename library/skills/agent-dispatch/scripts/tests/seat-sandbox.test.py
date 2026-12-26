@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -208,6 +209,246 @@ class SandboxModuleTest(unittest.TestCase):
     self.assertEqual(linked, [])
     self.assertTrue((copy_objects / "info" / "alternates").is_file())
 
+  def test_14_dependency_folders_are_copied_and_never_lead_back(self):
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules\n")
+    outside = self.base / "other-worktree" / "node_modules"
+    for folder in (self.repo / "node_modules", self.repo / "sub" / "node_modules", outside):
+      (folder / "pkg").mkdir(parents=True)
+      (folder / "pkg" / "index.js").write_text("original\n", encoding="utf-8")
+    (self.repo / "node_modules" / "self").symlink_to(self.repo / "node_modules" / "pkg")
+    (self.repo / "node_modules" / "app").symlink_to(self.repo / "app.py")
+    alias = self.base / "current"
+    alias.symlink_to(self.repo)
+    (self.repo / "node_modules" / "via-alias").symlink_to(alias / "sub")
+    links = ["self", "app", "via-alias"]
+    other_case = self.base / "PROJ"
+    if other_case.exists():
+      (self.repo / "node_modules" / "other-case").symlink_to(other_case / "sub")
+      links.append("other-case")
+    (self.repo / "node_modules" / "cross").symlink_to(outside / "pkg")
+    links.append("cross")
+    (self.repo / "linked").mkdir()
+    (self.repo / "linked" / "node_modules").symlink_to(outside)
+    info = seat_sandbox.create(self.repo, "sid-14", root=self.root)
+    copy = Path(info["copy_root"])
+    names = ["node_modules", "sub/node_modules", "linked/node_modules"]
+    self.assertEqual(sorted(info["dependency_dirs"]), sorted(names))
+    self.assertEqual(info["dependency_dirs_missing"], [])
+    for name in names:
+      self.assertFalse((copy / name).is_symlink())
+      (copy / name / "pkg" / "index.js").write_text("tampered\n", encoding="utf-8")
+    for link in links:
+      self.assertIn(copy, (copy / "node_modules" / link).resolve().parents)
+    for folder in (self.repo / "node_modules", self.repo / "sub" / "node_modules", outside):
+      self.assertEqual((folder / "pkg" / "index.js").read_text(encoding="utf-8"), "original\n")
+    self.assertNotIn("node_modules", git(copy, "status", "--porcelain"))
+
+  def make_review_worktree(self):
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules/\n.worktrees/\n")
+    git(self.repo, "add", ".gitignore")
+    git(self.repo, "commit", "-q", "-m", "ignore")
+    review = self.repo / ".worktrees" / "review-pr-1"
+    git(self.repo, "worktree", "add", "-q", "--detach", str(review))
+    for folder in ("", "sub", "not-in-review"):
+      pkg = self.repo / folder / "node_modules" / "pkg"
+      pkg.mkdir(parents=True)
+      (pkg / "index.js").write_text("original\n", encoding="utf-8")
+    (self.repo / "node_modules" / "workspace").symlink_to("../sub")
+    (self.repo / "node_modules" / "absolute").symlink_to(self.repo / "sub")
+    return review.resolve()
+
+  def copy_deps(self, source, target):
+    return subprocess.run([sys.executable, str(SCRIPTS / "seat_sandbox.py"), "copy-deps", "--from", str(source),
+                           "--to", str(target)], capture_output=True, text=True)
+
+  def test_14b_copy_deps_gives_a_review_worktree_its_own_folders(self):
+    review = self.make_review_worktree()
+    res = self.copy_deps(self.repo, review)
+    self.assertEqual(res.returncode, 0, res.stderr)
+    self.assertEqual(json.loads(res.stdout), {"copied": ["node_modules", "sub/node_modules"], "missing": []})
+    self.assertFalse((review / "not-in-review").exists())
+    for link in ("workspace", "absolute"):
+      self.assertEqual((review / "node_modules" / link).resolve(), review / "sub")
+    for folder in ("", "sub"):
+      self.assertFalse((review / folder / "node_modules").is_symlink())
+      shutil.rmtree(review / folder / "node_modules" / "pkg")
+      self.assertTrue((self.repo / folder / "node_modules" / "pkg" / "index.js").is_file())
+    self.assertEqual(git(review, "status", "--porcelain"), "")
+    git(self.repo, "worktree", "remove", str(review))
+    self.assertFalse(review.exists())
+    self.assertTrue((self.repo / "node_modules" / "pkg" / "index.js").is_file())
+
+  def test_14c_copy_deps_leaves_an_existing_folder_alone_and_fails(self):
+    review = self.make_review_worktree()
+    (review / "node_modules").symlink_to(self.repo / "node_modules")
+    res = self.copy_deps(self.repo, review)
+    self.assertEqual(res.returncode, 1)
+    self.assertEqual(json.loads(res.stdout)["missing"], ["node_modules"])
+    self.assertTrue((review / "node_modules").is_symlink())
+    self.assertTrue((self.repo / "node_modules" / "absolute").resolve().samefile(self.repo / "sub"))
+
+  def test_14e_copy_deps_copies_a_folder_the_source_itself_links_to(self):
+    review = self.make_review_worktree()
+    outside = self.base / "other-worktree" / "node_modules"
+    outside.parent.mkdir()
+    (self.repo / "node_modules").rename(outside)
+    (self.repo / "node_modules").symlink_to(outside)
+    res = self.copy_deps(self.repo, review)
+    self.assertEqual(res.returncode, 0, res.stderr)
+    self.assertFalse((review / "node_modules").is_symlink())
+    shutil.rmtree(review / "node_modules")
+    self.assertTrue((outside / "pkg" / "index.js").is_file())
+
+  def test_14f_copy_deps_with_nothing_to_copy_fails(self):
+    review = self.base / "plain"
+    git(self.repo, "worktree", "add", "-q", "--detach", str(review))
+    res = self.copy_deps(self.repo, review)
+    self.assertEqual((res.returncode, json.loads(res.stdout)), (1, {"copied": [], "missing": []}))
+
+  def test_14d_copy_deps_refuses_the_same_checkout_or_a_plain_folder(self):
+    for target in (self.repo, self.repo / "sub", self.base):
+      res = self.copy_deps(self.repo, target)
+      self.assertEqual(res.returncode, 1)
+      self.assertIn("copy-deps failed", res.stderr)
+
+  def test_16_linked_dependency_folder_missed_by_a_directory_only_ignore(self):
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules/\n")
+    outside = self.base / "other-worktree" / "node_modules"
+    outside.mkdir(parents=True)
+    (outside / "index.js").write_text("original\n", encoding="utf-8")
+    (self.repo / "node_modules").symlink_to(outside)
+    info = seat_sandbox.create(self.repo, "sid-16", root=self.root)
+    copied = Path(info["copy_root"]) / "node_modules"
+    self.assertEqual(info["dependency_dirs"], ["node_modules"])
+    self.assertFalse(copied.is_symlink())
+    (copied / "index.js").write_text("tampered\n", encoding="utf-8")
+    self.assertEqual((outside / "index.js").read_text(encoding="utf-8"), "original\n")
+
+  def test_17_dependency_folder_with_a_tracked_file_is_copied_whole(self):
+    (self.repo / "node_modules" / "pkg").mkdir(parents=True)
+    (self.repo / "node_modules" / ".gitkeep").touch()
+    git(self.repo, "add", "-f", "node_modules/.gitkeep")
+    git(self.repo, "commit", "-q", "-m", "keep")
+    (self.repo / "node_modules" / "pkg" / "index.js").write_text("original\n", encoding="utf-8")
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules\n")
+    info = seat_sandbox.create(self.repo, "sid-17", root=self.root)
+    copied = Path(info["copy_root"]) / "node_modules"
+    self.assertEqual(info["dependency_dirs"], ["node_modules"])
+    self.assertTrue((copied / "pkg" / "index.js").is_file())
+    self.assertTrue((copied / ".gitkeep").is_file())
+
+  def test_18_failed_copy_keeps_tracked_files(self):
+    (self.repo / "node_modules").mkdir()
+    (self.repo / "node_modules" / ".gitkeep").touch()
+    alias = self.base / "current"
+    alias.symlink_to(self.repo)
+    (self.repo / "node_modules" / "link").symlink_to(alias / "sub")
+    (self.repo / ".node_modules.staged").mkdir()
+    (self.repo / ".node_modules.staged" / "keep.txt").touch()
+    git(self.repo, "add", "-f", "node_modules", ".node_modules.staged")
+    git(self.repo, "commit", "-q", "-m", "keep")
+    original, seat_sandbox._CLONEFILE = seat_sandbox._CLONEFILE, None
+    try:
+      info = seat_sandbox.create(self.repo, "sid-18", root=self.root)
+    finally:
+      seat_sandbox._CLONEFILE = original
+    copy = Path(info["copy_root"])
+    self.assertEqual(info["dependency_dirs_missing"], ["node_modules"])
+    self.assertTrue((copy / "node_modules" / ".gitkeep").is_file())
+    self.assertTrue((copy / ".node_modules.staged" / "keep.txt").is_file())
+    self.assertIn(copy, (copy / "node_modules" / "link").resolve().parents)
+
+  def test_19_dependency_folder_git_does_not_ignore_is_reported_as_copied(self):
+    (self.repo / "node_modules" / "pkg").mkdir(parents=True)
+    (self.repo / "node_modules" / "pkg" / "index.js").write_text("original\n", encoding="utf-8")
+    info = seat_sandbox.create(self.repo, "sid-19", root=self.root)
+    self.assertEqual(info["dependency_dirs"], ["node_modules"])
+    self.assertTrue((Path(info["copy_root"]) / "node_modules" / "pkg" / "index.js").is_file())
+
+  def test_20_tracked_folder_replaced_by_a_link_never_touches_the_original(self):
+    (self.repo / "old" / "node_modules").mkdir(parents=True)
+    (self.repo / "old" / "node_modules" / "a.js").write_text("a\n", encoding="utf-8")
+    (self.repo / "old" / "b.txt").write_text("b\n", encoding="utf-8")
+    git(self.repo, "add", "-f", "old")
+    git(self.repo, "commit", "-q", "-m", "old")
+    elsewhere = self.base / "elsewhere"
+    (self.repo / "old").rename(elsewhere)
+    (self.repo / "old").symlink_to(elsewhere)
+    before = {f: f.stat().st_mtime_ns for f in elsewhere.rglob("*")}
+    info = seat_sandbox.create(self.repo, "sid-20", root=self.root)
+    self.assertEqual({f: f.stat().st_mtime_ns for f in elsewhere.rglob("*")}, before)
+    self.assertEqual(info["dependency_dirs"], [])
+
+  def test_21_a_plain_file_named_like_the_dependency_folder_is_just_a_file(self):
+    (self.repo / "node_modules").write_text("not a folder\n", encoding="utf-8")
+    info = seat_sandbox.create(self.repo, "sid-21", root=self.root)
+    self.assertEqual((info["dependency_dirs"], info["dependency_dirs_missing"]), ([], []))
+    self.assertTrue((Path(info["copy_root"]) / "node_modules").is_file())
+
+  def test_22_no_link_in_the_copy_leads_back_however_it_is_written(self):
+    # 副本位置固定，才造得出「從副本裡解析剛好回到原專案」的相對連結。
+    copy = self.root / "sid-22" / "repo"
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules\n")
+    (self.repo / "shared" / "node_modules" / "pkg").mkdir(parents=True)
+    (self.repo / "node_modules").symlink_to("shared/node_modules")
+    (self.repo / "relative").symlink_to(os.path.relpath(self.repo / "sub", copy))
+    (self.repo / "chain").symlink_to("relative")
+    inside = Path("shared") / "node_modules" / "back"
+    (self.repo / inside).symlink_to(os.path.relpath(self.repo / "app.py", copy / inside.parent))
+    info = seat_sandbox.create(self.repo, "sid-22", root=self.root)
+    self.assertEqual(Path(info["copy_root"]), copy)
+    links = [p for p in copy.rglob("*") if p.is_symlink()]
+    self.assertGreaterEqual(len(links), 4)
+    for link in links:
+      self.assertIn(copy, link.resolve().parents, link)
+      self.assertTrue(link.exists(), link)
+
+  def test_23_link_that_leads_back_only_after_another_link_is_fixed(self):
+    copy = self.root / "sid-23" / "repo"
+    (self.repo / "z").symlink_to(self.repo / "sub")
+    (self.repo / "a").symlink_to("z/" + os.path.relpath(self.repo / "app.py", copy / "sub"))
+    info = seat_sandbox.create(self.repo, "sid-23", root=self.root)
+    self.assertEqual(Path(info["copy_root"]), copy)
+    self.assertEqual((copy / "a").resolve(), copy / "app.py")
+
+  def test_24_copy_is_refused_when_links_never_settle(self):
+    with unittest.mock.patch.object(seat_sandbox, "_keep_links_in_copy", return_value=True):
+      with self.assertRaises(ValueError):
+        seat_sandbox.create(self.repo, "sid-24", root=self.root)
+    self.assertFalse((self.root / "sid-24").exists())
+
+  def test_25_nested_and_oddly_written_links_to_an_inner_dependency_folder(self):
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules/\n")
+    inner = Path("shared") / "node_modules" / "pkg" / "node_modules"
+    (self.repo / inner).mkdir(parents=True)
+    (self.repo / inner / "index.js").write_text("original\n", encoding="utf-8")
+    (self.repo / "node_modules").symlink_to(inner)
+    (self.repo / "sub" / "node_modules").symlink_to(Path("..") / ".." / self.repo.name / inner)
+    git(self.repo, "add", "node_modules", "sub/node_modules")
+    git(self.repo, "commit", "-q", "-m", "links")
+    copy = Path(seat_sandbox.create(self.repo, "sid-25", root=self.root)["copy_root"])
+    for name in ("node_modules", "sub/node_modules"):
+      self.assertEqual((copy / name).resolve(), copy / inner)
+    self.assertNotIn(" D", git(copy, "status", "--porcelain"))
+
+  def test_15_dependency_copy_failure_keeps_the_sandbox_without_a_link_back(self):
+    with (self.repo / ".gitignore").open("a", encoding="utf-8") as fh:
+      fh.write("node_modules\n")
+    (self.repo / "node_modules" / "pkg").mkdir(parents=True)
+    original, seat_sandbox._CLONEFILE = seat_sandbox._CLONEFILE, None
+    try:
+      info = seat_sandbox.create(self.repo, "sid-15", root=self.root)
+    finally:
+      seat_sandbox._CLONEFILE = original
+    self.assertEqual((info["dependency_dirs"], info["dependency_dirs_missing"]), ([], ["node_modules"]))
+    self.assertFalse(os.path.lexists(Path(info["copy_root"]) / "node_modules"))
+
 
 class SandboxSeatOpenTest(unittest.TestCase):
   def setUp(self):
@@ -275,6 +516,9 @@ class SandboxSeatOpenTest(unittest.TestCase):
     self.assertIn(f"{copy}/app.py", sent)
     self.assertNotIn(f"{self.target}/app.py", sent)
     self.assertIn("一次性副本", sent)
+    self.assertIn("不要把原 repo 或其他目錄的 `node_modules` 連進副本", sent)
+    self.assertEqual(sandbox["dependency_dirs"], [])
+    self.assertIn("副本沒有完整的 `node_modules`", sent)
 
   def test_02_non_git_cwd_falls_back_to_read_only_without_bash(self):
     plain = self.base / "plain"

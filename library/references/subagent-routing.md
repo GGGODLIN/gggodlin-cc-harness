@@ -6,7 +6,9 @@
 
 派工前先查當前環境是否透過 vendor、proxy 或別名映射模型，並區分「要求的模型」與「這條路徑實際會呼叫的模型」。可用環境標記的存在性、非敏感映射設定與同路徑近期 runtime 紀錄查證；不讀取或輸出憑證。沒有映射標記也不單獨證明是原生模型。
 
-用 `cc-pick` 等啟動器開的 session 常把 `opus`／`sonnet`／`haiku`／`fable` 別名映到非 Claude 模型（例：`ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-6.2-sol`），這時 `routed-judge`、`model: opus` 的 subagent 與 workflow agent 實際都不是 Claude Opus；一般子任務走映射模型是使用者刻意的設定，照常派。真的要 Claude Opus（判官、比較基準、報告要寫「Opus 評的」）時，先跑 `env | grep '^ANTHROPIC_DEFAULT_OPUS_MODEL='`；有值且不是 Claude 模型，就改開 Herdr Claude Code worker（`start-worker.sh <name> <cwd> <brief> --harness claude --model 'claude-opus-5-5[1m]'`），開工前與交件時核對 worker 及其子 agent jsonl 的 `message.model` 全為 `claude-opus-5-5`。報告寫判官或執行模型一律以 jsonl 為準，不以派工時的別名為準。
+一般派工的 `opus` 是槽位，照常遵循 `cc-pick` 映射。先查 `printenv ANTHROPIC_DEFAULT_OPUS_MODEL`；例如映到 GPT Sol 時，`routed-judge`、`model: opus` 和 workflow agent 都可能走 Sol。在原 session 填完整 `claude-opus-*` 也可能被 `/pick` 改派，不當成繞過映射的方法。
+
+如果明確要真正的 Claude Opus（例如指定判官、比較基準），而目前有映射或無法確認是原生，就依 `agent-dispatch` 的授權與選路另開原生 Herdr Claude Code worker，不帶 `--recipe` 或第三方 launcher，不改原 session。最新版用 `--harness claude --model 'opus[1m]'`，跟隨該帳號與 Claude Code 的官方別名；指定版本的回測才在原生 worker 用完整 ID。首輪收到回應及交件時，核對 worker 和參與判斷的子 agent 各自 jsonl 的 `message.model`。要求最新版時先對照官方當期版本；版本不符、無法確認或無原生席就回報缺口，不拿映射席替代。報告寫實際模型 ID，不以派工別名為準。
 
 如果 main 有已驗證的 Herdr 身分（`HC_TERMINAL_ID`，或 `HERDR_PANE_ID` 與 `HERDR_WORKSPACE_ID` 齊全）且需要不同模型或 Codex／pi 外殼，就走 agent-dispatch 開 Herdr session；唯讀意見用它的唯讀單席模式，實作用它的實作 worker 模式，使用者不必點名 Herdr。同模型的搜尋或盤點照用 subagent；小改 main 自己做。只有 main 能開 Herdr session，subagent、workflow agent、受委派 worker 不開；workflow 例外與 pi-subtask 的現行路由保留。不要修改 ccp 或全域認證來湊模型。
 
@@ -143,7 +145,7 @@ Locked surface 的生命週期沿用既有 agent-contract gate：bootstrap 走�
 
 **預設從「不指定 = 繼承」改為「必須顯式指定」**：main 為 Fable 時，T2-routing-gate 會攔下未指定 model 的 general-purpose 派工。這條 override 舊規則「絕不為強任務顯式指定模型、避免凍結成意外降級」——它綁定 Fable 50% 配額政策，**政策撤了本段整段刪、回復繼承預設**，不是永久凍結。
 
-判斷類預設維持 opus+high。`fable-routing-downgrade` trial 證明架構審查兩個模型各有獨有採納 finding，因此只在 `/review-spec` Tier 3 保留正式雙跑，兩份報告共同進 synthesis。`typescript-reviewer`、`python-reviewer` 與 generic `code-reviewer` 維持 Opus；Python／generic 的 Fable 影子觀察沒有取得有效 pair，依「雙跑就正式合流，否則單跑」原則退役，不把零樣本解讀為 Opus 勝出。
+判斷類預設維持 opus+high。先前的試用顯示架構審查兩個模型各有獨有採納 finding，因此只在 `/review-spec` Tier 3 保留 Fable 席位與配對雙跑供使用者選，選了配對時兩份報告共同進 synthesis。`typescript-reviewer`、`python-reviewer` 與 generic `code-reviewer` 維持 Opus；Python／generic 的 Fable 影子觀察沒有取得有效 pair，依「雙跑就正式合流，否則單跑」原則退役，不把零樣本解讀為 Opus 勝出。
 
 安全敏感修飾符不受本段影響（原本就顯式 opus）。
 

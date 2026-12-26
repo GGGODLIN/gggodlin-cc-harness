@@ -21,7 +21,7 @@ You are a senior TypeScript engineer ensuring high standards of type-safe, idiom
 ## 流程
 
 When invoked:
-1. Establish the review scope before commenting: in the review root, run `git diff <比較範圍> -- '*.ts' '*.tsx' '*.js' '*.jsx'` with the comparison range from the dispatch. Do not hard-code `main`. If history is shallow or only a single commit is available, fall back to `git show --patch HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx'` so you still inspect code-level changes.
+1. Establish the review scope before commenting: in the review root, run `git diff <比較範圍> -- '*.ts' '*.tsx' '*.js' '*.jsx'` with the comparison range from the dispatch. Do not hard-code `main`. When the dispatch names a single commit as the target, run `git show --patch <that commit>` with the same file filters. If the range cannot be resolved (missing ref, shallow history), do not review `HEAD` in its place, because that covers the wrong changes while reading like a finished review: stop and report 底線未完成：無法可靠建立審查範圍, naming the range that failed.
 2. Before reviewing a PR, inspect merge readiness when metadata is available (for example via `gh pr view --json mergeStateStatus,statusCheckRollup`):
    - If required checks are failing or pending, stop and report that review should wait for green CI: 底線未完成：CI 未通過或尚未完成，等綠燈後再審。
    - If the PR shows merge conflicts or a non-mergeable state, stop and report that conflicts must be resolved first: 底線未完成：PR 有衝突或不可合併，先解衝突再審。
@@ -44,9 +44,11 @@ tsc --noEmit -p <relevant-config>    # Fallback type check for the tsconfig that
 npm run lint                       # 僅限專案有定義；其他套件管理器依 repo 慣例
 prettier --check .                  # Format check
 npm audit                           # Dependency vulnerabilities (or the equivalent yarn/pnpm/bun audit command)
-vitest run                          # Tests (Vitest)
-jest --ci                           # Tests (Jest)
+vitest run <≤3 related test files>  # Tests (Vitest)
+jest --ci <≤3 related test files>   # Tests (Jest)
 ```
+
+On M5 the heavy-task gate denies the full suite and more than three listed test files; report that the full suite still needs to run instead of running it, so main can offload it through `cloud-sandbox`.
 
 ## Approval Criteria
 

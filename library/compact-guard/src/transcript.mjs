@@ -63,6 +63,27 @@ const finishClassification = (classification) => {
   };
 };
 
+const DEADLINE_CHECK_LINES = 256;
+
+export const SCAN_DEADLINE_ERROR = "scan_deadline_exceeded";
+
+// 選配掃描用：超過期限就丟錯，由呼叫端當成「這一段沒有」。
+export const readLinesBefore = async function* (path, deadline = Infinity) {
+  const input = createReadStream(path, { encoding: "utf8" });
+  let count = 0;
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      if (count % DEADLINE_CHECK_LINES === 0 && Date.now() > deadline) {
+        throw new Error(SCAN_DEADLINE_ERROR);
+      }
+      count += 1;
+      yield line;
+    }
+  } finally {
+    input.destroy();
+  }
+};
+
 const requireVendor = (vendor) => {
   if (vendor !== "claude" && vendor !== "codex") {
     throw new Error(`Unsupported transcript vendor: ${vendor}`);
@@ -102,15 +123,28 @@ const claudeUserText = (content) => {
   return texts.length > 0 ? texts.join("\n\n") : null;
 };
 
+// Claude Code 把 agent 忙碌時收到的輸入存成 attachment，不是 type=user。系統通知與其他 agent 的訊息
+// 也走同一種紀錄，只能靠 origin 分辨。
+export const claudeQueuedCommand = (record) => {
+  const attachment = record?.type === "attachment" ? record.attachment : null;
+  return attachment?.type === "queued_command" ? attachment : null;
+};
+
+export const isHumanQueuedPrompt = (record) => {
+  const queued = claudeQueuedCommand(record);
+  return queued?.commandMode === "prompt" && queued.origin?.kind === "human" && queued.isMeta !== true;
+};
+
 export const collectClaudeRecord = (record, recordIndex, collected, assistantGroups) => {
   if (claudeRecordIsExcluded(record)) {
     return;
   }
 
-  const userText = claudeUserText(record.message?.content);
-  if (record.type === "user" && record.message?.role === "user" && userText != null) {
+  const queued = isHumanQueuedPrompt(record);
+  const userText = claudeUserText(queued ? record.attachment.prompt : record.message?.content);
+  if ((queued || (record.type === "user" && record.message?.role === "user")) && userText != null) {
     collected.push({
-      id: record.uuid ?? record.message.id ?? record.requestId ?? `claude:${recordIndex}`,
+      id: record.uuid ?? record.message?.id ?? record.requestId ?? `claude:${recordIndex}`,
       role: "user",
       timestamp: normalizeTimestamp(record.timestamp),
       text: userText,
@@ -146,18 +180,25 @@ export const collectClaudeRecord = (record, recordIndex, collected, assistantGro
   collected.push(entry);
 };
 
+// Codex 0.177 起，使用者的話從 user_message 改存 item_completed 的 UserMessage；舊檔仍是前者。
+const codexUserText = (payload) => {
+  if (payload?.type === "user_message") {
+    return payload.message;
+  }
+  return payload?.type === "item_completed" && payload.item?.type === "UserMessage"
+    ? textBlocks(payload.item.content, "text").join("\n\n")
+    : null;
+};
+
 const collectCodexRecord = (record, recordIndex, collected) => {
   const payload = record.payload;
-  if (
-    record.type === "event_msg" &&
-    payload?.type === "user_message" &&
-    hasText(payload.message)
-  ) {
+  const userText = record.type === "event_msg" ? codexUserText(payload) : null;
+  if (hasText(userText)) {
     collected.push({
-      id: payload.id ?? record.id ?? `codex:user:${recordIndex}`,
+      id: payload.id ?? payload.item?.id ?? record.id ?? `codex:user:${recordIndex}`,
       role: "user",
       timestamp: normalizeTimestamp(record.timestamp) ?? normalizeTimestamp(payload.timestamp),
-      text: payload.message,
+      text: userText,
       sourceIndex: recordIndex
     });
     return;
@@ -200,12 +241,20 @@ export const inspectTranscript = async ({ vendor, transcriptPath }) => {
   const input = createReadStream(transcriptPath);
   const lines = createInterface({ input, crlfDelay: Infinity });
   const classification = createClassification(vendor);
-  for await (const line of lines) {
-    try {
-      observeClassification(classification, JSON.parse(line));
-    } catch {
-      continue;
+  try {
+    for await (const line of lines) {
+      try {
+        observeClassification(classification, JSON.parse(line));
+      } catch {
+        continue;
+      }
+      // 一則主線對話就足以判定；大檔不必為此整份讀完。Codex 的子代理標記可能在後面，仍要讀完。
+      if (classification.claudeMainConversationCount > 0) {
+        break;
+      }
     }
+  } finally {
+    input.destroy();
   }
   return finishClassification(classification);
 };

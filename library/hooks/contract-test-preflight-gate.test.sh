@@ -214,7 +214,7 @@ pytest_scripts=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))
 run_case pytest-skill "$pytest_root/skills/pytest-skill/SKILL.md" pytest-session "$TMP/state-pytest"
 assert_rc 'boundary: skill test_*.py denies first edit with exit 0' pytest-skill 0
 assert_empty 'boundary: skill test_*.py deny keeps stderr empty' pytest-skill stderr
-assert_deny_json 'boundary: skill test_*.py emits valid PreToolUse JSON with suite command' pytest-skill "cd $pytest_scripts && PYTHONPATH=$pytest_scripts uv run --no-project --with pytest --python 3.11 pytest tests/ -q"
+assert_deny_json 'boundary: skill test_*.py emits valid PreToolUse JSON with suite command' pytest-skill "cd $pytest_scripts && PYTHONPATH=$pytest_scripts uv run --no-project --with pytest --with pyyaml --python 3.11 pytest tests/ -q"
 check 'boundary: skill pytest files are not listed per file' "$(if grep -Eq 'pytest .+test_[A-Za-z_]+\.py' "$TMP/pytest-skill.out"; then printf 1; else printf 0; fi)"
 
 # 2026-09-16 third-round trial finding: commands/tests/ accepted only the *.test.py suffix,

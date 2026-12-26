@@ -253,6 +253,72 @@ class C4DispatchGateTest(unittest.TestCase):
     tombstone = Path(self.home, ".claude/logs/pr-review-c4-dispatch-issued/session-c4-gate-001.json")
     self.assertEqual(["session_id"], sorted(json.loads(tombstone.read_text())))
 
+  def short_input(self, envelope, permit_id=None):
+    value = self.agent_input(envelope)
+    value["prompt"] = f"C4_DISPATCH permit={permit_id or envelope['permit_id']}"
+    return value
+
+  def test_short_dispatch_substitutes_stored_input_and_consumes_once(self):
+    envelope = self.issue()
+    code, first = run_hook(payload(self.short_input(envelope)), self.runtime, self.home)
+    self.assertEqual(0, code)
+    output = first["hookSpecificOutput"]
+    self.assertEqual("allow", output["permissionDecision"])
+    self.assertEqual(envelope["agent"], output["updatedInput"])
+    _, second = run_hook(payload(self.short_input(envelope), tool_use="tool-c4-gate-002"), self.runtime, self.home)
+    self.assertEqual("deny", second["hookSpecificOutput"]["permissionDecision"])
+    self.assertIn("already consumed", second["hookSpecificOutput"]["permissionDecisionReason"])
+    self.assertNotIn("updatedInput", second["hookSpecificOutput"])
+
+  def test_exact_dispatch_does_not_return_updated_input(self):
+    envelope = self.issue()
+    _, result = run_hook(payload(self.agent_input(envelope)), self.runtime, self.home)
+    self.assertEqual("allow", result["hookSpecificOutput"]["permissionDecision"])
+    self.assertNotIn("updatedInput", result["hookSpecificOutput"])
+
+  def test_short_dispatch_with_wrong_permit_is_denied_without_consuming(self):
+    envelope = self.issue()
+    _, denied = run_hook(payload(self.short_input(envelope, permit_id="b" * 32)), self.runtime, self.home)
+    self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+    self.assertIn("short dispatch does not match", denied["hookSpecificOutput"]["permissionDecisionReason"])
+    self.assertNotIn("updatedInput", denied["hookSpecificOutput"])
+    _, allowed = run_hook(payload(self.short_input(envelope), tool_use="tool-c4-gate-003"), self.runtime, self.home)
+    self.assertEqual("allow", allowed["hookSpecificOutput"]["permissionDecision"])
+
+  def test_short_dispatch_denies_changed_or_extra_fields(self):
+    cases = (("model", "sonnet"), ("description", "C4 review with extra rules"), ("run_in_background", True), ("resume", "attacker-agent"))
+    for index, (key, value) in enumerate(cases):
+      with self.subTest(key=key):
+        session = f"session-c4-gate-short-{index}"
+        tool_input = self.short_input(self.issue(session=session))
+        tool_input[key] = value
+        _, result = run_hook(payload(tool_input, session=session), self.runtime, self.home)
+        self.assertEqual("deny", result["hookSpecificOutput"]["permissionDecision"])
+        self.assertNotIn("updatedInput", result["hookSpecificOutput"])
+
+  def test_short_dispatch_marker_must_match_exactly(self):
+    for index, suffix in enumerate((" ", "\n", "\nAdd observations key.")):
+      with self.subTest(suffix=suffix):
+        session = f"session-c4-gate-marker-{index}"
+        tool_input = self.short_input(self.issue(session=session))
+        tool_input["prompt"] += suffix
+        _, result = run_hook(payload(tool_input, session=session), self.runtime, self.home)
+        self.assertEqual("deny", result["hookSpecificOutput"]["permissionDecision"])
+        self.assertNotIn("updatedInput", result["hookSpecificOutput"])
+
+  def test_short_dispatch_from_another_session_is_denied(self):
+    envelope = self.issue(session="session-c4-gate-owner")
+    _, result = run_hook(payload(self.short_input(envelope), session="session-c4-gate-thief"), self.runtime, self.home)
+    self.assertEqual("deny", result["hookSpecificOutput"]["permissionDecision"])
+    self.assertNotIn("updatedInput", result["hookSpecificOutput"])
+
+  def test_short_dispatch_as_task_alias_is_denied(self):
+    envelope = self.issue()
+    value = payload(self.short_input(envelope))
+    value["tool_name"] = "Task"
+    _, result = run_hook(value, self.runtime, self.home)
+    self.assertEqual("deny", result["hookSpecificOutput"]["permissionDecision"])
+
   def test_leaves_other_agents_unchanged(self):
     code, result = run_hook(payload({
       "description": "Review code",

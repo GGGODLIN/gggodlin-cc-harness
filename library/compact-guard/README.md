@@ -21,10 +21,12 @@ Hook 事件格式請參考 [Claude Code hooks 官方文件](https://code.claude.
 
 1. `PreCompact` 從原始 transcript 篩選使用者與助理文字，遮蔽常見密鑰後寫入私密 checkpoint。
 2. 產品照原本方式壓縮 context。
-3. `SessionStart(source=compact)` 直接讀取壓縮前 checkpoint，注入最多 8,500 個字元的恢復內容。Claude 另外可能多接一段固定標準：agent 用 📌 宣告的檔，最多 3,000 字；或是壓縮太快時的提醒。細節見 [設計紀錄的固定標準槽位](/library/compact-guard/docs/design.md)。Claude 必須由當次 transcript 明確證明屬於主 session。Codex 0.144.4 的 [hook 派送邏輯](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/hook_runtime.rs#L103-L128) 只把此事件派給根 session，並把 thread-spawn 子 agent 改派成 `SubagentStart`，所以即使執行期省略或無法再讀取 `transcript_path`，仍可從已驗證的 checkpoint 恢復。Codex 在 compact 完成時先[排入事件](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/session/mod.rs#L3070-L3073)，到下一個使用者回合建立 prompt 前才依[回合執行順序](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/session/turn.rs#L186-L192)實際派送；這條路徑不依賴 `PostCompact` 的執行順序。
+3. `SessionStart(source=compact)` 直接讀取壓縮前 checkpoint，注入最多 8,500 個字元的恢復內容。Claude 另外可能多接一段固定標準：agent 用 📌 宣告的檔，最多 3,000 字，這時恢復內容會讓出空間，合計不超過 9,500 個字元，避免超過 Claude Code 的內嵌上限而只剩預覽；或是壓縮太快時的提醒。細節見 [設計紀錄的固定標準槽位](/library/compact-guard/docs/design.md)。Claude 必須由當次 transcript 明確證明屬於主 session。Codex 0.144.4 的 [hook 派送邏輯](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/hook_runtime.rs#L103-L128) 只把此事件派給根 session，並把 thread-spawn 子 agent 改派成 `SubagentStart`，所以即使執行期省略或無法再讀取 `transcript_path`，仍可從已驗證的 checkpoint 恢復。Codex 在 compact 完成時先[排入事件](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/session/mod.rs#L3070-L3073)，到下一個使用者回合建立 prompt 前才依[回合執行順序](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/session/turn.rs#L186-L192)實際派送；這條路徑不依賴 `PostCompact` 的執行順序。
 4. `PostCompact` 同樣必須先證明當次 transcript 屬於主 session，才寫入不含對話內容的 audit 指標。Claude 可從 `compact_summary` 計算摘要長度與詞彙覆蓋率；Codex 的摘要內容不可讀，因此只記錄 `summaryAvailable=false`。
 
-Codex 的人類輸入只取 `event_msg(user_message)`，助理輸出只取 `response_item(role=assistant)`。`response_item role=user` 在真實 transcript 中會夾帶 plugin 建議、`AGENTS.md` 與環境資訊等內部注入，因此全部排除。
+Claude 在 agent 忙碌時收到的使用者輸入存成 `attachment(queued_command)`，只收 `origin.kind="human"` 的；走同一種紀錄的系統通知與 `peer` 訊息不收。其他 agent 若是經 Herdr 把字打進終端機，Claude Code 一樣標成 `human`，這裡分不出來。
+
+Codex 的人類輸入只取 `event_msg(user_message)`，以及 0.177 起取代它的 `event_msg(item_completed)` 中 `item.type="UserMessage"` 的文字，助理輸出只取 `response_item(role=assistant)`。`response_item role=user` 在真實 transcript 中會夾帶 plugin 建議、`AGENTS.md` 與環境資訊等內部注入，因此全部排除。
 
 主 session 的 `PreCompact` 無法建立有效 checkpoint 時會阻擋壓縮。非空 `agent_id`、純 Claude sidechain transcript 與 Codex subagent metadata 都會讓三個 compact hook 全部安靜跳過，避免共用父 session ID 時互相覆蓋或注入。Claude 的 `SessionStart(source=compact)` 與兩個產品的 `PostCompact` 若收到空白、無法讀取或無法證明為主 session 的 transcript，也會安靜跳過，不讀取父 checkpoint、不注入且不寫入主觀察期 audit。唯一例外是 Codex 的 compact `SessionStart`：依 [Codex 0.144.4 hook 派送邏輯](https://github.com/openai/codex/blob/rust-v0.144.4/codex-rs/core/src/hook_runtime.rs#L103-L128)，它只在根 session 派送，因此可依 `vendor + session_id` 讀取已通過身分、格式與檔案權限檢查的 checkpoint，並以該 checkpoint 的 transcript 判定介面。`PostCompact` 的 audit 失敗不會阻擋工作。被注入的引文均標示為舊對話證據，不是新指令。
 
@@ -41,7 +43,7 @@ node bin/recall.mjs "$transcript_path" 42
 
 工具只讀取目前 `CLAUDE_CODE_SESSION_ID` 對應、位於 Claude 設定目錄下 `projects/<專案>/<本場 ID>.jsonl` 的主對話。不建立索引檔、不呼叫模型。每次最多輸出 8,500 個字元；空間不足先略過較早的使用者發言或較長的助理文字，並標示省略。資料不完整時須核實原文。停用、缺識別資訊、無可列出的輸入或指定整段超出上限時，不輸出引文。不要將結果外傳。
 
-Claude 在壓縮後沿用提取操作線索的同一次掃描，附上同場、有真人來源標記且正文不需既有遮蔽的使用者行號。行號只是查閱位置，不是完整決策清單或授權。若空間不足，`…` 表示略過中段。提示不擠掉摘錄，仍受主包 8,500 字元上限限制。原始檔可能含敏感資訊，需要遮蔽時用上述唯讀工具；不會自動執行命令或另存對話。Codex 沿用原提示。
+Claude 在壓縮後沿用提取操作線索的同一次掃描，附上同場、有真人來源標記且正文不需既有遮蔽的使用者行號。行號只是查閱位置，不是完整決策清單或授權。若空間不足，`…` 表示略過中段。提示不擠掉摘錄，仍受主包上限限制（8,500 字元，有固定標準時更低）。原始檔可能含敏感資訊，需要遮蔽時用上述唯讀工具；不會自動執行命令或另存對話。Codex 沿用原提示。
 
 ## 安裝與移除
 

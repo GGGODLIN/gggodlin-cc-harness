@@ -117,8 +117,8 @@ class MeasureOutputLengthTest(unittest.TestCase):
       user("2026-07-25T10:02:00Z", "結束"),
     ]
     with tempfile.TemporaryDirectory() as root:
-      write_session(root, "session.jsonl", entries)
-      result = MODULE.collect(root, "2026-07-25")
+      path = write_session(root, "session.jsonl", entries)
+      result = MODULE.collect([path], "2026-07-25")
     self.assertEqual(1, result["quality"]["primary"])
     self.assertEqual(1, result["quality"]["mixed_model"])
     self.assertEqual([3], result["chars_by_model"]["claude-opus-5"])
@@ -195,8 +195,8 @@ class MeasureOutputLengthTest(unittest.TestCase):
     ]
     try:
       with tempfile.TemporaryDirectory() as root:
-        write_session(root, "session.jsonl", entries)
-        result = MODULE.collect(root, "2026-07-18")
+        path = write_session(root, "session.jsonl", entries)
+        result = MODULE.collect([path], "2026-07-18")
     finally:
       MODULE.LOCAL_TIMEZONE = original_timezone
     self.assertEqual(1, result["quality"]["primary"])
@@ -213,7 +213,7 @@ class MeasureOutputLengthTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as root:
       path = write_session(root, "session.jsonl", entries)
       os.utime(path, (1, 1))
-      result = MODULE.collect(root, "2026-07-25", "2026-07-26T00:00:00Z")
+      result = MODULE.collect([path], "2026-07-25", "2026-07-26T00:00:00Z")
     self.assertEqual(1, result["quality"]["candidate_files"])
     self.assertEqual(1, result["quality"]["primary"])
     self.assertEqual([5], result["chars_by_model"]["claude-opus-5"])
@@ -230,8 +230,8 @@ class MeasureOutputLengthTest(unittest.TestCase):
       user("2026-07-25T10:01:00Z", "下一題"),
     ]
     with tempfile.TemporaryDirectory() as root:
-      write_session(root, "session.jsonl", entries)
-      result = MODULE.collect(root, "2026-07-25")
+      path = write_session(root, "session.jsonl", entries)
+      result = MODULE.collect([path], "2026-07-25")
     self.assertEqual(1, result["quality"]["zero_text"])
     self.assertEqual(1, result["quality"]["primary"])
     self.assertEqual([0], result["chars_by_model"]["claude-opus-5"])

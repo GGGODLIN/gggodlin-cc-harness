@@ -694,14 +694,33 @@ detect_hc_claude_trust_dialog() {
   printf '%s' "$1" | python3 -I -c '
 import sys
 
-YES = ("Yes, I trust this folder", "Yes, add it")
-HEADERS = ("Accessing workspace:", "Quick safety check:", "Adding a new directory:")
+SHORT = {"Trust this folder?": "Yes, I trust this folder", "Trust this repository?": "Yes, I trust this repository"}
+YES = (*SHORT.values(), "Yes, add it")
+HEADERS = ("Accessing workspace:", "Quick safety check:", "Adding a new directory:", *SHORT)
 # hc read 連歷史一起印，已代按過的確認框還留在上方；只看畫面底部最後一個確認框，才不會對已啟動的 TUI 重按。
 bottom = "\n".join([line for line in sys.stdin.read().splitlines() if line.strip()][-25:])
 start = max(bottom.rfind(header) for header in HEADERS)
 if start < 0:
   sys.exit(0)
 dialog = bottom[start:]
+title = dialog.splitlines()[0].strip()
+if dialog.startswith(tuple(SHORT)):
+  # 短標題也可能出現在捲動歷史或其他程式。只認本席目錄、畫面底部的完整選項和明確游標。
+  # repository 框在 worktree 裡印的是主 repo 根目錄，所以多認那一個目錄；folder 框不放寬。
+  import os
+  lines = [line.strip() for line in dialog.splitlines()]
+  yes_label = SHORT.get(title)
+  allowed = {sys.argv[1]} | ({sys.argv[2]} if title == "Trust this repository?" and sys.argv[2] else set())
+  if (len(lines) != 6 or yes_label is None or os.path.expanduser(lines[1]) not in allowed
+      or not lines[2].startswith("Files here can run code without asking.")
+      or lines[-1].lower() != "enter to confirm · esc to cancel"):
+    sys.exit(0)
+  no, yes = lines[-3:-1]
+  if no == "❯ No, exit" and yes == yes_label:
+    print("down_enter")
+  elif no == "No, exit" and yes == "❯ " + yes_label:
+    print("enter")
+  sys.exit(0)
 if not any(label in dialog for label in YES):
   sys.exit(0)
 for line in dialog.splitlines():
@@ -714,7 +733,28 @@ for line in dialog.splitlines():
       print("down_enter")
       sys.exit(0)
 print("down_enter")
-' 2>/dev/null
+' "$CWD" "$(main_repo_root)" 2>/dev/null
+}
+
+# 這個工作目錄所屬 repo 的主目錄；不在 git repo，或是 submodule 這類沒有主目錄可對的，回空字串。
+main_repo_root() {
+  local common
+  common=$(git -C "$CWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  [ "${common##*/}" = .git ] || return 0
+  (cd -- "${common%/.git}" 2>/dev/null && pwd -P) || true
+}
+
+# 首輪沒開始時，Claude Code 若停在確認視窗就說出來。訊息可能夾帶指令或憑證，只有像固定詞句才照印。
+hc_blocked_note() {
+  "$HC_BIN" get "$1" 2>/dev/null | python3 -I -c '
+import json, re, sys
+
+status = json.load(sys.stdin).get("status")
+if isinstance(status, dict) and status.get("state") == "blocked":
+  msg = status.get("msg")
+  known = isinstance(msg, str) and re.fullmatch(r"[A-Za-z][A-Za-z ,?]{0,59}", msg)
+  print("; blocked on a prompt it does not press" + (": " + msg if known else ""), end="")
+' 2>/dev/null || true
 }
 
 # 2026-11-30 實測 Claude Code 信任框：剛畫出時送的方向鍵會被吞，方向鍵與 Enter 連發 70 毫秒會選到 No, exit 讓 Claude 退出。
@@ -920,7 +960,7 @@ print(t) if type(t) is int and t >= 0 else sys.exit(1)
       if [ -n "$LAUNCHER" ] && printf '%s' "$screen" | command grep -F 'not listening' >/dev/null; then
         out="$out; launcher reported its relay is not listening"
       fi
-      fail_hc_worker "$pane" "$out"
+      fail_hc_worker "$pane" "$out$(hc_blocked_note "$pane")"
     done
   fi
   log="$LOGDIR/$NAME.log"

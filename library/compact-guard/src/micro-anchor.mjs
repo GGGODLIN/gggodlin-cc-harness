@@ -1,8 +1,7 @@
-import { createReadStream } from "node:fs";
 import { posix } from "node:path";
-import { createInterface } from "node:readline";
 import { redactSecrets } from "./text.mjs";
 import { canLocateUserLine } from "./recall.mjs";
+import { claudeQueuedCommand, readLinesBefore } from "./transcript.mjs";
 
 export const MAX_MICRO_ANCHOR_CHARACTERS = 480;
 const RECENT_EDIT_WINDOW = 100;
@@ -436,12 +435,17 @@ export const extractMicroAnchorFromRecords = (records, recoveryPacket = "") => {
       continue;
     }
 
-    if (record.type !== "user" || record.message?.role !== "user") {
+    const queued = claudeQueuedCommand(record);
+    if (!queued && (record.type !== "user" || record.message?.role !== "user")) {
       continue;
     }
 
-    // Track task-notification completion/failure to close open background tasks
-    const rawUserText = typeof content === "string"
+    // Track task-notification completion/failure to close open background tasks. One that arrives
+    // while the agent is busy is stored as a queued attachment instead of a user record.
+    const queuedNotice = queued?.commandMode === "task-notification" ? queued.prompt : "";
+    const rawUserText = queued
+      ? (typeof queuedNotice === "string" ? queuedNotice : "")
+      : typeof content === "string"
       ? content
       : Array.isArray(content) && !content.some((b) => b?.type === "tool_result")
         ? toolResultText(content)
@@ -663,7 +667,7 @@ export const extractMicroAnchorFromRecords = (records, recoveryPacket = "") => {
   return kept.length > 1 ? kept.join("\n") : null;
 };
 
-export const buildMicroAnchor = async ({ checkpoint, recoveryPacket = "", onUserLine } = {}) => {
+export const buildMicroAnchor = async ({ checkpoint, recoveryPacket = "", onUserLine, deadline } = {}) => {
   const transcriptPath = checkpoint?.transcriptPath;
   if (typeof transcriptPath !== "string" || transcriptPath.length === 0) {
     return null;
@@ -673,12 +677,8 @@ export const buildMicroAnchor = async ({ checkpoint, recoveryPacket = "", onUser
     : Infinity;
 
   const records = [];
-  const rl = createInterface({
-    input: createReadStream(transcriptPath, { encoding: "utf8" }),
-    crlfDelay: Infinity
-  });
   let lineIndex = 0;
-  for await (const line of rl) {
+  for await (const line of readLinesBefore(transcriptPath, deadline)) {
     if (lineIndex >= maxRecords) {
       break;
     }

@@ -9,7 +9,7 @@ argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <own
 
 # PR Review
 
-> ⚠️ **本檔與 `~/.claude/references/pr-review/*.md` 副檔受契約測試保護**（含雙層報告投影、C4 派工、Self-Verify、前輪 finding 對帳、repo profile、多目標／群組／`test_pr_review_channels_contract.py`／CC／Codex 契約，改動對應段落後十一套都要跑；`--merged` 範圍模式另有第十二套 `commands/tests/test_pr_review_merged_range_contract.py`，動到相關段落也要跑，並同步驗 `test_pr_review_modular_structure_contract.py`）：
+> ⚠️ **本檔與 `~/.claude/references/pr-review/*.md` 副檔受契約測試保護**（含雙層報告投影、C4 派工、Self-Verify、前輪 finding 對帳、repo profile、多目標／群組／`test_pr_review_channels_contract.py`／CC／Codex 契約，改動後 `~/.claude/commands/tests/test_pr_review_*.py` 全部都要跑，以資料夾實際檔案為準；`--merged` 範圍模式由 `commands/tests/test_pr_review_merged_range_contract.py` 保護）：
 > `python3 ~/.claude/commands/tests/test_pr_review_modular_structure_contract.py`
 > `python3 ~/.claude/commands/tests/test_pr_review_report_projection_contract.py`
 > `python3 ~/.claude/commands/tests/test_pr_review_c4_dispatch_contract.py`
@@ -150,7 +150,7 @@ if [ -e "$REVIEW_ROOT" ] || [ -L "$REVIEW_ROOT" ]; then
   exit 1
 fi
 git worktree add "$REVIEW_ROOT" "origin/$PR_BRANCH" || exit 1
-# 僅在 package.json＋lockfile 完全一致時才 symlink 既有 node_modules（禁在 symlink 狀態下 install）
+# 僅在 package.json＋lockfile 完全一致時才複製 node_modules；symlink 會讓套件工具清掉原資料夾
 NODE_MOD_SRC=""
 for cand in $(git worktree list --porcelain | awk '/^worktree /{print $2}') "$REPO_ROOT"; do
   [ "$cand" = "$REVIEW_ROOT" ] || [ ! -d "$cand/node_modules" ] && continue
@@ -158,11 +158,12 @@ for cand in $(git worktree list --porcelain | awk '/^worktree /{print $2}') "$RE
      { [ ! -f "$REVIEW_ROOT/yarn.lock" ] || cmp -s "$cand/yarn.lock" "$REVIEW_ROOT/yarn.lock" 2>/dev/null; } && \
      { [ ! -f "$REVIEW_ROOT/pnpm-lock.yaml" ] || cmp -s "$cand/pnpm-lock.yaml" "$REVIEW_ROOT/pnpm-lock.yaml" 2>/dev/null; } && \
      { [ ! -f "$REVIEW_ROOT/package-lock.json" ] || cmp -s "$cand/package-lock.json" "$REVIEW_ROOT/package-lock.json" 2>/dev/null; }; then
-    NODE_MOD_SRC="$cand/node_modules"
+    NODE_MOD_SRC="$cand"
     break
   fi
 done
-[ -n "$NODE_MOD_SRC" ] && ln -s "$NODE_MOD_SRC" "$REVIEW_ROOT/node_modules" 2>/dev/null || true
+[ -z "$NODE_MOD_SRC" ] || python3 ~/.claude/skills/agent-dispatch/scripts/seat_sandbox.py copy-deps --from "$NODE_MOD_SRC" --to "$REVIEW_ROOT" \
+  || echo "⚠️ node_modules 複製不全，禁改用 symlink"
 ```
 
 ### 2.5.3 Lock all subsequent file ops to $REVIEW_ROOT
@@ -171,7 +172,7 @@ All CC Bash / Read / Edit / Grep / `semble search` (`repo` param) must use absol
 
 ### 2.5.4 Caveats
 
-- **PR 改 deps**：無完全一致 lockfile 時不建 `node_modules` symlink；若需跑本地測試須確認非 symlink 再獨立安裝，否則改引 CI。
+- **PR 改 deps**：無完全一致 lockfile 時不複製 `node_modules`；若需跑本地測試就獨立安裝，否則改引 CI。
 - **GitHub fork PR**：絕不在主 repo checkout；用 `git fetch origin "refs/pull/<num>/head"` 後 `git worktree add --detach "$REVIEW_ROOT" FETCH_HEAD`（或由 `gh pr view --json headRepository` 取 fork URL 加 remote 再 fetch；兩路皆須驗 `FETCH_HEAD` = `PR_HEAD`，不等則 `input_binding: unverified`）。
 - **同 branch 已掛在別的 worktree**：改用 `git worktree add --detach "$REVIEW_ROOT" "$LOCAL_HEAD"`。
 - **Cleanup 在 Step 7**：勿在此移除。完成後接 Step 2.52。
@@ -326,14 +327,14 @@ Do NOT inject output into any model axis prompt (Main consumes at synthesis). Fa
 
 範圍模式（`kind: range`）與多目標不跑，也不寫這一行：群組與範圍報告的狀態行由 Step 4.8 的草稿器產生，沒有這一欄；直接接 Step 2.98。
 
-Catches three type-level rules the compiler accepts (`no-misused-promises`, `switch-exhaustiveness-check`, and `no-unsafe-assignment` on non-test files) using one pinned toolchain (`~/.claude/scripts/diff-lint/`, independent of repo lint config) on `git archive` snapshots of head vs base, subtracting base hits by diff line mapping + comment-free token fingerprint; files git marks `linguist-generated` are skipped. Only changed files are linted: a change in A that creates a violation in an untouched B is not reported, so the header says「改動檔內」and never claims the whole PR is clean. Every `node_modules` level is mirrored from the checkout that `$REVIEW_ROOT/node_modules` points to (Step 2.5.2), with workspace packages kept inside each snapshot. Use Step 2.5 verified SHAs (never moving `origin/$BASE_BRANCH`). When Step 2.55 marked TypeScript files `inherited` or `未知`, add `--files <authored TS files>` after `--head "$PR_HEAD"` and disclose the number of `未知` TypeScript files omitted. With zero authored TS files, skip the run and write header `SKIPPED (provenance unknown)` if any TypeScript file has unknown attribution, otherwise `N-A（無 authored TypeScript 檔）`. Run **once** with the Bash timeout set to 660000 ms (each side has a 5-minute deadline); the output goes to a per-PR file because synthesis comes much later:
+Catches three type-level rules the compiler accepts (`no-misused-promises`, `switch-exhaustiveness-check`, and `no-unsafe-assignment` on non-test files) using one pinned toolchain (`~/.claude/scripts/diff-lint/`, independent of repo lint config) on `git archive` snapshots of head vs base, subtracting base hits by diff line mapping + comment-free token fingerprint; files git marks `linguist-generated` are skipped. Only changed files are linted: a change in A that creates a violation in an untouched B is not reported, so the header says「改動檔內」and never claims the whole PR is clean. Every `node_modules` level is mirrored from `$REVIEW_ROOT` (Step 2.5.2), with workspace packages kept inside each snapshot. Use Step 2.5 verified SHAs (never moving `origin/$BASE_BRANCH`). When Step 2.55 marked TypeScript files `inherited` or `未知`, add `--files <authored TS files>` after `--head "$PR_HEAD"` and disclose the number of `未知` TypeScript files omitted. With zero authored TS files, skip the run and write header `SKIPPED (provenance unknown)` if any TypeScript file has unknown attribution, otherwise `N-A（無 authored TypeScript 檔）`. Run **once** with the Bash timeout set to 660000 ms (each side has a 5-minute deadline); the output goes to a per-PR file because synthesis comes much later:
 
 ```bash
 if PR_BASE=$(git -C "$REVIEW_ROOT" merge-base "$PR_DESTINATION_SHA" "$PR_HEAD"); then node ~/.claude/scripts/diff-lint/diff-lint-new.mjs --repo "$REVIEW_ROOT" --base "$PR_BASE" --head "$PR_HEAD"; else echo 'DIFF_LINT_RESULT: skipped reason=merge-base-unavailable'; fi | tee "/tmp/diff-lint-axis-${PR_ID}.txt"
 ```
 
 Same consumption rule as Step 2.97: deterministic output, Main alone consumes at synthesis (read back from `/tmp/diff-lint-axis-${PR_ID}.txt`), never injected into a model axis prompt. Read the last line `DIFF_LINT_RESULT:` (no such line → treat as `skipped reason=no-result`):
-- `clean` with `files=` above 0 → header `改動檔內未引入新問題`; `clean files=0` → header `SKIPPED (0 files checked)` plus the counts below, never「未引入新問題」. `skipped reason=<r>` / `error reason=<r>` → header `SKIPPED (<r>)`, never blocks the review (`no-node-modules`: no `node_modules` directory anywhere under the deps checkout, usually because 2.5.2 linked none for a PR that changed its lockfile; `timeout`: a side took over 5 minutes).
+- `clean` with `files=` above 0 → header `改動檔內未引入新問題`; `clean files=0` → header `SKIPPED (0 files checked)` plus the counts below, never「未引入新問題」. `skipped reason=<r>` / `error reason=<r>` → header `SKIPPED (<r>)`, never blocks the review (`no-node-modules`: no `node_modules` directory anywhere under the deps checkout, usually because 2.5.2 copied none for a PR that changed its lockfile; `timeout`: a side took over 5 minutes).
 - `new=N` → report「型別新增違規機械掃描」section with CC-assigned 建議級別 after reading the hit line in `$REVIEW_ROOT` (素材, not automatic Must Fix; corroborate overlapping model findings instead of double-listing). A `no-unsafe-assignment` hit whose value comes from a gitignored generated type (codegen output, `.next/types`) may be an artifact of the snapshot lacking that file; check the import before grading.
 - `skipped_files=K`, `unchecked_files=K`, `unbaselined_files=K`, `generated_files=K` or `unmatched_files=K` → append to header line so a partial scan never reads as full coverage; `unbaselined` lines are listed for human review but not counted as new.
 

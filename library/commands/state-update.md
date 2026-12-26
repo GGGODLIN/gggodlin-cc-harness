@@ -30,24 +30,24 @@ description: 更新指定 dir（或 cwd）的 docs/owner/STATE.md — 看對話 
    - `git -C <dir> status --short`
    - `git -C <dir> rev-parse --abbrev-ref HEAD`
 
-4. **PR Stale-check**（Bitbucket repo 限定）
-   - 先 `git -C <dir> fetch origin master --quiet`（也試 `main` fallback；網路失敗 graceful skip）— 本地 ref 可能 stale、stale-check 前要對齊 remote（[[CLAUDE.md「remote master = ground truth」]]）
-   - 推 workspace/repo：`git -C <dir> remote get-url origin | sed -E 's#.*bitbucket\.org/([^/]+)/([^/]+)\.git$#\1/\2#'`
-   - 非 Bitbucket（GitHub / GitLab / 無 origin）→ skip 整段 Step 4、不報錯
-   - Grep PR id：`grep -oE "pull-requests/[0-9]+|#[0-9]{4,5}\b" <dir>/docs/owner/STATE.md | grep -oE "[0-9]+" | sort -u`
-   - 對每個 PR id：`bash ~/.claude/skills/bitbucket-pr-review/scripts/<bitbucket-api-helper> /repositories/<workspace>/<repo>/pullrequests/<id> | jq -r .state`
-   - API 回 ERR / null / 404 → 該 id 是訂單號或別的東西，skip 該 id
-   - 找該 PR ref 在 STATE.md 內的第一個 mention、看上下文 100 char 內有沒有 OPEN / MERGED / DECLINED keyword
+4. **PR Stale-check**（GitHub repo）
+   - 先 `git -C <dir> fetch origin --quiet`（網路失敗 graceful skip）— 本地 ref 可能 stale、stale-check 前要對齊 remote。預設分支取 `git -C <dir> rev-parse --abbrev-ref origin/HEAD`，取不到就依序試 `origin/main`、`origin/master`；下面寫作 `<base>`，Step 4.5 也用它
+   - 推 owner/repo：`git -C <dir> remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##'`
+   - 非 GitHub 或無 origin → 跳過本步其餘子項、不報錯，接 Step 4.5
+   - Grep PR id：`grep -oE "pull/[0-9]+|#[0-9]+\b" <dir>/docs/owner/STATE.md | grep -oE "[0-9]+" | sort -u`
+   - 對每個 PR id：`gh pr view <id> -R <owner/repo> --json state -q .state`（`example-owner/*` 的 repo 前面加 `GH_TOKEN=$(gh auth token -u example-owner)`）
+   - 查不到這個 PR → 該 id 是 issue、訂單號或別的東西，skip 該 id
+   - 找該 PR ref 在 STATE.md 內的第一個 mention、看上下文 100 char 內有沒有 OPEN / MERGED / CLOSED keyword
    - keyword 跟 API state 不一致 → 列進 Step 5 "Stale items"
-   - Token 沒設 / 網路失敗 → graceful skip 整個 Step 4，不阻斷主流程
+   - `gh` 未登入 / 網路失敗 → graceful skip 整個 Step 4，不阻斷主流程
 
 4.5. **Openspec / branch / feature stale-check**（無 PR ref 也要查）
    - 補 Step 4 「沒寫 PR ref 的 carry-over item」缺口（real-world case：2026-06-24 quantity-limit 整 feature 在 STATE 標「未 archive」、實際 master 已發布 + flag 退役 6 天，因為 STATE 沒寫 PR 號 Step 4 完全漏掉）
    - Grep STATE.md 提到的 openspec change dir：`grep -oE "openspec/changes/[a-z0-9-]+/" <dir>/docs/owner/STATE.md | sort -u`
    - Grep STATE.md 提到的 branch ref：`grep -oE "(feat|fix|refactor|chore|docs)/[a-z0-9-]+" <dir>/docs/owner/STATE.md | sort -u`
    - 對每個 change name / branch name 抽 keyword（去掉前綴 `feat/` / `openspec/changes/`、用 `-` 拆字）→ 跑兩 query：
-     - `git -C <dir> log master --oneline -i --grep="<keyword>" | head -10`（找 merge commit）
-     - `git -C <dir> grep -l "<CamelCase 或 snake_case 的核心 symbol>" master -- '*.ts' '*.tsx' '*.js' '*.cljs'`（找 master 主檔案）
+     - `git -C <dir> log <base> --oneline -i --grep="<keyword>" | head -10`（找 merge commit）
+     - `git -C <dir> grep -l "<CamelCase 或 snake_case 的核心 symbol>" <base> -- '*.ts' '*.tsx' '*.js' '*.cljs'`（找預設分支上的主檔案）
    - 兩 query 都有 hit = 候選整段移除 / 標 SHIPPED；只有 git log 有 hit = 候選降級為 reminder；都無 hit = 仍 carry-over
    - 列進 Step 5 "Stale items" 附 grep 證據
 
@@ -78,7 +78,7 @@ description: 更新指定 dir（或 cwd）的 docs/owner/STATE.md — 看對話 
    - 確認前不得建立目錄、改 .gitignore 或寫檔。user 拒絕 → 輸出 `BD_CAPTURE: not-evaluated STATE create not approved` 後退出
    - User 確認完整 draft 後才依序執行：
      1. `mkdir -p <dir>/docs/owner`
-     2. `grep -qxF 'docs/owner/' <dir>/.gitignore 2>/dev/null || { [ -s <dir>/.gitignore ] && [ -n "$(tail -c1 <dir>/.gitignore)" ] && echo >> <dir>/.gitignore; echo 'docs/owner/' >> <dir>/.gitignore; }`
+     2. `git -C <dir> check-ignore -q docs/owner/STATE.md || echo 'docs/owner/' >> "$(git -C <dir> rev-parse --path-format=absolute --git-path info/exclude)"`（只寫本機排除檔；`.gitignore` 是團隊共用檔，改了同事會看到）
      3. Write 建立 STATE.md
    - 寫入成功後接 **Step 9（bd 條件捕捉）**；任一建立動作失敗 → 輸出 `BD_CAPTURE: not-evaluated STATE create failed` 後退出
 

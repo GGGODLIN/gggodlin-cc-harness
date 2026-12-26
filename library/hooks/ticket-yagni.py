@@ -155,7 +155,7 @@ def newest_decision(session):
     m = re.match(r'\D*0?(\d{1,2})', str(t.get('id', '')))
     if m:
       ids.add(m.group(1).zfill(2))
-  return {'path': runs[0], 'run_id': data.get('run_id') or runs[0].parent.name, 'tickets': ids}
+  return {'path': runs[0], 'run_id': data.get('run_id') or runs[0].parent.name, 'tickets': ids, 'source': data.get('tickets_source')}
 
 
 def find_ticket(text, valid):
@@ -182,6 +182,80 @@ def read_registry(session):
     except ValueError:
       continue
   return out
+
+
+def ticket_file_key(path):
+  parts = Path(str(path or '')).parts
+  return (parts[-3], parts[-1]) if len(parts) >= 3 and parts[-2] == 'issues' else None
+
+
+def ticket_home(folder):
+  # 票所在的資料夾身分＝git common dir＋repo 內相對路徑：worktree 與主 checkout 相同，不同 repo 或同 repo 的子專案不同。
+  # 看票檔位置而不是 worker worktree，因為票可以放上層 repo、程式碼在子 repo。查不到回 None
+  if not folder or not os.path.isdir(folder):
+    return None
+  try:
+    r = subprocess.run(['git', '-C', folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-prefix'],
+                       capture_output=True, text=True, timeout=20, env={**os.environ, 'LC_ALL': 'C'})
+  except (OSError, subprocess.TimeoutExpired):
+    return None
+  if r.returncode != 0:
+    # 上層都沒有 .git 才是真的不在 repo；worktree 的 git 資料已清掉時身分不明，不能當成另一個地方
+    return os.path.realpath(folder) if '(or any' in r.stderr else None
+  common, _, prefix = r.stdout.partition('\n')
+  return f'{os.path.realpath(common)}:{prefix.strip()}'
+
+
+def batch_covers(decision, fpath, mine):
+  # 這次開工的票來源是不是這張票所在的資料夾；OpenSpec 的來源是 tasks.md，不含獨立票檔
+  source = decision.get('source')
+  if not source:
+    return True
+  if source.endswith('.md'):
+    return False
+  batch = ticket_home(source)
+  return batch == mine if batch and mine else Path(source).parts[-2:] == Path(fpath).parts[-3:-1]
+
+
+def entry_for_ticket(entry, ticket, fpath, decision):
+  """同一 session 先後做兩個專案時票號會重複；只比票號會拿別專案的審查來擋或放行這張票。"""
+  if entry.get('ticket') != ticket:
+    return False
+  same_run = entry.get('run_id') == decision['run_id']
+  mine = ticket_home(os.path.dirname(fpath))
+  if not entry.get('ticket_file'):
+    return same_run and batch_covers(decision, fpath, mine)
+  registered, here = ticket_file_key(entry['ticket_file']), ticket_file_key(fpath)
+  if not registered or registered[0] != here[0]:
+    return False
+  # 登記時的 worktree 可能已刪，優先用登記當下記的身分；查不到時只認這次開工，並改用開工的票來源核對
+  home = entry.get('ticket_home') or ticket_home(os.path.dirname(entry['ticket_file']))
+  if home and mine:
+    if home != mine:
+      return False
+  elif not same_run or not batch_covers(decision, fpath, mine):
+    return False
+  # 同次開工允許票檔改名；跨次開工要同一個檔名
+  return same_run or registered[1] == here[1]
+
+
+def manual_entry(manual_dir, ticket, fpath, decision):
+  # 目錄裡可能留有同票號別張票的結果，逐檔核對，只把屬於這張票的交給後面判讀
+  usable = []
+  for name in ('verdict.json', 'error.json', 'skip.json'):
+    path = manual_dir / name
+    if not path.exists():
+      continue
+    try:
+      ticket_file = json.loads(path.read_text()).get('ticket_file')
+    except (ValueError, AttributeError):
+      ticket_file = None
+    if entry_for_ticket({'ticket': ticket, 'run_id': decision['run_id'], 'ticket_file': ticket_file}, ticket, fpath, decision):
+      usable.append(name)
+  if not usable:
+    return None
+  # 用採用的那個檔的時間排序；目錄時間會被別張票的結果更新
+  return {'agent_id': 'manual', 'ts': (manual_dir / usable[0]).stat().st_mtime, 'run_id': decision['run_id'], 'results': usable}
 
 
 def state_dir(session, run, ticket, agent):
@@ -652,6 +726,7 @@ def checked_pi_registration(ctx, decision, ticket, description, existing=None):
            'backend': 'pi-subtask', 'job_dir': str(ctx['job_dir']), 'cwd': cwd}
   if extracted:
     entry['ticket_file'] = extracted
+    entry['ticket_home'] = ticket_home(os.path.dirname(extracted))
   return entry
 
 
@@ -822,6 +897,7 @@ def cmd_register(inp, sync=False):
            'base_sha': base, 'foreground': foreground, 'description': description[:200]}
   if ticket_file:
     entry['ticket_file'] = ticket_file
+    entry['ticket_home'] = ticket_home(os.path.dirname(ticket_file))
   if not safe_append(registry_path(session), json.dumps(entry, ensure_ascii=False)):
     audit('register-write-refused', session=session, ticket=ticket)
     if sync and foreground:
@@ -1028,12 +1104,13 @@ def cmd_gate(inp):
       return 0
     if ticket not in decision['tickets']:
       return 0
-    entries = [e for e in read_registry(session) if e.get('ticket') == ticket]
+    entries = [e for e in read_registry(session) if entry_for_ticket(e, ticket, fpath, decision)]
     remedy = (f'補救：python3 {RUNNER} --manual --session {session} --run {decision["run_id"]} --ticket {ticket} '
               f'--worktree <worker worktree> --base <dispatch_base_sha>，跑完再改 Status。停用開關：touch {OFF}')
     manual_dir = state_dir(session, decision['run_id'], ticket, 'manual')
-    if (manual_dir / 'verdict.json').exists() or (manual_dir / 'error.json').exists() or (manual_dir / 'skip.json').exists():
-      entries.append({'agent_id': 'manual', 'ts': manual_dir.stat().st_mtime, 'run_id': decision['run_id']})
+    manual = manual_entry(manual_dir, ticket, fpath, decision)
+    if manual:
+      entries.append(manual)
     if not entries:
       audit('gate-deny-unregistered', session=session, ticket=ticket, file=fpath)
       # Inline（main 自己做、沒有 worker）沒有 worker worktree 與 dispatch base；給一條填好的指令，
@@ -1046,10 +1123,10 @@ def cmd_gate(inp):
       return deny(f'票 {ticket} 沒有登記 worker，YAGNI 未審，不能標完成。派工 description 帶「Ticket {ticket}」才會自動登記。{inline}')
     entry = sorted(entries, key=lambda e: e.get('ts', 0))[-1]
     sdir = state_dir(session, entry.get('run_id') or decision['run_id'], ticket, entry['agent_id'])
+    results = entry.get('results') or [n for n in ('verdict.json', 'error.json', 'skip.json') if (sdir / n).exists()]
     verdict = sdir / 'verdict.json'
-    error = sdir / 'error.json'
     pending = sdir / 'pending.json'
-    if verdict.exists():
+    if 'verdict.json' in results:
       data = json.loads(verdict.read_text())
       flagged = [v for v in data.get('verdicts', []) if v.get('verdict') in ('kill', 'demote')]
       if not flagged:
@@ -1076,12 +1153,12 @@ def cmd_gate(inp):
       more = f'；另 {len(missing) - 30} 項見 verdict 檔' if len(missing) > 30 else ''
       return deny(f'{DEST_GUIDE}票 {ticket} 還缺 {len(missing)}／{len(flagged)} 項去處：{items}{more}。'
                   f'verdict 檔：{verdict}。停用開關：touch {OFF}')
-    if error.exists():
+    if 'error.json' in results:
       if FAIL_OPEN_ON_ERROR:
         audit('gate-allow-fail-open-error', session=session, ticket=ticket)
         return 0
       return deny(f'票 {ticket} 的 YAGNI 審查失敗且政策為 fail-closed。{remedy}')
-    if (sdir / 'skip.json').exists():
+    if 'skip.json' in results:
       audit('gate-allow-empty-diff', session=session, ticket=ticket)
       return 0
     if pending.exists():

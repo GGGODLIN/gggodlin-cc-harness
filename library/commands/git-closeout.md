@@ -14,8 +14,8 @@ disable-model-invocation: true
 
 ## Native pre-push 邊界
 
-- feature session 走 `/self-closeout`（push 成功後以 `/self-closeout` 第 4 步核對發布範圍）；native `pre-push` 只驗送往 `main` 的 inclusion，不保證 `--no-verify`、被改／刪的 hook、remote API 旁路或 remote/final-read race；force push 仍須 human confirm，push 後全機 fresh reconciliation 由本 command 執行。
-- 安裝後另設 worktree-specific `core.hooksPath` 或命令列 `-c core.hooksPath` 會繞過，本 command 要檢查。
+- feature session 走 `/self-closeout`（push 成功後以 `/self-closeout` 第 4 步核對發布範圍）；native `pre-push` 只驗送往 `main` 的 inclusion，不保證 `--no-verify`、被改／刪的 hook、remote API 旁路或 remote/final-read race；force push 仍須既有 human confirm，push 後全機 fresh reconciliation 由本 command 執行。
+- 安裝後另設 worktree-specific core.hooksPath 會繞過，/git-closeout 要查；命令列 -c core.hooksPath 也會繞過。
 
 ## 流程
 

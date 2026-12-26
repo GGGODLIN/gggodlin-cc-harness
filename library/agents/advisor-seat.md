@@ -1,6 +1,6 @@
 ---
 name: advisor-seat
-description: '/advisor 的唯讀顧問席——將單次架構取捨、方案評選、對抗挑戰或盲審外包給另一模型（只回判斷、零改動；覆蓋 model:"fable" 需 description 帶 <fable-ok>）。Do not use for 動手改檔（handoff-impl）、卡關救援（codex:rescue）、規格審查（review-spec）或一般判斷派工（routed-judge）。'
+description: '/advisor 的唯讀顧問席——將單次架構取捨、方案評選、對抗挑戰或盲審外包給另一模型（只回判斷、零改動；覆蓋 model:"fable" 需 description 帶 <fable-ok>）。Do not use for 動手改檔（agent-dispatch）、卡關救援（codex:rescue）、規格審查（review-spec）或一般判斷派工（routed-judge）。'
 model: opus
 effort: high
 skills:

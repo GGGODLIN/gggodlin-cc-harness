@@ -3,7 +3,7 @@ name: domain-modeling
 description: Build and sharpen a project's ubiquitous language and architectural decisions. Use when pinning down ambiguous domain terms（定義領域詞彙／統一術語／記架構決策）or maintaining vocabulary for wayfinder/to-spec. Do not use for simple glossary lookups.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/domain-modeling/SKILL.md
-upstream-pinned: fe3b143d813e0d9f0b22531e4e4c5f239745d643
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 # Domain Modeling

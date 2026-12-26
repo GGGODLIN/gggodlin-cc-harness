@@ -69,7 +69,7 @@ description: Use when 使用者要「寫 / 改 / 加一個 hook」「設計 gate
 ### 8. 型別、guard 判準與歸因（指針，規則正本在 wiki `cc-hook-mechanism-deep-dive-2026`）
 
 - 掛 Stop 或需乾淨 `additionalContext` → 選 `type:prompt` 前讀 wiki §4（`type:prompt` 100% fire 且灌入 user message；production 用 `type:command`＋shell early-exit）。
-- hook 要叫模型 → 選型前讀 wiki §7、§9（`claude -p` 撞高 cache_creation；改 `type:command`＋本機／第三方免費 API＋cascade cooldown）。
+- hook 要叫模型 → 選型前讀 wiki §9，cooldown 讀 §8（§7 是已退役的舊架構）（`claude -p` 撞高 cache_creation；改 `type:command`＋本機／第三方免費 API＋cascade cooldown）。
 - security／policy／guard 類 → 寫規則前過 wiki §15 三判準（fail-closed、self-protection、AI 不可自授權）並配 labeled corpus 迴歸。
 - trial review 寫「deny rate 降到 0」→ 下歸因前讀 wiki §16（hook 是 guard 不是 trainer，勿稱「已內化」，應量擋下後當 turn 是否補對）。
 

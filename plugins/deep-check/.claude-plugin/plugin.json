@@ -1,6 +1,6 @@
 {
   "name": "deep-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "全 repo 深度設計健檢、單模組隱含狀態機掃描，或記憶波及長尾清查。Use when 要求深度／全 repo 健檢、掃某個模組或系統的（隱含）狀態機找 bug、要求清查記憶波及長尾候選，或 implement 收尾同意跑 /deep-check。Do not use for 單票收尾檢查（implement）、每日記憶巡檢（memory-audit）或已知 bug 除錯（debugging）。",
   "author": {
     "name": "Harness maintainers"

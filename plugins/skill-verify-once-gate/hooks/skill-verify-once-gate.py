@@ -675,20 +675,28 @@ def post_agent(payload):
       except (OSError, TypeError, ValueError):
         pass
 
-  if marker_skill(tool_input) == "research-before-answer" and RBA_VIOLATION_RE.search(agent_report_text(raw_response)):
-    append_audit({"ts": now_iso(), "mode": "post-agent", "result": "remind", "reason": "rba-sidecar-sync"})
+  report = agent_report_text(raw_response)
+  if marker_skill(tool_input) == "research-before-answer" and RBA_VIOLATION_RE.search(report):
+    # The auditor's preflight failure uses the same FAIL lines as a real violation but reviewed nothing;
+    # it marks every rule that way, so a review that only quotes the phrase still counts as a violation.
+    rule_lines = re.findall(r"(?m)^\s*R\d+:.*$", report)
+    if rule_lines and all("FAIL" in line and "方法組未載入" in line for line in rule_lines):
+      reason = "rba-preflight-not-loaded"
+      context = (
+        "[rba-sidecar-sync] 審查員回報方法組未載入，沒有審內容，這些 FAIL 不是內容違規，不要依它們改主張。"
+        "本次稽查照 SKIPPED (agent error) 揭露，不得記為通過，也不得重派 auditor。"
+      )
+    else:
+      reason = "rba-sidecar-sync"
+      context = (
+        "[rba-sidecar-sync] 審查員回報違規（VIOLATIONS/FAIL）。"
+        "若本回合另有寫入交付給使用者的報告副檔（如 .md/.html/sidecar），"
+        "修正聊天草稿時請務必同步修正所有報告副檔中的相同錯誤主張，避免錯誤結論殘留副檔（H3）。"
+      )
+    append_audit({"ts": now_iso(), "mode": "post-agent", "result": "remind", "reason": reason})
     print(
       json.dumps(
-        {
-          "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": (
-              "[rba-sidecar-sync] 審查員回報違規（VIOLATIONS/FAIL）。"
-              "若本回合另有寫入交付給使用者的報告副檔（如 .md/.html/sidecar），"
-              "修正聊天草稿時請務必同步修正所有報告副檔中的相同錯誤主張，避免錯誤結論殘留副檔（H3）。"
-            ),
-          }
-        },
+        {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}},
         ensure_ascii=False,
       )
     )

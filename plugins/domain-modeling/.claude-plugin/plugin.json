@@ -1,6 +1,6 @@
 {
   "name": "domain-modeling",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Build and sharpen a project's ubiquitous language and architectural decisions. Use when pinning down ambiguous domain terms（定義領域詞彙／統一術語／記架構決策）or maintaining vocabulary for wayfinder/to-spec. Do not use for simple glossary lookups.",
   "author": {
     "name": "Harness maintainers"

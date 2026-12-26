@@ -22,7 +22,7 @@ tools: Read, Grep, Bash          # ⚠️ 見 Step 2，省略與空陣列語意�
 ---
 ```
 
-- `model` + `effort` 在 spawn 時**覆寫** caller 的指定（不是 fallback）——釘死路由就靠這兩欄，per-call Agent tool 沒有 effort 參數
+- 派工時帶的 `model` 會蓋掉定義檔的 `model`；`effort` 沒有派工參數，一律取定義檔（2026-09-29 probe，見 `~/.claude/references/subagent-routing.md`）。所以定義檔的 `model` 是預設值，不是鎖
 - 高頻 agent（探索 / fetch 類）effort 一律釘 low/medium，不釘會繼承到 xhigh session 變貴
 
 完成判準：frontmatter 每一欄都是刻意寫或刻意省略，說得出理由。
@@ -54,7 +54,7 @@ tools: Read, Grep, Bash          # ⚠️ 見 Step 2，省略與空陣列語意�
 
 ## Step 3: 載入時機與實驗隔離——中途改檔會污染進行中的 session
 
-- Agent 定義檔在現行 Claude Code 已支援 **session 進行中動態載入與熱更新**（新建檔會觸發 `New agent types are now available`、修改既有定義如 `omitClaudeMd` 或欄位會在後續派工生效，但不保證舊版 session 或快取路徑百分之百即時切換）：因此(1) 上線驗證一律走 Step 5 的 headless 新 process 確保拿到乾淨新定義；(2) **跑 A/B 或多格對照實驗期間嚴禁中途修改受測 agent 定義檔**——中途改檔會直接把舊版對照組污染成新版，必須凍結原檔或另開不同檔名的變體受測
+- **新建的 agent 檔不保證同 session 派得到**：2026-12-19 在 `~/.claude-alt-*` 這類 agents 目錄是 symlink 的 config 下實測，新建檔後同 session 派工兩次都回 `Agent type ... not found`，與 `subagent-routing.md`「需重啟 session 才生效」一致。要在同 session 用新 agent，先請使用者重開 session。修改既有定義後同 session 會拿到新版還是舊版**不固定**：2.1.294 實測約 1 分鐘後用新版（見本目錄 `friction-log.md` 2026-10-08 條目）；比對三場派工快照，2.1.353 改檔 55 秒後拿到舊版、5 分 19 秒後拿到新版，2.1.354 改檔 4 分 49 秒後仍是舊版。原因未查明，等再久也別假設新版已生效，也別假設還在用舊版。因此(1) 上線驗證一律走 Step 5 的 headless 新 process 確保拿到乾淨新定義；(2) **跑 A/B 或多格對照實驗期間嚴禁中途修改受測 agent 定義檔**——中途改檔會直接把舊版對照組污染成新版，必須凍結原檔或另開不同檔名的變體受測
 - **Agent result cache 以 prompt 為 key**：同 session 內同 prompt 重派會原样回放舊結果（token 數逐位相同可辨識）。修完定義在同 session 用同 prompt 重測 = 測到的是快取不是修復
 - 若有 gate / hook 強制導向新 agent（如 T2-routing-gate sentinel）：**開關必須確認目標 session 已載入新 agent 後才開**，否則舊路被擋、新 agent 未就緒會讓即興派工鎖死
 

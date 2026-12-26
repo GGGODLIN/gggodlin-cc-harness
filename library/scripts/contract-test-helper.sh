@@ -324,7 +324,7 @@ def skill_dir(path, root):
 
 def pytest_command(scripts):
   value = shlex.quote(str(scripts))
-  return f"cd {value} && PYTHONPATH={value} uv run --no-project --with pytest --python 3.11 pytest tests/ -q"
+  return f"cd {value} && PYTHONPATH={value} uv run --no-project --with pytest --with pyyaml --python 3.11 pytest tests/ -q"
 
 
 def skill_up_command(directory):

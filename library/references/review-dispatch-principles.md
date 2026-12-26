@@ -89,7 +89,7 @@ reviewer 選到超出自己工具或交付能力的主題時，回報缺哪種�
 | 只改測試，或幾行無狀態的小修正 | 語言審查席 → 裁決修妥 → `/advisor` 顧問最後把關 |
 | 有邏輯改動（一般 bug 修正、功能） | 本地層：語言審查席＋盲測 Codex 對抗審查席並行 → 裁決修妥 → `/advisor` 顧問最後把關 |
 
-- **Codex 對抗審查席**：在最終待送 commit 的隔離 worktree 跑 `node <openai-codex plugin>/scripts/codex-companion.mjs adversarial-review --wait --base <base SHA>`，不附任何提示或我方結論；跑完移除 worktree。
+- **Codex 對抗審查席**：在最終待送 commit 的隔離 worktree 跑 `node <openai-codex plugin>/scripts/codex-companion.mjs adversarial-review --wait --base <base SHA>`，不附任何提示或我方結論；跑完移除 worktree，再跑 `python3 ~/.claude/scripts/codex-broker-cleanup.py --orphans --kill`（外掛的背景程序不會隨 worktree 消失，2026-12 曾累積 28 組、佔約 12 GB）。
 - **顧問最後把關**：用挑戰草案模式，材料含最終 diff、本地層收據與裁決表。
 - **宣稱「舊行為不變」時**（品牌分支、開關預設、相容層等），另用真實函式在改動前後兩版跑組合對照，舊路徑結果須逐格相同。
 - **為何分層**：2026-12-06 botmux 三個被維護者補修的 PR，語言席與 Pro 皆 0/3 抓到順序／組合類漏洞，盲測 Codex 對抗席 2/3；顧問排最後可複核本地層的裁決，不重複從頭審。每個 PR 記下各席命中與維護者是否補修；約 10 個 PR 後回看，Codex 在 botmux 以外持續零命中就降回只在 botmux 用。

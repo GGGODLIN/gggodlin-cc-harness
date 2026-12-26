@@ -51,7 +51,7 @@ class PrReviewChannelsContractTest(unittest.TestCase):
   def test_head_contract_note_lists_the_ninth_exam(self):
     head = self.command[:self.command.index("## Step 1: Parse Input")]
     self.assertIn("test_pr_review_channels_contract.py", head)
-    self.assertIn("十一套都要跑", head)
+    self.assertIn("`~/.claude/commands/tests/test_pr_review_*.py` 全部都要跑", head)
 
 
 if __name__ == "__main__":

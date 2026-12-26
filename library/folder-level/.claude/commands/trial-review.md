@@ -11,7 +11,7 @@ argument-hint: [--preflight | trial 名稱或摩擦檔路徑（可選，不給�
 
 # Trial Review
 
-用同一個拍板入口處理三類積壓：到期試用觀察、單一 `friction-log.md`「待折」達門檻的摩擦，以及失敗模式提案。Trial 結案的檔案操作規範仍以 active.md 檔頭「結案 SOP」為準；摩擦的狀態、時間鎖與歸因紀錄以 `~/.claude/friction/PROTOCOL.md` 為準。
+用同一個拍板入口處理三類積壓：到期試用觀察、單一 `friction-log.md`「待折」達門檻或有條目放超過 30 天的摩擦，以及失敗模式提案。Trial 結案的檔案操作規範仍以 active.md 檔頭「結案 SOP」為準；摩擦的狀態、時間鎖與歸因紀錄以 `~/.claude/friction/PROTOCOL.md` 為準。
 
 ## Step 0: 撈候選清單
 
@@ -20,7 +20,7 @@ argument-hint: [--preflight | trial 名稱或摩擦檔路徑（可選，不給�
 並行盤點三類候選：
 
 1. **Trial 候選**：先讀 `~/Desktop/projects/.claude/trials/active.md` 的 H2＋索引欄位（超過 50KB 時用 grep/sed 分段讀、不要硬 Read），撈 review date ≤ 今天的 H2 entry。到期判定優先直接跑 `TRIAL_REVIEW_QUERY_ONLY=1 bash ~/Desktop/projects/.claude/hooks/trial-review.sh`（stdin 餵 `{"session_id":"probe-<隨機>","cwd":"<家目錄>/Desktop/projects"}`，讀它回傳的 systemMessage；`TRIAL_REVIEW_QUERY_ONLY=1` 為唯讀預檢，不會建立 `/tmp/trial-review-session-*` 暫存檔、也不必執行 `rm` 刪除）；要自己重算就用 grep 抽日期做字串比較，或把 bash 語法整段包進 `bash -c '…'`——預設 `/bin/bash` 3.2 頂層寫 `BASH_REMATCH[1]` 會被陣列語法守衛擋下，而切 `CLAUDE_CODE_SHELL=zsh` 時 `[[ =~ ]]` 不填 `BASH_REMATCH`，直接把 hook 的寫法搬進頂層會失敗或讓日期擷取變空字串、被 `|| continue` 靜默吃掉並回報 0 個到期（2026-09-10 實例：6 筆全被吃掉、當輪整批漏處理）。新格式固定讀 `started`、`status`、`detail`；`detail` 指向 `trials/active/<slug>-<started>.md`，盤點時只讀身分與開場 metadata 檔頭，真正處理該項才讀長段；先核對前兩行 `detail-key` 與 `detail-title`：指針必須和 H2 的 slug／started／`[run-N]` 對上，名稱必須逐字相同。索引欄位齊全但 detail 檔不存在或身分不符時列 `detail-missing`／`detail-mismatch` 並停止該項，不得靜默略過。hook 提醒裡的 `detail-mismatch` 只是要你核對的提示，不是核對結果：前兩行通過上面的核對、差別只在 hook 的檔名正規化（例如把 `1.5s` 轉成 `1-5s`）時，照常列入可處理，並在證據副檔記一句差異。尚未遷移的舊格式仍依 H2 日期列入。時間鎖格式與期限只讀 active.md 檔頭「多 session review 時間鎖」。
-2. **摩擦候選**：照 `trial-review.sh` 唯讀預檢（`TRIAL_REVIEW_QUERY_ONLY=1`）同一口徑，掃 `~/.claude/skills/*/friction-log.md`、`~/.claude/friction/*.md`（排除 `PROTOCOL.md`）與具名個人檔 `PRIVATE_FRICTION_FILES`（`~/.claude/pr-review/friction.md`），不掃公司側摩擦檔；只數第一個 `## 待折` 段中以 `- ` 開頭、且不含 `[pending_implementation ` 與 `target` 指向 `/Desktop/work/` 的個人側行，單一檔案達門檻才列入。數的是這些行的總數，不扣掉 `~/.claude/logs/friction-sweep/*.notified` 記為已提醒的項目。公司側的未審條目、`[pending_implementation ` 項目、休眠公司項與 `acme/docs/owner/harness-friction.md` 統一交由 `~/Desktop/work/acme/` 的 `acme-friction` skill 處理，本指令只在全場收尾由 `company-summary` 彙整總覽；預檢若同時輸出 `⚠️ 摩擦結構異常`（由 `friction-review-state.py lint` 檢出缺段或已折段後無歸因條目），一併列出待修。時間鎖格式與期限只讀 `PROTOCOL.md`。
+2. **摩擦候選**：照 `trial-review.sh` 唯讀預檢（`TRIAL_REVIEW_QUERY_ONLY=1`）同一口徑，掃 `~/.claude/skills/*/friction-log.md`、`~/.claude/friction/*.md`（排除 `PROTOCOL.md`）與具名個人檔 `PRIVATE_FRICTION_FILES`（`~/.claude/pr-review/friction.md`），不掃公司側摩擦檔；只數第一個 `## 待折` 段中以 `- ` 開頭、且不含 `[pending_implementation ` 與 `target` 指向 `/Desktop/work/` 的個人側行，單一檔案達門檻（≥3 條），或其中有條目的捕捉日距今超過 30 天，才列入（1 條也算；列入後整檔待折一起處理）。數的是這些行的總數，不扣掉 `~/.claude/logs/friction-sweep/*.notified` 記為已提醒的項目。公司側的未審條目、`[pending_implementation ` 項目、休眠公司項與 `acme/docs/owner/harness-friction.md` 統一交由 `~/Desktop/work/acme/` 的 `acme-friction` skill 處理，本指令只在全場收尾由 `company-summary` 彙整總覽；預檢若同時輸出 `⚠️ 摩擦結構異常`（由 `friction-review-state.py lint` 檢出缺段或已折段後無歸因條目），一併列出待修。時間鎖格式與期限只讀 `PROTOCOL.md`。
 3. **失敗模式提案候選**：讀 `~/.claude/references/failure-mode-taxonomy.md`，涵蓋兩類來源：(a)「案例登記」區沒有 `[reviewed ` 尾碼的登記行（「一筆登記行」的判定只有一條：以 `YYYY-MM-DD | ` 開頭，正則 `^[0-9]{4}-[0-9]{2}-[0-9]{2} \| `，與 `scripts/failure-mode-daily.py` 的 `ROW_RE` 同一條，格式說明行不算；`Acceptance-miss` 條目不套盲目預設分流，須經預跑逐筆證據核實或人工當場決定）；(b) 近 30 天跨 ≥5 張獨立工作單（同票／同 PR／同本地提交去重，同細項合併 `Failure-miss` 與帶 `probe=Fn.m` 的 `Acceptance-miss`）、且未被「累犯決策紀錄」區最新 `open` 列或決策／結案日後未滿 5 張新單之 `deferred`／`closed` 列抑制的 `Fn.m` 累犯升級候選（由 `python3 ~/.claude/scripts/failure-mode-daily.py` 同口徑篩出，每輪最多取前 3 名）。(a) 或 (b) 任一非空就列成一項候選處理；每日 channel 的 failure-mode 輸出只是提醒，不是候選的唯一來源，沒看到當日通知也照樣讀探針表。不設額外門檻、不取時間鎖（代價與去重規則見 Step 1）。
 
 `$ARGUMENTS` 有指定 trial 名、摩擦檔路徑或機制名，或對話中已選好題目 → 只盤點指定項，通過身分與鎖檢查後先接下方「強模型通知」，未觸發才直接接 Step 1 認領，不重問選題；明確點名的摩擦檔不受門檻限制。沒有指定時，先列 trial、再列摩擦候選，先對第一個可處理項檢查「強模型通知」；未觸發就直接認領清單第一個可處理項並接 Step 1，不停下讓使用者選題。若 `$ARGUMENTS` 為 `--preflight`（清晨全量預跑模式），盤點完成後先接下方「Step 0b：全量預跑取證（`--preflight`）」，把本輪所有可處理項的研究與三行入口草稿預先寫入本輪證據副檔後，再對第一個可處理項檢查「強模型通知」、認領第一個可處理項並接 Step 1。一般題沿用當前 session 模型，不例行詢問選模型。
@@ -68,7 +68,23 @@ Trial 與摩擦各自分成三組並列給使用者：本 session 可處理、�
    - `verified_facts:` 與固定證據行（receipt 五欄、`causal mode`、`earliest failed handoff`／摩擦 `history` 與 `provenance`／失敗模式批次的逐行證據核對與 5 單回放明細）
    - `draft_entry:`（預先寫好已通過「呈現前 preflight」四項檢查且符合 Step 1 allowlist 的 `現在：`、`影響：`、`決策：` 三行入口、證據要點與拍板表草稿）
    - `unresolved_decision: none (ready_for_user_verdict)` 與 `resume_from: Step 1 認領並輸出拍板主報告`
-3. **完成判準**：Step 0 可處理清單中的每一個預跑目標都在本輪證據副檔有對應 H2 且 `evidence_state=checkpoint`、`preflight_ready=true`、`source_identity` 與 `draft_entry` 非空；`active.md` 與各 `friction-log.md` 在本步結束時零新增時間鎖；`failure-mode-taxonomy.md` 僅具專屬證據之合格行帶有 `mode=auto-verified|auto-accepted` 尾碼，缺專屬斷言或未修項保持未歸檔（若剩餘未審例外行為 0 且當輪前 3 名累犯升級候選為 0，該批次免進 Step 1 人工拍板，但只要本輪預跑有寫入任何自動歸檔尾碼，收尾仍必須將該批自動歸檔行納入 Step 3 R6 合規驗證並輸出 Step 4 總結與 `company-summary`）。完成後接 Step 1，從第一個尚待人工拍板的可處理項開始認領（進入 Step 1 後仍嚴格維持逐題一題一題請使用者 a/b/c 拍板）。
+3. **完成判準**：Step 0 可處理清單中的每一個預跑目標都在本輪證據副檔有對應 H2 且 `evidence_state=checkpoint`、`preflight_ready=true`、`source_identity` 與 `draft_entry` 非空；`active.md` 與各 `friction-log.md` 在本步結束時零新增時間鎖；`failure-mode-taxonomy.md` 僅具專屬證據之合格行帶有 `mode=auto-verified|auto-accepted` 尾碼，缺專屬斷言或未修項保持未歸檔（若剩餘未審例外行為 0 且當輪前 3 名累犯升級候選為 0，該批次免進 Step 1 人工拍板，但只要本輪預跑有寫入任何自動歸檔尾碼，收尾仍必須將該批自動歸檔行納入 Step 3 R6 合規驗證並輸出 Step 4 總結與 `company-summary`）。完成後數尚待人工拍板的題數（一個 trial、一個摩擦檔、一批失敗模式各算 1 題）：超過 10 題接 Step 0c；10 題以下接 Step 1，從第一個尚待人工拍板的可處理項開始認領（進入 Step 1 後仍嚴格維持逐題一題一題請使用者 a/b/c 拍板，Step 0c 已獲同意照推薦處理的題除外）。
+
+## Step 0c: 分流提議（預跑後待拍板超過 10 題才走）
+
+題目多時使用者只想看真的需要他決定的題。所以先分好兩批，只拿需要他決定的題來問。
+
+1. **補查會改變分流的題**：預跑推薦寫「等資料」的，重看那份資料現在出來了沒；推薦依據是某份報告的 FAIL 或分數的，抽一筆對回原始紀錄。有變動就更新證據副檔同一個 H2。
+2. **分兩批**。命中任一條就留給使用者，拿不準也留：
+   - detail 檔頭有 `review-owner: human`（標「本人親看」）。
+   - 推薦是 KILL 或刪資料，而使用者先前沒有決定可依。
+   - 原判定條件沒達到，保留或延期等於放寬門檻；或要放寬檢查 agent 自己的規則。
+   - 會改變範圍、權威、對外行為或安全邊界，或答案只有本人知道（例如平常有沒有在用）。
+   - 證據互相矛盾，或推薦沒把握。
+   其餘列為「照推薦處理」。摩擦檔照推薦折入時，把 Step 2 第 0 點的顧問停點編成留給使用者的其中一題。
+3. **送出第一則訊息，直接問第 1 題，結束回合**：首行 `這則要你做的事：1 件｜訪談第 1／n 題（今日共 k 題）`，n 是留給使用者的問數加最後一題。先用一句話交代照推薦處理的那批（延期幾題、結案幾題、折入幾筆）會在最後一題一起確認，附證據副檔連結。接著只問第 1 題，不列其餘題目：白話標題、來龍去脈、一個實際例子或前後差異、`a/b/c` 選項，推薦放第一；答案只有本人知道的題不給推薦。同性質的題可併成一問，寫明含幾題。這時不取任何時間鎖。使用者說「一次列完」，才改成整批編號列出。先列整批容易讓人一次看太多題，所以預設逐題問。
+4. **逐題記錄，最後一起落地**：每收到一題回答，先在證據副檔分四欄記原話、選中條件、我自決、事後追認，再問下一題；題間不動手，也不認領。最後一題固定問照推薦處理的那批：簡表列出每題的處置與日期，選項是 `a. 照推薦處理（推薦）／b. 逐題給我看`。使用者選 a 才能自決那一批；中途停下或只回答了其他題、沒提到這一批，就再問一次，不當成同意。選 b 就把那一批全部接 Step 1 逐題。
+5. **落地**：全部答完後，獲同意的題逐題走 Step 1 第 0 點認領、快照與重驗，再接 Step 2–4，只省掉聊天的拍板主報告。處理中若來源變動讓推薦改變，該題改回留給使用者。
 
 ## Step 1: 逐項 review 迴圈
 
@@ -80,7 +96,7 @@ Trial 與摩擦各自分成三組並列給使用者：本 session 可處理、�
 
 0. **認領本項（四件套前）**：
    - Trial：重新讀該 H2 與三個索引欄位，確認仍在 active、仍符合候選資格；新格式先驗 `detail` 檔存在，再只讀前兩行 `detail-key`／`detail-title`，核對指針與 H2 的 slug、started、`[run-N]` 及名稱，通過後照 active.md 檔頭格式取得時間鎖，時間用整秒 UTC（如 `2026-12-16T12:00:00Z`）。detail 缺失、指針格式錯誤或身分不符時標 `detail-missing`／`detail-mismatch`、停止該項，不留下 marker；身分以自己讀到的前兩行為準，hook 的標籤不能取代這次核對；舊格式才直接讀 H2 下的 legacy 長段。
-   - 摩擦：重新讀該檔，先執行 `python3 ~/Desktop/projects/.claude/hooks/friction-review-state.py inspect --file <path> --snapshot <snapshot-path>` 驗證第一個精確 `## 待折` 與第一個 `## 已折／已否決`／舊式 `## 已折 / 已否決` 都存在；結構不完整時先視情況執行 `bootstrap` 或在認領前停止，不留下 marker。確認第一個待折段仍達門檻、含待追蹤的 pending implementation，或是使用者明確點名後，使用 helper 產出的 owner-only 原文快照（涵蓋排除 marker 行之第一個 `## 待折` 與 `## 休眠`）取得時間鎖。重新讀取並用 helper `validate --snapshot <snapshot-path>` 驗 owner、完整 marker 格式、期限與原文快照後，才可在結案寫入時把舊式標題正規化。鎖的 owner 是檔案，不是單筆摩擦；同一檔的待折與休眠項目由一個 session 批次處理。
+   - 摩擦：重新讀該檔，先執行 `python3 ~/Desktop/projects/.claude/hooks/friction-review-state.py inspect --file <path> --snapshot <snapshot-path>` 驗證第一個精確 `## 待折` 與第一個 `## 已折／已否決`／舊式 `## 已折 / 已否決` 都存在；結構不完整時先視情況執行 `bootstrap` 或在認領前停止，不留下 marker。確認第一個待折段仍達門檻、有條目放超過 30 天、含待追蹤的 pending implementation，或是使用者明確點名後，使用 helper 產出的 owner-only 原文快照（涵蓋排除 marker 行之第一個 `## 待折` 與 `## 休眠`）取得時間鎖。重新讀取並用 helper `validate --snapshot <snapshot-path>` 驗 owner、完整 marker 格式、期限與原文快照後，才可在結案寫入時把舊式標題正規化。鎖的 owner 是檔案，不是單筆摩擦；同一檔的待折與休眠項目由一個 session 批次處理。
 
 兩類都遵守相同競爭規則：沒有 marker 才插入；其他 session 的有效 marker 直接跳過；已到期 marker精確替換成自己的新 marker。寫後重新讀取，必須恰好一個合法 marker 且 `session=$CLAUDE_CODE_SESSION_ID` 才開始研究；Edit 衝突、格式損壞或多 marker 都停止該項，不盲目重試。每次認領的 marker 固定到期，review 過程不刷新。
 
@@ -236,7 +252,7 @@ VERDICT: COMPLIANT | VIOLATIONS: <R 編號逗號列表>
 
 **使用者授權其餘自決時，「本人親看」的題照樣逐題拍板**：使用者在拍板點說「其他你自決」這類話，把題目分成照推薦自決與留給他兩批時，detail 檔頭 `review-owner: human` 的 trial 一律放進「留給使用者」，不併入自決。判斷只看這個欄位：不因證據齊全、可逆或影響小而例外，也不去解讀 `review-owner-quote` 的措辭夠不夠明確——原話只是點名紀錄，標記本身就是使用者的指示。分流結果列出時，這類題標「本人親看」。
 
-本題的停點包含強模型通知、每題的 a/b/c 拍板，以及摩擦題拍板後且整批 ≥2 群時的「顧問停點（動手前）」（見 Step 2 第 0 點）；除此之外不設例行選題或換題確認停點；等待任一回覆期間不預告下一題結論、不開始研究，也不取得下一題的時間鎖。收到拍板後照 Step 2、Step 3、Step 4 結完本題，若仍有候選，先檢查下一題的「強模型通知」，未觸發或使用者已回覆繼續才在同一回合直接回到 Step 1 第 0 點認領下一題，不另問是否進行下一題。沒有候選時直接收尾。
+超過 10 題時另有 Step 0c 的分流提議。本題的停點包含強模型通知、每題的 a/b/c 拍板，以及摩擦題拍板後且整批 ≥2 群時的「顧問停點（動手前）」（見 Step 2 第 0 點）；除此之外不設例行選題或換題確認停點；等待任一回覆期間不預告下一題結論、不開始研究，也不取得下一題的時間鎖。收到拍板後照 Step 2、Step 3、Step 4 結完本題，若仍有候選，先檢查下一題的「強模型通知」，未觸發或使用者已回覆繼續才在同一回合直接回到 Step 1 第 0 點認領下一題，不另問是否進行下一題。沒有候選時直接收尾。
 
 ## 踩過的坑
 

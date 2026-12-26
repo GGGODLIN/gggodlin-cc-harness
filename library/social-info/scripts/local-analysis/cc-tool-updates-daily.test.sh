@@ -21,19 +21,16 @@ python3 - "$MANIFEST_DIR/cc-tool-manifest.json" "$MANIFEST_DIR/cc-tool-ignore.tx
 import json, sys
 manifest_path, ignore_path = sys.argv[1:]
 manifest = json.load(open(manifest_path))
-by_name = {item['name']: item for item in manifest}
+# 暫緩欄位隨每次拍板變動，不屬於這裡要鎖的追蹤設定。
+HOLD_FIELDS = {'hold_until', 'hold_reason', 'acknowledged_latest'}
+by_name = {item['name']: {k: v for k, v in item.items() if k not in HOLD_FIELDS} for item in manifest}
 ignore = {line.strip() for line in open(ignore_path) if line.strip() and not line.startswith('#')}
-assert by_name['steipete/tap/peekaboo'] == {
-  'name': 'steipete/tap/peekaboo',
-  'manager': 'brew',
-  'source': 'peekaboo',
-}, by_name.get('steipete/tap/peekaboo')
-assert {'go', 'yarn', 'ollama'} <= ignore
-assert not {'chungchihhan/tap/tracce', 'serena-agent', 'ollama'} & by_name.keys()
+assert {'go', 'yarn', 'ollama', 'bash', 'coreutils', 'peekaboo', 'steipete/tap/peekaboo'} <= ignore
+assert not {'chungchihhan/tap/tracce', 'serena-agent', 'ollama', 'peekaboo', 'steipete/tap/peekaboo'} & by_name.keys()
 assert 'agent-browser' in by_name
 assert not any(item.get('manager') == 'git-fork' for item in manifest)
 assert not {'dev-browser', 'yarn'} & by_name.keys()
-print('✅ 測 0 production 名單：go/ollama 忽略、Peekaboo 追蹤、dev-browser/yarn 非 active npm-g owner 已移除、agent-browser 保留')
+print('✅ 測 0 production 名單：go/ollama/Peekaboo 忽略、dev-browser/yarn 非 active npm-g owner 已移除、agent-browser 保留')
 PY
 
 # fixture：白名單追 sem（本機 cargo-git 有）、黑名單忽略 cargo-bundle（本機有）

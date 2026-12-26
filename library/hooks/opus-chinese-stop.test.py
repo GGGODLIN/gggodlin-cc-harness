@@ -33,7 +33,7 @@ class OpusChineseStopTest(unittest.TestCase):
     self.cache.mkdir()
     self.records("喔懂了，那現在就換吧，然後能查出當初是哪個模型負責這件事嗎？")
 
-  def records(self, prompt, model="claude-opus-5-5", prompt_id=PROMPT, origin="human"):
+  def records(self, prompt, model="claude-opus-5-6", prompt_id=PROMPT, origin="human"):
     with self.transcript.open("a") as f:
       for row in (
         {"type": "user", "promptId": prompt_id, "origin": {"kind": origin}, "message": {"content": prompt}},
@@ -88,7 +88,7 @@ class OpusChineseStopTest(unittest.TestCase):
     self.records("直接結案吧", prompt_id=next_prompt)
     self.assertIn("additionalContext", self.run_hook(prompt_id=next_prompt)["hookSpecificOutput"])
 
-  def notify(self, model="claude-opus-5-5"):
+  def notify(self, model="claude-opus-5-6"):
     prompt_id = f"11111111-0000-4000-8000-{len(self.transcript.read_text().splitlines()):012d}"
     self.records("<task-notification>\n<task-id>b1</task-id>", model=model, prompt_id=prompt_id, origin="task-notification")
     return prompt_id
@@ -320,7 +320,7 @@ class OpusChineseStopTest(unittest.TestCase):
       "`https://${API_HOST}/v1`、`https://example.com/posts/[slug]`、`https://example.com/...` 都不該誤報。"
     )
     next_prompt = "77777777-0000-4000-8000-000000000001"
-    self.records("再檢查一次端點格式", model="claude-opus-5-5", prompt_id=next_prompt)
+    self.records("再檢查一次端點格式", model="claude-opus-5-6", prompt_id=next_prompt)
     self.assertEqual(self.run_hook(safe_tokens, prompt_id=next_prompt), {})
 
   def test_english_reminder_allows_readonly_git_closeout_checks(self):

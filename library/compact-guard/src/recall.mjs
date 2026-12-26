@@ -1,4 +1,4 @@
-import { collectClaudeRecord } from "./transcript.mjs";
+import { collectClaudeRecord, isHumanQueuedPrompt } from "./transcript.mjs";
 import { redactSecrets } from "./text.mjs";
 
 const LIMIT = 8_500;
@@ -12,10 +12,14 @@ const singleRecord = (record, number) => {
   return entries[0];
 };
 
+// 忙碌時送出的話沒有 promptSource／turnOrigin，來源在 attachment.origin。
+const isHumanTurn = (record) => record.turnOrigin === "human" || isHumanQueuedPrompt(record);
+const isKnownSource = (record) => isHumanQueuedPrompt(record) ||
+  (SOURCES.has(record.promptSource) && (record.turnOrigin == null || record.turnOrigin === "human"));
+
 // 行號會引導直接查原檔；不替來源不明或需要遮蔽的訊息提供捷徑。
 export const canLocateUserLine = (record, sessionId) => {
-  if (!sessionId || record?.sessionId !== sessionId || record.type !== "user" ||
-      record.turnOrigin !== "human" || !SOURCES.has(record.promptSource)) return false;
+  if (!sessionId || record?.sessionId !== sessionId || !isHumanTurn(record) || !isKnownSource(record)) return false;
   const text = singleRecord(record, 1)?.text;
   return text !== undefined && redactSecrets(text) === text;
 };
@@ -97,10 +101,10 @@ export const recall = async (lines, sessionId, focus) => {
     if (entry?.role === "assistant") {
       before.push(quote("A", number, entry.texts.join("\n")));
     } else if (entry?.role === "user") {
-      if (!SOURCES.has(record.promptSource) || (record.turnOrigin != null && record.turnOrigin !== "human")) {
+      if (!isKnownSource(record)) {
         warnings.add("部分來源不明，未列入；不能據此認定許可。");
       } else if (focus === undefined || number === focus) {
-        const role = record.turnOrigin === "human" ? "U" : "?";
+        const role = isHumanTurn(record) ? "U" : "?";
         turns.push({ line: number, before, user: quote(role, number, entry.text) });
       }
       before = [];

@@ -3,7 +3,7 @@ name: wizard
 description: Generate an interactive bash wizard for human-only steps (provisioning infra, credentials/CI secrets, third-party dashboards, one-off migrations). Use when ≥4 human steps or values must persist. Do not use for agent-doable steps or <4 simple steps (list in chat).
 upstream: mattpocock/skills
 upstream-path: skills/engineering/wizard/SKILL.md
-upstream-pinned: 4ae2317
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 # Wizard
@@ -48,6 +48,7 @@ Hold the bar the template sets: open the URL before asking for its value, use `a
 
 ## 踩過的坑
 
+- 2026-12-22 graft 上游 `template.sh`：`_existing` 遇到讀不準的跳脫（如 `"pa\$word"`）回 2、要求重新輸入，不再按 Enter 就存成另一個值；`tput` 缺能力時不中斷。判斷式改寫過：本機 H2 寫的雙引號值可含裸 `$`，照上游原式會每次誤判成讀不準。
 - 2026-11-04 graft 上游 `template.sh` 修正（Readline 行編輯、EOF 空輸入 `return 1`、`_clear` 防 `tput` 非零退出、`.env` `0600` 建立與 symlink 保留、`run_wizard` 函數包裹），保留本地 H1–H4 四塊安全補丁。
 - 2026-08-11 graft 上游 `wizard-no-minutes`（移除 `TOTAL_MINUTES`／time-remaining 整套），四塊本地補丁零衝突。**目前 pin 只看 frontmatter `upstream-pinned`，本節不記 hash。**
 - 2026-08-06 fork 自 mattpocock/skills v1.2.2（`8b36d4f`）。本地 template.sh 對上游打了四個補丁（B 組實測抓洞、8/8 test pass）：H1 無 TTY 直接 exit 64（防無人輸入時假成功寫空值）；H2 write_env 含空格／#／引號的值加雙引號轉義、拒絕換行、_existing 反解引號保 round-trip；H3 首次寫 `.env` 前驗 gitignore、未忽略要 confirm 否則 exit 65；H4 set_secret／set_var 一律顯式 `--repo`（`WIZARD_GH_REPO` 可覆寫）＋逐筆 confirm 帶 repo 與帳號名（雙帳號環境防推錯）。上游 template.sh 有更新時不可直接覆蓋、要 graft 保這四塊。

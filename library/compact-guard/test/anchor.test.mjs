@@ -139,7 +139,7 @@ const mainTranscriptRecords = (extra) => [
   ...extra
 ];
 
-const sessionStart = async (name, extraRecords, { buildAnchorBlock: override } = {}) => {
+const sessionStart = async (name, extraRecords, { buildAnchorBlock: override, entries, optionalScanDeadline } = {}) => {
   const root = await temporaryDirectory(name);
   const stateDir = join(root, "state");
   const transcriptPath = await writeTranscript(root, mainTranscriptRecords(extraRecords(root)));
@@ -153,7 +153,7 @@ const sessionStart = async (name, extraRecords, { buildAnchorBlock: override } =
     recordCount: 3,
     messageCount: 2,
     capturedAt: "2026-07-16T05:59:00.000Z",
-    entries: [{
+    entries: entries ?? [{
       id: "decision",
       role: "assistant",
       category: "decision",
@@ -166,7 +166,7 @@ const sessionStart = async (name, extraRecords, { buildAnchorBlock: override } =
     vendor: "claude",
     input: { hook_event_name: "SessionStart", source: "compact", session_id: `${name}-session`, transcript_path: transcriptPath },
     env: {}
-  }, { stateDir, now: () => new Date("2026-07-16T06:00:00.000Z"), home: root, ...(override ? { buildAnchorBlock: override } : {}) });
+  }, { stateDir, now: () => new Date("2026-07-16T06:00:00.000Z"), home: root, optionalScanDeadline, ...(override ? { buildAnchorBlock: override } : {}) });
   const audit = (await readFile(join(stateDir, "audit-v2.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   return { root, result, audit: audit.at(-1) };
 };
@@ -216,4 +216,44 @@ test("quiet sessions get the unchanged recovery packet", async () => {
   const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
   assert.doesNotMatch(context, /FIXED STANDARD|COMPACTION PACE WARNING/u);
   assert.equal("anchor" in audit, false);
+});
+
+// 每段都不同，才不會被去重；長度接近單段上限，塞滿整包。
+const manyEntries = Array.from({ length: 18 }, (_, index) => {
+  const text = `Decision ${index}: ${`理由${index} `.repeat(90)}`;
+  return {
+    id: `entry-${index}`, role: index % 2 ? "assistant" : "user", category: "decision",
+    timestamp: "2026-07-16T05:58:00.000Z", text, index
+  };
+});
+
+test("a full recovery packet makes room for the pinned standard instead of overflowing the inline limit", async () => {
+  const dir = await temporaryDirectory("pinned-full");
+  await writeFile(join(dir, "rubric.md"), "評分規則😀".repeat(1_000));
+  const plain = await sessionStart("full-plain", () => [], { entries: manyEntries });
+  const pinned = await sessionStart("full-pinned", () => [
+    assistant(`📌 固定標準：${join(dir, "rubric.md")}`, "2026-07-16T05:02:00.000Z")
+  ], { entries: manyEntries });
+  const read = ({ result }) => JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+  assert.ok(read(plain).length > 7_500, "fixture must fill the packet");
+  assert.ok(read(pinned).length <= 9_500, `got ${read(pinned).length}`);
+  assert.match(read(pinned), /只補回前 3000 字/u);
+  assert.match(read(pinned), /Excerpt 16:/u, "the latest user turn survives");
+  const count = (text) => text.match(/^Excerpt /gmu).length;
+  assert.ok(count(read(pinned)) >= 4 && count(read(pinned)) < count(read(plain)));
+});
+
+test("scans past their deadline are dropped and the recovery packet still goes out", async () => {
+  const extra = () => [assistant("📌 固定標準：~/rubric.md", "2026-07-16T05:02:00.000Z")];
+  const run = async (name, optionalScanDeadline) => {
+    const { result, audit } = await sessionStart(name, extra, { optionalScanDeadline });
+    return { context: JSON.parse(result.stdout).hookSpecificOutput.additionalContext, audit };
+  };
+  const late = await run("deadline-passed", Date.now() - 1);
+  assert.match(late.context, /^RECOVERY CONTEXT[\s\S]*preserve this verified conclusion/u);
+  assert.match(late.context, /來不及找 📌 固定標準/u);
+  assert.equal(late.audit.status, "ok");
+  assert.equal(late.audit.anchor, "scan_timeout");
+  const inTime = await run("deadline-ahead", Date.now() + 60_000);
+  assert.equal(inTime.audit.anchor, "pin_unreadable");
 });

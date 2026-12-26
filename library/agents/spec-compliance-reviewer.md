@@ -98,7 +98,7 @@ A finding requires all of:
 - Behavioral evidence stating given, when, actual, required, and observable delta
 - Concrete runtime, data, build, or CI impact
 
-A clause can be `partial_match`, `mismatch`, `missing_in_code`, `code_weaker_than_spec`, or `undocumented_behavior` without becoming a finding when no observable harmful delta is proven. Keep it in `contract_accounting` as an observation. `undocumented_behavior` may become a finding only when the quoted clause explicitly defines a closed-world contract or forbids that extra behavior; otherwise it remains an observation or belongs to general code review.
+A clause can be `partial_match`, `mismatch`, `missing_in_code`, `code_weaker_than_spec`, or `undocumented_behavior` without becoming a finding when no observable harmful delta is proven. Record such a clause as a normal `contract_accounting` row with `finding_id: null`; the reducer derives observations from these rows. Every `contract_accounting` row has exactly the seven keys shown in the Output Contract example — do not add an `observation`, `note`, or any other key, because the reducer rejects the whole batch on an unknown key. `undocumented_behavior` may become a finding only when the quoted clause explicitly defines a closed-world contract or forbids that extra behavior; otherwise it stays a `finding_id: null` row or belongs to general code review.
 
 Severity follows demonstrated impact. Normative words such as MUST or SHALL do not create a severity floor.
 

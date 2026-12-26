@@ -1,6 +1,6 @@
 {
   "name": "prototype",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Build a throwaway HTML prototype to sanity-check a design question (interactive state/logic or switchable UI variations). Use when exploring state models, trying UI variations, or resolving a wayfinder prototype ticket（做個 prototype／先試做驗證）. Do not use once design is settled or for production features.",
   "author": {
     "name": "Harness maintainers"

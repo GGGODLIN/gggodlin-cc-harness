@@ -1,5 +1,5 @@
 ---
-description: 對 spec / plan / design doc 做分層 adversarial review（T1 唱反調自審 → T2 雙席平行：架構批判＋獨立新人理解席 → T3 多 lens Opus＋Fable 雙跑 → T4 外部跨模型暗門）。補需求探索階段的自審只掃衛生、抓不到「想得對不對」的洞。另有獨立 yagni 軸審「值不值得」（來源追溯／分母／簡單版舉證），`/review-spec yagni <spec>` 單獨跑、不與 T1–T4 疊加——spec 由模型代寫、範圍源頭是一句模糊憂慮時最該跑。依當下複雜度選 Tier，手動 invoke。
+description: 對 spec / plan / design doc 做分層 adversarial review（T1 唱反調自審 → T2 雙席平行：架構批判＋獨立新人理解席 → T3 多 lens、席位由使用者選 Opus 或 Fable → T4 外部跨模型暗門）。補需求探索階段的自審只掃衛生、抓不到「想得對不對」的洞。另有獨立 yagni 軸審「值不值得」（來源追溯／分母／簡單版舉證），`/review-spec yagni <spec>` 單獨跑、不與 T1–T4 疊加——spec 由模型代寫、範圍源頭是一句模糊憂慮時最該跑。依當下複雜度選 Tier，手動 invoke。
 argument-hint: "[tier 1-4 | yagni] [spec 路徑，省略則取最新 local spec]"
 ---
 
@@ -30,7 +30,7 @@ argument-hint: "[tier 1-4 | yagni] [spec 路徑，省略則取最新 local spec]
 | ---- | ---- | ---- |
 | 1 | 唱反調自審（in-context，不派 subagent） | 改 < 2 檔 / 已經很懂這塊 |
 | 2 | 雙席平行：單一 architecture-critic + 獨立新人理解席（Comprehension，fresh-context） | 跨 3+ 檔 / 新模組 / 架構沒把握 |
-| 3 | 多 lens Opus／Fable role 雙跑 + 獨立新人理解席（Comprehension）+ synthesize（原生或 distinct vendor mapping） | 動核心架構 / 碰生產資料 / 跨既有 domain model |
+| 3 | 多 lens，Opus／Fable 席位由使用者選（單席或配對）+ 獨立新人理解席（Comprehension）+ synthesize（原生或 distinct vendor mapping） | 動核心架構 / 碰生產資料 / 跨既有 domain model |
 | 4 | 外部跨模型暗門（codex-rescue） | 賭很大的關鍵決策才手動升 |
 | yagni | 需求定價軸（獨立跑，不與 T1–T4 疊加） | spec 是模型代寫、要審「值不值得」而非「對不對」 |
 
@@ -159,7 +159,7 @@ Spec:
 
 只在已明選 Codex 時啟動。Codex 紀律照 `~/.claude/references/codex-rescue.md`：
 
-- **codex-rescue**：單 job、prompt 硬禁外查（WebSearch／WebFetch／開 URL）；長 spec 照 `~/.claude/commands/pr-review.md` canonical Run 走 `subshell + nohup detach + rollout jsonl poll`（不用 companion background、Agent subagent 或 Bash `run_in_background` 直包），沿用 `~/.codex/config.toml` `GPT_SOL`＋`xhigh` 設定。
+- **codex-rescue**：單 job、prompt 硬禁外查（WebSearch／WebFetch／開 URL）；長 spec 照 `~/.claude/references/pr-review/codex-dispatch.md`「Run Neutral Axis」走 `subshell + nohup detach + rollout jsonl poll`（不用 companion background、Agent subagent 或 Bash `run_in_background` 直包），啟動時明帶 `GPT_SOL` 與 `-c model_reasoning_effort="xhigh"`，不沿用 `~/.codex/config.toml` 的預設力度。
 
 Codex 失敗或逾時時記錄原因並標 `FAILED`，不自動換模型。與 T2/T3 合成時標來源模型和各自獨有的發現。完成後接「標準 Tier 1–4 共用收斂」。
 
@@ -186,19 +186,19 @@ Done when：完整 findings 可追溯、root（或「無單一承重問題」時
 
 觸發：`/review-spec yagni <spec 路徑>`，或 to-spec 落檔選單（末行 `<review-spec-entry-menu:v1>`，由 `review-spec-tier1-nudge.sh` 注入）回 `f` 或中途改口切跑 YAGNI。與 T1–T4 正交：審「值不值得」，預設答案是「不做」。
 
-1. **席位（預設單席 c；平鋪選單自由單選或搭配）**：未明示不得逕跑；組好 packet 後附 packet 字元數呈現平鋪席位選單，使用者可單選任一席或自由組合（如 `1`、`1+3`、`2+3` 或自然語言）。需要 GPT 視角時可另選 T4 的 Codex 路徑。選席選單那一則只問 YAGNI 席位，不附其他要使用者親手貼的指令（例如第 3／4 級 `/review-spec 3|4 <spec>`）；等使用者回完選席、YAGNI 開跑後，另起一則再給該指令並註明「這一行要單獨成一則送出」。兩者同則出現時，使用者會把選席答案和指令貼成同一則，第 3 級只認整則原始指令而拒簽（2026-12-15 實例）。
+1. **席位（預設單席 c；平鋪選單自由單選或搭配）**：一般模式下列出選單後停下等使用者選，沉默就繼續等，不計時、不自動開跑。只有兩種情況不等指定，直接走選項 2（單席 c＋opus 級，不掛 `<fable-ok>`）：自動模式開啟，或使用者已回覆要跑但沒說哪一席（例如「跑吧」）。組好 packet 後附 packet 字元數呈現平鋪席位選單，使用者可單選任一席或自由組合（如 `1`、`1+3`、`2+3` 或自然語言）。需要 GPT 視角時可另選 T4 的 Codex 路徑。選席選單那一則只問 YAGNI 席位，不附其他要使用者親手貼的指令（例如第 3／4 級 `/review-spec 3|4 <spec>`）；等使用者回完選席、YAGNI 開跑後，另起一則再給該指令並註明「這一行要單獨成一則送出」。兩者同則出現時，使用者會把選席答案和指令貼成同一則，第 3 級只認整則原始指令而拒簽（2026-12-15 實例）。
    ```
    派工選席（平鋪自由搭配，可單選或多選，例如 1、1+3、2+3；回「不跑」取消）：
    - 1. c 席・fable 級（原生 subagent）→ <Fable 實際值>
    - 2. c 席・opus 級（原生 subagent）→ <Opus 實際值>
    - 3. c 席・第三方 Fable（Herdr 唯讀席）→ <quota_source><推薦或不可用標記>
    ```
-   呈現前跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py --list`，取 `third-party-fable` 的 `quota_source` 原文填選項 3（不在目錄、未啟用或無 Herdr 身分標不可用並附原因）。沿用 `/advisor` Step 2 讀 active 額度：原生高階模型週額接近上限且第三方端點可用時將選項 3 標「推薦」並說明原因，等使用者明選（未知明標，不當 0；推薦／「照推薦」／沉默皆不授權第三方或原生 Fable）。指令已明示席位（如 `yagni 2+3 <spec>`）不重問；AFK／無回應走選項 2（單席 c＋opus 級，不掛 `<fable-ok>`）。席位定義：
+   呈現前跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py --list`，取 `third-party-fable` 的 `quota_source` 原文填選項 3（不在目錄、未啟用或無 Herdr 身分標不可用並附原因）。沿用 `/advisor` Step 2 讀 active 額度：原生高階模型週額接近上限且第三方端點可用時將選項 3 標「推薦」並說明原因，等使用者明選（未知明標，不當 0；推薦／「照推薦」／沉默皆不授權第三方或原生 Fable）。指令已明示席位（如 `yagni 2+3 <spec>`）不重問。席位定義：
    - a. headless 原生 Claude：`bash ~/.claude/scripts/review-spec-yagni-native.sh <packet檔>`（清 vendor env、以 `opus` alias 一次執行；開始證據是真正 request，不是 `claude auth status`；同族自審替補）
-   - c. 本 session fresh subagent（`routed-judge`），**派工前先問模型級別、不代選**：級別列於平鋪選單選項 1（`fable 級 → <實際值>`）與 2（`opus 級 → <實際值>`），並明註「c 席拆 stories 與 decisions 兩批屬範圍拆分，非不同模型視角」。**無論 `CC_VENDOR` 是否為空，一律先檢查環境變數 `ANTHROPIC_DEFAULT_FABLE_MODEL` 與 `ANTHROPIC_DEFAULT_OPUS_MODEL`（去尾端 effort 標記）**，非空直接顯示；僅皆未設且 `CC_VENDOR` 空值才走原生 Claude 解析（`opus` 取 `~/.claude/logs/model-drift-watch.jsonl` 最新非 `-fast` 結尾的 `claude-opus-*`，查不到寫 `opus（解析值未確認）`）。opus 落 free 池則標 `⚠️ free 池`。AFK、無回應或未明選選項 1（原生 Fable）一律走 opus 級；`CC_VENDOR` 非空或同族映射時警告同族自審（可改選 a，或另選 T4 的 Codex 路徑）。**c 席走 deterministic 分批契約**：拆 stories／decisions 兩批各派一席，第一步先 Write sentinel `~/.claude/.scratch/yagni-c-<batch>-<session-id>-r<round>.started`（`<round>` 同步驟 2），第二步 `Read` 完整讀取當輪 packet，將逐條表 Write 至 `~/.claude/.scratch/yagni-c-<batch>-<session-id>-r<round>.report.md`（首行固定 `resolved_model: <值>`，取不到寫 `unknown`）；寫成就 final 只回計數與路徑，沒寫報告檔就在 final 交完整逐條表（首行同樣 `resolved_model:`）由 main 落檔——映射到 GPT 等模型的席位常依 Claude Code 子代理附註只在回覆交付，自寫報告則能在 final 被中斷時保住結果；起跑 60 秒無 sentinel 即標該批 `invalid`、不重試，保留另一批與他席。
+   - c. 本 session fresh subagent（`routed-judge`），**派工前先問模型級別、不代選**：級別列於平鋪選單選項 1（`fable 級 → <實際值>`）與 2（`opus 級 → <實際值>`），並明註「c 席拆 stories 與 decisions 兩批屬範圍拆分，非不同模型視角」。**無論 `CC_VENDOR` 是否為空，一律先檢查環境變數 `ANTHROPIC_DEFAULT_FABLE_MODEL` 與 `ANTHROPIC_DEFAULT_OPUS_MODEL`（去尾端 effort 標記）**，非空直接顯示；僅皆未設且 `CC_VENDOR` 空值才走原生 Claude 解析（`opus` 取 `~/.claude/logs/model-drift-watch.jsonl` 最新非 `-fast` 結尾的 `claude-opus-*`，查不到寫 `opus（解析值未確認）`）。opus 落 free 池則標 `⚠️ free 池`。開跑時未明選選項 1（原生 Fable）一律走 opus 級；`CC_VENDOR` 非空或同族映射時警告同族自審（可改選 a，或另選 T4 的 Codex 路徑）。**c 席走 deterministic 分批契約**：拆 stories／decisions 兩批各派一席，第一步先 Write sentinel `~/.claude/.scratch/yagni-c-<batch>-<session-id>-r<round>.started`（`<round>` 同步驟 2），第二步 `Read` 完整讀取當輪 packet，將逐條表 Write 至 `~/.claude/.scratch/yagni-c-<batch>-<session-id>-r<round>.report.md`（首行固定 `resolved_model: <值>`，取不到寫 `unknown`）；寫成就 final 只回計數與路徑，沒寫報告檔就在 final 交完整逐條表（首行同樣 `resolved_model:`）由 main 落檔——映射到 GPT 等模型的席位常依 Claude Code 子代理附註只在回覆交付，自寫報告則能在 final 被中斷時保住結果；起跑 60 秒無 sentinel 即標該批 `invalid`、不重試，保留另一批與他席。
      **原生 Fable 輕量放行接線（僅明選選項 1 時走）**：
      1. 不再呼叫 `review-spec-yagni-permit.py`，不建 snapshot。
-     2. 僅使用者明選選項 1 後，對 `stories`/`decisions` 兩批各派 `subagent_type: routed-judge`、`model: fable`，`description` 帶 `<fable-ok> yagni-c:<stories|decisions>`（不放 `<review-spec-yagni:v1 ...>`）；未明選、選 2 或 AFK 嚴禁掛 `<fable-ok>`。
+     2. 僅使用者明選選項 1 後，對 `stories`/`decisions` 兩批各派 `subagent_type: routed-judge`、`model: fable`，`description` 帶 `<fable-ok> yagni-c:<stories|decisions>`（不放 `<review-spec-yagni:v1 ...>`）；未明選、選 2 或自動模式嚴禁掛 `<fable-ok>`。
      3. 兩批直接完整 `Read` 當輪 packet，完成後接步驟 3 與 main 落檔。
      **第三方 Fable（Herdr）分支（選到選項 3 時走）**：
      1. 平鋪選單選到選項 3 後先讀 `~/.claude/skills/agent-dispatch/SKILL.md`「單席交接（新路）」與 `~/.claude/skills/agent-dispatch/references/session-routing.md`，不另問派工同意；缺少 Herdr 身分時明報並等改選。本分支**不呼叫** `review-spec-yagni-permit.py`，亦不走 sentinel 分批。

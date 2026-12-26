@@ -23,7 +23,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-PROJECTS = Path.home() / ".claude" / "projects"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from ccsi_transcripts import CcsiError, TranscriptSourcesUnavailable, check_transcript_sources, list_transcripts
 # 只認回傳 JSON 的 file_path 欄位（含跳脫過的 \"file_path\"）。
 # 不要改成通用路徑 regex：semble 這類工具的 result 內含 code snippet 與 URL，
 # 通用 regex 會把 snippet 裡提到的路徑、和 example.com / foo.dev 這種網址
@@ -65,14 +66,14 @@ def result_text(block):
     return ""
 
 
-def scan(tool, since):
+def scan(tool, since, paths):
     calls = {}
     results = {}
     # 必須含 subagents/ transcript：實測 semble 的 4,558 個命中 jsonl 裡 3,942 個
     # （86%）在 subagent 底下——排掉它們會少算 4/5 的呼叫（2026-07-30 首版的錯）。
-    for jsonl in PROJECTS.rglob("*.jsonl"):
+    for path in paths:
         try:
-            lines = jsonl.read_text(errors="replace").splitlines()
+            lines = Path(path).read_text(errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
@@ -101,7 +102,9 @@ def scan(tool, since):
 
 def main():
     tool, since, want = parse_args(sys.argv[1:])
-    calls, results = scan(tool, since)
+    query = dict(vendors=["cc"], since=f"{since}T00:00:00+00:00" if since else None, subagents="include")
+    calls, results = scan(tool, since, list_transcripts(**query))
+    check_transcript_sources(**query)
     if not calls:
         print(f"0 calls matched '{tool}'" + (f" since {since}" if since else ""))
         return
@@ -137,4 +140,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except TranscriptSourcesUnavailable as error:
+        sys.exit(error.skip_message)
+    except CcsiError as error:
+        sys.exit(str(error))

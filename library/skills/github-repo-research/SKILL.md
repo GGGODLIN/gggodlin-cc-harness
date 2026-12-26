@@ -28,7 +28,6 @@ c. **README**：`gh api repos/<owner>/<repo>/readme --jq '.content' | base64 -d`
 ### 4. 條件收尾問句
 
 - 結論值得留 → 問「要存 memory 嗎？」（不自動寫；reference/project 過 cluster check）。
-- repo 是 CLI 工具且使用者顯興趣 → 問「要加進 radar 嗎？」。
 - 使用者明問「跟我的 stack 比／值不值得借鑑」→ 直接 invoke `check-my-stack`（本 skill 不取代）。
 - 未明問但第 3 項判定重疊大 → 只問「要升級成 check-my-stack 逐點比對嗎？」，未答不跑。
 
@@ -44,12 +43,11 @@ c. **README**：`gh api repos/<owner>/<repo>/readme --jq '.content' | base64 -d`
 報告原文：
 {report}
 
-逐條檢查（每條回 PASS / FAIL / EVIDENCE-UNAVAILABLE / N-A + 一句證據引述）：
+逐條檢查（每條回 PASS / FAIL / EVIDENCE-UNAVAILABLE + 一句證據引述）：
 R1【狀態表完整】含 stars、created→last push 時間軸、license、fork:star 比？缺 fork:star 比 = FAIL。
 R2【六段骨架】含一句話定位 / 狀態表 / 核心 thesis（主張非 feature 清單）/ 對使用者環境相關性 / 風險（維護者集中度・商業模式・供應鏈・行銷訊號至少一項）/ 建議？
 R3【memory 對位】相關性段引具體 memory／wiki 條目名，或明寫「memory 無既評」？完全沒提 = FAIL。
 R4【建議三擇】建議明確落在值得深入 / 記錄即可 / 跳過之一？模糊收尾 = FAIL。
-R5【條件收尾問句】值得留時問「要存 memory 嗎？」；CLI 工具且顯興趣時問「要加進 radar 嗎？」？（皆不成立 = N-A）
 
 EVIDENCE-UNAVAILABLE 白名單（限下列四項，不得擴充；沒做或沒寫清楚仍算 FAIL）：
 1. 規則要求引既有 memory／先例，但實際 grep 0 命中
@@ -58,14 +56,13 @@ EVIDENCE-UNAVAILABLE 白名單（限下列四項，不得擴充；沒做或沒�
 4. 規則要求引行為數據，但機制建立不足一觀察週期
 判 EVIDENCE-UNAVAILABLE 時須點名「白名單第 N 項」。
 
-verdict 規則（N-A 不計非 PASS）：全 PASS → COMPLIANT；非 PASS 全在白名單 → NEEDS_HUMAN_REVIEW；任一 FAIL → VIOLATIONS（列所有非 PASS 編號）。
+verdict 規則：全 PASS → COMPLIANT；非 PASS 全在白名單 → NEEDS_HUMAN_REVIEW；任一 FAIL → VIOLATIONS（列所有非 PASS 編號）。
 
 固定輸出格式（最後一行三選一，勿並列或夾條件句）：
 R1: PASS|FAIL|EVIDENCE-UNAVAILABLE — <一句證據>
 R2: PASS|FAIL|EVIDENCE-UNAVAILABLE — <一句證據>
 R3: PASS|FAIL|EVIDENCE-UNAVAILABLE — <一句證據>
 R4: PASS|FAIL|EVIDENCE-UNAVAILABLE — <一句證據>
-R5: PASS|FAIL|EVIDENCE-UNAVAILABLE|N-A — <一句證據>
 VERDICT: COMPLIANT
 VERDICT: NEEDS_HUMAN_REVIEW: <R 編號逗號列表>
 VERDICT: VIOLATIONS: <R 編號逗號列表>
@@ -73,7 +70,11 @@ VERDICT: VIOLATIONS: <R 編號逗號列表>
 
 ### 6. 呈現（唯一輸出點 — verify 完成後）
 
-於 verify 後的**回合最終訊息**完整輸出主報告（禁「報告如上」），依序用下列六個小標題，先講對使用者的意義再講技術，術語首次出現附白話：
+分兩份交付：完整報告進副檔，聊天只給短答。
+
+**聊天短答**（verify 後的回合最終訊息，650 字內，不用六個小標題）依序講：建議哪一擇與一句理由；它是什麼，附一個生活比喻；在使用者這裡對應哪個現有工具、多或少什麼；最大的代價或風險；下一步；**收尾問句**。收尾問句逐條對 Step 4：條件成立的每條各問一句，已經存在 memory 的改寫一句「已在 memory」，不能整段省略。末尾放副檔 `file://` 連結與 self-verify 一行。短答裡的每個判斷都要在副檔找得到依據，副檔標「未驗證」的，短答也照標。
+
+**副檔** `~/Desktop/projects/.scratch/github-repo-research-<owner>-<repo>-<YYYY-MM-DD>.md`（session scratchpad 會被清掉，重評時就沒有證據可對照）依序用下列六個小標題，先講對使用者的意義再講技術，術語首次出現附白話：
 
 1. **結論**：一句話，開頭字面寫「建議：」接三擇之一（值得深入／記錄即可／跳過）＋一句理由。
 2. **它是什麼**：白話說明用途並點名「在你這裡對應的是 X」（無則寫「你手上沒有同類工具」）；續接兩行字面標籤（不改畫表格）：`狀態表：stars …／created→last push …／license …／fork:star 比 …`（fork:star 比異常低＋帳號新須明寫 star inflate 嫌疑）與 `核心 thesis：`（主張而非功能清單）。
@@ -82,10 +83,10 @@ VERDICT: VIOLATIONS: <R 編號逗號列表>
 5. **代價**：對設定／repo 的影響、流程衝突、費用／token／API key／訂閱，加上最多三條風險（維護者集中度、license、供應鏈、行銷訊號）。
 6. **依結論二選一**：值得深入 → 最多三步最小試用；記錄即可／跳過 → 不裝也能拿走的部分（無則寫「沒有」）。若要提具體借鑑／接線／試用，須第 3 項已實查現有同類工具／金鑰／規則；若第 3 項為「未驗證」，本項只標「未核對現有環境，待進 check-my-stack 確認」。
 
-完整狀態表、查證指令、issue 清單、衝突細節、thesis 展開與 self-verify 逐條寫進 `<scratchpad>/github-repo-research-<owner>-<repo>.md`，文末附 `file://` 連結＋self-verify 一行。
+六段之後接完整狀態表、查證指令、issue 清單、衝突細節、thesis 展開與 self-verify 逐條。
 
 **本回合這個 skill 只有一次 auditor 額度**：不得重派，也不得用 SendMessage 續問同一個 auditor。末尾狀態四選一：
-- 全 PASS / N-A → `🔎 self-verify: COMPLIANT (5/5)`
+- 全 PASS → `🔎 self-verify: COMPLIANT (4/4)`
 - NEEDS_HUMAN_REVIEW（全在白名單）→ 照發並標 `🔎 self-verify: COMPLIANT — NEEDS_HUMAN_REVIEW R#（白名單第 N 項：<一句話>）`，禁止為消掉此項而硬掰取不到的內容。
 - 任一 FAIL 且已修正 → 先修報告再發，不重驗，標 `🔎 self-verify: FIXED_AFTER_AUDIT — R#（…）` 並明寫「未經第二次獨立稽查」。
 - 任一 FAIL 且修不掉 → 標 `🔎 self-verify: FAILED — R#（缺口）`，並將受影響的建議從三擇整段移除或收窄為「證據不足、不建議下判斷」。

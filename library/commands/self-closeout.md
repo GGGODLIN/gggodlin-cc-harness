@@ -20,7 +20,7 @@ argument-hint: 不帶參數；範圍由 closeout-provenance.py --self-repos 決�
    - 使用者糾正或可重用偏好（含反覆微調後停下的落點、選項選定／否決推薦、使用者點名確認的選擇；只回一句「好」「可以」帶過 agent 自己報告的做法不算）。
    - 查證過的工具限制、踩坑或根因；已拍板且跨 session 有效的決策及理由；repo／git 查不到的專案狀態或約束。
 
-   排除：一般進度、一次性下一步、未採納建議、使用者說不記、repo 文件／commit 已寫清的事（值只出現在某個元件的程式碼裡不算寫清楚）。只對單一 repo 成立時不寫進 memory，交給第 0a 步；「文件與現有程式碼不一致」也不寫進 memory，交給第 0b 步。每個候選先 `command grep -rliE '<關鍵字>' ~/.claude/memory/` 查既有檔：主題相同就併進去，沒有才新建（照 `~/.claude/memory/feedback_memory_cluster_maintenance.md` 掛索引）。寫入共用帳本留給 `/git-closeout`。完成後接第 0a 步。
+   排除：一般進度、一次性下一步、未採納建議、使用者說不記、repo 文件／commit 已寫清的事（值只出現在某個元件的程式碼裡不算寫清楚）。只對單一 repo 成立時不寫進 memory，交給第 0a 步；「文件與現有程式碼不一致」也不寫進 memory，交給第 0b 步。每個候選先 `command grep -rliE '<關鍵字>' ~/.claude/memory/` 查既有檔：主題相同就併進去，沒有才新建（照 `~/.claude/memory/feedback_memory_cluster_maintenance.md` 掛索引）。記憶檔在本步寫入，它的 commit 留給 `/git-closeout`。完成後接第 0a 步。
 
 0a. **專案規則提案**
    處理第 0 步交來的單一 repo 候選（適用全部專案者留在第 0 步）。先測一句：新 agent 在該 repo 做另一個元件或畫面時，還會犯同樣的錯嗎？單頁微調（標題字、單圖放大）→ 跳過；卡片圓角、選單速度這類同類元件還會再出現的值 → 提案。每條含四項：(1) 使用者原話（微調記最後停下的值）；(2) 適用同類元件的規則文字；(3) 使用者理由（未講則寫推測並標 `inferred`）；(4) 建議落點（規則檔與段落，否則「落點待定」）。

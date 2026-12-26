@@ -245,3 +245,21 @@ test("Git branch anchors ignore prose and discard stale names when HEAD is detac
     assert.equal(extractMicroAnchorFromRecords([...detached, staleTurn]), null);
   }
 });
+
+test("a completion that arrives while the agent is busy closes the background task", () => {
+  const launch = (id) => ({
+    type: "user", message: { role: "user", content: [{ type: "tool_result", content: `Async agent launched successfully. agentId: ${id}` }] }
+  });
+  const notice = (id, status, commandMode = "task-notification") => ({
+    type: "attachment",
+    attachment: { type: "queued_command", commandMode, prompt: `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>` }
+  });
+  const [done, running, typed] = ["a1111111111111111", "a2222222222222222", "a3333333333333333"];
+  const anchor = extractMicroAnchorFromRecords([
+    launch(done), launch(running), launch(typed),
+    notice(done, "completed"), notice(running, "running"), notice(typed, "completed", "prompt")
+  ]);
+  assert.doesNotMatch(anchor, new RegExp(done, "u"));
+  assert.match(anchor, new RegExp(running, "u"));
+  assert.match(anchor, new RegExp(typed, "u"), "text the user pasted is not a completion notice");
+});

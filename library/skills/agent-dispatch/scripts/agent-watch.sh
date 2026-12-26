@@ -227,7 +227,12 @@ print(f"{live_s}\x1f{st_s}\x1f{turn_s}")
     worker_turn="$parsed_turn"
     break
   done
-  if [ -z "$status" ]; then
+  # 迴圈跑滿才會等於上限，代表每次等待都回報仍在執行；查詢失敗或狀態不明會提早 break。
+  expired=0
+  if [ -z "$status" ] && [ "$i" -ge "$max_timeouts" ] && [ "$max_timeouts" -gt 0 ]; then
+    expired=1
+    log "watch expired after $max_timeouts waits, worker still running turn=$parsed_turn"
+  elif [ -z "$status" ]; then
     log "wait did not confirm stopped status, worker unverified"
   fi
   main_result=$("$HC_BIN" get "$PARENT" 2>&1)
@@ -242,6 +247,8 @@ print(f"{live_s}\x1f{st_s}\x1f{turn_s}")
   fi
   if [ -n "$status" ]; then
     message="[watcher] worker $WORKER stopped, status=$status, $(date +%H:%M). Read its screen and jsonl, then report."
+  elif [ "$expired" -eq 1 ]; then
+    message="[watcher] worker $WORKER 監看時間到，worker 仍在執行（turn ${parsed_turn:-未知}），工作還沒完成。監看已結束；要繼續等就用同一組參數重新掛 agent-watch.sh。"
   else
     message="[watcher] worker $WORKER 身分未驗證，需調查；不要認定工作已完成。請查看 watcher log。"
   fi

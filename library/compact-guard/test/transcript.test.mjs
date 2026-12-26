@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { extractMessages } from "../src/transcript.mjs";
+import { extractMessages, inspectTranscript } from "../src/transcript.mjs";
 
 const fixturePath = (name) => new URL(`./fixtures/${name}`, import.meta.url);
 
@@ -239,4 +239,49 @@ test("an incomplete final JSONL fragment is deferred instead of counted as malfo
   assert.equal(result.recordCount, 1);
   assert.equal(result.messages.length, 1);
   assert.deepEqual(Object.keys(result).sort(), ["messages", "recordCount"]);
+});
+
+const queued = (prompt, attachment = {}, record = {}) => ({
+  type: "attachment", uuid: "queued", timestamp: "2026-12-25T00:01:00.000Z", ...record,
+  attachment: { type: "queued_command", commandMode: "prompt", prompt, origin: { kind: "human" }, ...attachment }
+});
+
+test("Claude keeps prompts typed while the agent is busy and nothing else stored the same way", async () => {
+  const transcriptPath = await temporaryTranscript("queued", [
+    { type: "user", uuid: "u1", timestamp: "2026-12-25T00:00:00.000Z", message: { role: "user", content: "delete it" } },
+    queued("wait, do not delete it"),
+    queued([{ type: "text", text: "see image" }, { type: "image" }], {}, { uuid: "blocks" }),
+    queued("from a peer", { origin: { kind: "peer" } }),
+    queued("no origin", { origin: undefined }),
+    queued("meta", { isMeta: true }),
+    queued("sidechain", {}, { isSidechain: true }),
+    queued("<task-notification>done</task-notification>", { commandMode: "task-notification", origin: { kind: "task-notification" } }),
+    { type: "attachment", attachment: { type: "file", prompt: "other attachment" } }
+  ]);
+  const { messages } = await extractMessages({ vendor: "claude", transcriptPath });
+  assert.deepEqual(messages.map(({ id, role, text }) => [id, role, text]), [
+    ["u1", "user", "delete it"], ["queued", "user", "wait, do not delete it"], ["blocks", "user", "see image"]
+  ]);
+});
+
+test("Codex reads user text from both the old and the 0.177+ event", async () => {
+  const event = (payload) => ({ type: "event_msg", timestamp: "2026-12-25T00:00:00.000Z", payload });
+  const transcriptPath = await temporaryTranscript("codex-item", [
+    { type: "session_meta", payload: { id: "s" } },
+    event({ type: "user_message", message: "old format" }),
+    event({ type: "item_completed", item: { type: "UserMessage", id: "i1", content: [{ type: "text", text: "new format" }, { type: "local_image", path: "/x" }] } }),
+    event({ type: "item_completed", item: { type: "AgentMessage", id: "i2", content: [{ type: "text", text: "not the user" }] } }),
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions" }] } }
+  ]);
+  const { messages } = await extractMessages({ vendor: "codex", transcriptPath });
+  assert.deepEqual(messages.map(({ role, text }) => [role, text]), [["user", "old format"], ["user", "new format"]]);
+});
+
+test("Claude scope is settled by the first main-line message, not by reading the whole file", async () => {
+  const chat = (isSidechain) => ({ type: "user", isSidechain, message: { role: "user", content: "x" } });
+  const inspect = async (name, records) => inspectTranscript({ vendor: "claude", transcriptPath: await temporaryTranscript(name, records) });
+  assert.deepEqual(await inspect("scope-main-late", [{ type: "system" }, chat(true), chat(false), chat(true)]),
+    { isSubagent: false, isRoot: true, originator: null });
+  assert.deepEqual(await inspect("scope-side", [chat(true), chat(true)]), { isSubagent: true, isRoot: false, originator: null });
+  assert.deepEqual(await inspect("scope-none", [{ type: "system" }]), { isSubagent: false, isRoot: false, originator: null });
 });

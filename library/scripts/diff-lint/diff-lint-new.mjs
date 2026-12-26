@@ -189,6 +189,29 @@ const lintSide = (lintRoot, files, timeoutMs, tmp, name) => {
   return { results: JSON.parse(readFileSync(output, 'utf8')) };
 };
 
+const withLintBudget = (timeoutMs, tmp) => {
+  let remainingMs = timeoutMs;
+  return (lintRoot, files, name) => {
+    if (remainingMs <= 0) return { timedOut: true };
+    const started = performance.now();
+    try {
+      return lintSide(lintRoot, files, Math.ceil(remainingMs), tmp, name);
+    } finally {
+      // Callers set an outer timeout based on a single deadline per side.
+      remainingMs -= performance.now() - started;
+    }
+  };
+};
+
+const messagesFor = (run, file) => {
+  if (run.timedOut) throw new Error('timeout');
+  if (run.error !== undefined) throw new Error(run.error);
+  const result = run.results?.[file];
+  if (result?.fatal !== undefined) throw new Error(result.fatal);
+  if (!Array.isArray(result?.messages)) throw new Error(`missing lint result for ${file}`);
+  return result.messages;
+};
+
 const runWorker = async (lintRoot, input, output) => {
   const { ESLint } = require('eslint');
   const tseslint = require('typescript-eslint');
@@ -379,7 +402,9 @@ const main = async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'diff-lint-new-'));
   try {
     const headRoot = headSha ? snapshot(root, headSha, depsRoot, nodeModules, tmp, 'head') : root;
-    const head = lintSide(headRoot, files.map(f => f.head), opts.timeoutMs, tmp, 'head');
+    const lintHead = withLintBudget(opts.timeoutMs, tmp);
+    const lintBase = withLintBudget(opts.timeoutMs, tmp);
+    const head = lintHead(headRoot, files.map(f => f.head), 'head');
     if (head.timedOut) return emit(lines, 'skipped reason=timeout', 0);
     if (head.error) return emit([...lines, head.error], `error reason=${head.killed ? 'lint-worker-killed' : 'lint-worker'}`, 2);
 
@@ -393,7 +418,7 @@ const main = async () => {
     let baseRoot = null;
     if (toBase.length) {
       baseRoot = snapshot(root, baseSha, depsRoot, nodeModules, tmp, 'base');
-      base = lintSide(baseRoot, toBase.map(f => f.base), opts.timeoutMs, tmp, 'base');
+      base = lintBase(baseRoot, toBase.map(f => f.base), 'base');
       if (base.timedOut) return emit(lines, 'skipped reason=timeout', 0);
       if (base.error) return emit([...lines, base.error], `error reason=${base.killed ? 'lint-worker-killed' : 'lint-worker'}`, 2);
     }
@@ -401,23 +426,36 @@ const main = async () => {
     const ts = require('typescript');
     const found = [];
     const unbaselined = [];
-    for (const f of withHits) {
+    for (const [i, f] of withHits.entries()) {
       const headMsgs = head.results[f.head].messages;
-      const headFile = join(headRoot, f.head);
-      const headText = readFileSync(headFile, 'utf8');
-      if (f.base === null) {
-        headMsgs.forEach(m => found.push({ file: f.head, ...m }));
-        continue;
-      }
-      const baseRes = base.results[f.base];
-      if (!baseRes || baseRes.fatal) {
+      const baseRes = f.base === null ? null : base.results[f.base];
+      const markUnbaselined = () => {
         // Without a usable baseline nothing can be called new; list the hits so a human can still look.
         unbaselined.push(f.head);
         headMsgs.forEach(m => lines.push(`unbaselined ${f.head}:${m.line}:${m.column} ${m.ruleId} ${m.message}`));
+      };
+      if (f.base !== null && (!baseRes || baseRes.fatal)) {
+        markUnbaselined();
         continue;
       }
-      const baseFile = join(baseRoot, f.base);
-      newHits(ts, headMsgs, headText, baseRes.messages, readFileSync(baseFile, 'utf8'), lineMap(baseFile, headFile)).forEach(m => found.push({ file: f.head, ...m }));
+      const compare = (headMessages, baseMessages) => {
+        if (f.base === null || !headMessages.length) return headMessages;
+        const headFile = join(headRoot, f.head);
+        const baseFile = join(baseRoot, f.base);
+        return newHits(ts, headMessages, readFileSync(headFile, 'utf8'), baseMessages, readFileSync(baseFile, 'utf8'), lineMap(baseFile, headFile));
+      };
+      if (!compare(headMsgs, baseRes?.messages ?? []).length) continue;
+
+      // Project-service state from earlier files can change diagnostics; confirm only candidates in fresh processes.
+      try {
+        const freshHead = messagesFor(lintHead(headRoot, [f.head], `recheck-head-${i}`), f.head);
+        const freshBase = f.base === null ? [] : messagesFor(lintBase(baseRoot, [f.base], `recheck-base-${i}`), f.base);
+        compare(freshHead, freshBase).forEach(m => found.push({ file: f.head, ...m }));
+      } catch (err) {
+        const reason = String(err?.message ?? err).split('\n')[0];
+        lines.push(`unbaselined ${f.head}: recheck failed: ${reason}`);
+        markUnbaselined();
+      }
     }
 
     const checked = files.length - skipped.filter(s => files.some(f => f.head === s.file)).length;

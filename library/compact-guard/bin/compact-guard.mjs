@@ -27,6 +27,10 @@ const parseArguments = (args) => {
   };
 };
 
+// hook 逾時是 10 秒，逾時就整包都沒有。操作線索與固定標準要掃整份對話檔，7 秒還沒掃完就放棄，
+// 留時間送出主要的恢復內容。從行程啟動算起，機器忙碌時啟動本身就要時間。
+const OPTIONAL_SCAN_BUDGET_MS = 7_000;
+
 const DEFAULT_MAX_STDIN_BYTES = 16 * 1024 * 1024;
 
 const resolveMaxStdinBytes = () => {
@@ -89,7 +93,10 @@ if (!args || !VALID_VENDORS.has(args.vendor)) {
       fixedFailure("compact_guard_event_mismatch");
     } else {
       try {
-        const result = await handleHook({ vendor: args.vendor, input, env: process.env });
+        const result = await handleHook(
+          { vendor: args.vendor, input, env: process.env },
+          { optionalScanDeadline: performance.timeOrigin + OPTIONAL_SCAN_BUDGET_MS }
+        );
         if (result.stdout.length > 0) {
           process.stdout.write(result.stdout);
         }

@@ -3,7 +3,7 @@ name: find-skills
 description: 'Use only when the user explicitly asks to find or install a new skill ("find a skill for X" / 裝個 skill 來做 X). Do not use for general technical questions or doing the task directly.'
 upstream: vercel-labs/skills
 upstream-path: skills/find-skills/SKILL.md
-upstream-pinned: a80e4c9d12d607631249d4d7d059f835d4b2f13a
+upstream-pinned: fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75
 ---
 
 # Find Skills

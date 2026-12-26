@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { buildAnchorBlock } from "./anchor.mjs";
-import { buildMicroAnchor } from "./micro-anchor.mjs";
-import { renderRecoveryPacket, selectEvidence, withUserLines } from "./text.mjs";
+import { buildAnchorBlock, UNSCANNED_ANCHOR } from "./anchor.mjs";
+import { buildMicroAnchor, MAX_MICRO_ANCHOR_CHARACTERS } from "./micro-anchor.mjs";
+import { MAX_PACKET_CHARACTERS, renderRecoveryPacket, selectEvidence, withUserLines } from "./text.mjs";
 import {
   extractMessages,
   inspectTranscript,
+  SCAN_DEADLINE_ERROR,
   SUBAGENT_TRANSCRIPT_ERROR_CODE
 } from "./transcript.mjs";
 import {
@@ -236,6 +237,15 @@ const handlePreCompact = async ({ vendor, input, env }, options, state) => {
   }
 };
 
+// Claude Code 把超過 10,000 字的注入換成 2KB 預覽，摘錄與固定標準會一起消失。固定標準先佔位，
+// 剩下的才給摘錄。
+const MAX_INJECTED_CHARACTERS = 9_500;
+
+const recoveryPacketLimit = (anchorText) => Math.min(
+  MAX_PACKET_CHARACTERS,
+  MAX_INJECTED_CHARACTERS - MAX_MICRO_ANCHOR_CHARACTERS - (anchorText?.length ?? 0) - 2 * "\n\n".length
+);
+
 const handleSessionStart = async ({ vendor, input, env }, options, state) => {
   if (input?.source !== "compact") {
     return EMPTY_RESULT;
@@ -295,10 +305,22 @@ const handleSessionStart = async ({ vendor, input, env }, options, state) => {
       }, state);
       return EMPTY_RESULT;
     }
+    let anchor = null;
+    if (vendor === "claude") {
+      try {
+        const home = options?.home ?? (
+          typeof env?.HOME === "string" && env.HOME.length > 0 ? env.HOME : undefined
+        );
+        anchor = await (options?.buildAnchorBlock ?? buildAnchorBlock)({ checkpoint, env, home, deadline: options?.optionalScanDeadline });
+      } catch (error) {
+        anchor = error?.message === SCAN_DEADLINE_ERROR ? UNSCANNED_ANCHOR : null;
+      }
+    }
+    const packetLimit = recoveryPacketLimit(anchor?.text);
     let recoveryPacket = renderRecoveryPacket({
       ...checkpoint,
       evidence: checkpoint.entries
-    });
+    }, { packetLimit });
     let microAnchor = null;
     if (vendor === "claude") {
       try {
@@ -306,18 +328,10 @@ const handleSessionStart = async ({ vendor, input, env }, options, state) => {
         microAnchor = await (options?.buildMicroAnchor ?? buildMicroAnchor)({
           checkpoint,
           recoveryPacket,
+          deadline: options?.optionalScanDeadline,
           onUserLine: checkpoint.transcriptPath === input.transcript_path ? line => lines.push(line) : undefined
         });
-        recoveryPacket = withUserLines(recoveryPacket, lines);
-      } catch {}
-    }
-    let anchor = null;
-    if (vendor === "claude") {
-      try {
-        const home = options?.home ?? (
-          typeof env?.HOME === "string" && env.HOME.length > 0 ? env.HOME : undefined
-        );
-        anchor = await (options?.buildAnchorBlock ?? buildAnchorBlock)({ checkpoint, env, home });
+        recoveryPacket = withUserLines(recoveryPacket, lines, packetLimit);
       } catch {}
     }
     const additionalContext = [recoveryPacket, microAnchor, anchor?.text]

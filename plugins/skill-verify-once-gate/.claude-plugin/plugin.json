@@ -1,6 +1,6 @@
 {
   "name": "skill-verify-once-gate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Self-Verify 稽查第一次沒過時，main 容易再派一次 auditor 或叫它改判，讓稽查失去意義；這支 gate 擋下同一回合對同一 skill 的第二次稽查。",
   "author": {
     "name": "Harness maintainers"

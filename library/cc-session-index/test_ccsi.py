@@ -9,9 +9,11 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from contextlib import closing, redirect_stdout
 from importlib.machinery import SourceFileLoader
 import importlib.util
+from itertools import combinations, product
 from pathlib import Path
 from unittest import mock
 
@@ -30,7 +32,8 @@ LEGACY_SCRIPT = SCRIPT.parent / "testdata/ccsi-v2.py"
 def ccsi_env(home, extra_env=None):
   env = os.environ.copy()
   env["HOME"] = str(home)
-  for k in ("CCSI_DB_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "XDG_CACHE_HOME"):
+  for k in ("CCSI_DB_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME"):
     env.pop(k, None)
   if extra_env:
     env.update(extra_env)
@@ -202,6 +205,138 @@ if __name__ == "__main__":"""
       self.assertIn("updated=0 failed=0 rows=1 ", run_ccsi(home, "index", script=future).stdout)
 
 
+def queued_record(text, kind="human", mode="prompt", ts="2026-10-19T00:00:05Z"):
+  return {"type": "attachment", "timestamp": ts, "sessionId": "busy", "cwd": "/w", "userType": "external",
+          "attachment": {"type": "queued_command", "commandMode": mode, "prompt": text, "origin": {"kind": kind},
+                         "timestamp": "2026-10-19T00:00:03Z"}}
+
+
+def chat_record(role, content, ts):
+  return {"type": role, "timestamp": ts, "sessionId": "busy", "cwd": "/w", "message": {"role": role, "content": content}}
+
+
+class QueuedPromptTest(unittest.TestCase):
+  """Prompts typed while Claude Code is busy are stored as attachments, not as user records."""
+
+  RECORDS = [
+    chat_record("user", "first request", "2026-10-19T00:00:00Z"),
+    chat_record("assistant", [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}}], "2026-10-19T00:00:01Z"),
+    queued_record("actually stopneedle 先不要"),
+    chat_record("user", [{"type": "tool_result", "tool_use_id": "t", "content": "queued_command in output"}], "2026-10-19T00:00:06Z"),
+    queued_record("peerneedle from another agent", kind="peer"),
+    queued_record("<task-notification>noticeneedle</task-notification>", kind="task-notification", mode="task-notification"),
+    chat_record("assistant", [{"type": "text", "text": "ok, afterneedle"}], "2026-10-19T00:00:08Z"),
+    queued_record([{"type": "text", "text": "blockneedle with an image"}, {"type": "image", "source": {}}], ts="2026-10-19T00:00:09Z"),
+  ]
+
+  def write(self, home):
+    path = home / ".claude/projects/probe/busy.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in self.RECORDS))
+    return path
+
+  def test_search_and_events_return_them_as_user_text(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      self.write(home)
+      run_ccsi(home, "index")
+      for needle in ("stopneedle", "blockneedle"):
+        self.assertIn("[user]", run_ccsi(home, "search", needle).stdout)
+      self.assertIn("ls", run_ccsi(home, "search", "stopneedle", "-C", "1").stdout)
+      self.assertIn("stopneedle", run_ccsi(home, "search", "不要", "--short-scan").stdout)
+      for needle in ("peerneedle", "noticeneedle"):
+        self.assertEqual(run_ccsi(home, "search", needle).stdout.strip(), "(no hits)")
+      for flags in ([], ["--role", "user"], ["--kind", "text"], ["--role", "user", "--kind", "text"],
+                    ["--since", "2026-10-19"], ["--role", "user", "--role", "assistant"]):
+        with self.subTest(flags=flags):
+          events = [json.loads(l) for l in run_ccsi(home, "events", *flags).stdout.splitlines()]
+          typed = [e for e in events if "stopneedle" in e["text"] or "blockneedle" in e["text"]]
+          self.assertEqual([(e["role"], e["kind"], e["session"], e["ts"]) for e in typed],
+                           [("user", "text", "busy", "2026-10-19T00:00:05Z"), ("user", "text", "busy", "2026-10-19T00:00:09Z")])
+          self.assertFalse([e for e in events if "peerneedle" in e["text"] or "noticeneedle" in e["text"]])
+      calls = run_ccsi(home, "events", "--kind", "tool_call").stdout.splitlines()
+      self.assertEqual(len(calls), 1)
+      self.assertEqual(run_ccsi(home, "events", "--role", "assistant", "--kind", "text").stdout.count("\n"), 1)
+
+  def test_index_built_before_the_upgrade_stays_searchable_then_gains_them(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      self.write(home)
+      previous = home / "ccsi-previous.py"
+      src = SCRIPT.read_text()
+      self.assertEqual(src.count("EXTRACTOR_VERSION = 3\n"), 1)
+      previous.write_text(src.replace("EXTRACTOR_VERSION = 3\n", "EXTRACTOR_VERSION = 2\n"))
+      run_ccsi(home, "index", script=previous)
+      self.assertIn(">>>afterneedle<<<", run_ccsi(home, "search", "afterneedle").stdout)
+      self.assertEqual(run_ccsi(home, "search", "stopneedle").stdout.strip(), "(no hits)")
+      run_ccsi(home, "index")
+      self.assertIn(">>>stopneedle<<<", run_ccsi(home, "search", "stopneedle").stdout)
+      self.assertIn(">>>afterneedle<<<", run_ccsi(home, "search", "afterneedle").stdout)
+
+
+class HonestResultsTest(unittest.TestCase):
+  """Answers that leave something out must say so; the same call must not be counted twice."""
+
+  def test_short_scan_says_how_far_back_it_got(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      for age, name in enumerate(("newest", "middle", "oldest")):
+        path = cc_session(home, name, "記憶 只在最舊" if name == "oldest" else "其他內容")
+        when = datetime(2026, 12, 20, 9, 30).timestamp() - age * 86400
+        os.utime(path, (when, when))
+      run_ccsi(home, "index")
+      cut = run_ccsi(home, "search", "--short-scan", "--scan-limit", "2", "記憶")
+      self.assertEqual(cut.stdout, "(no hits)\n")
+      self.assertIn("covered only the 2 most recently changed of 3 files, back to 2026-12-19 09:30", cut.stderr)
+      for flags in (("--scan-limit", "3"), ("--scan-limit", "0"), ()):
+        with self.subTest(flags=flags):
+          full = run_ccsi(home, "search", "--short-scan", *flags, "記憶")
+          self.assertIn(">>>記憶<<<", full.stdout)
+          self.assertNotIn("covered only", full.stderr)
+      enough = run_ccsi(home, "search", "--short-scan", "--scan-limit", "2", "-k", "1", "內容")
+      self.assertNotIn("covered only", enough.stderr)
+
+  def test_events_since_starts_at_local_midnight(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      path = home / ".claude/projects/probe/day.jsonl"
+      path.parent.mkdir(parents=True)
+      times = ("2026-12-23T15:59:59.900Z", "2026-12-23T16:00:00.000Z", "2026-12-24T03:00:00.000Z")
+      path.write_text("".join(json.dumps(chat_record("user", ts, ts)) + "\n" for ts in times))
+      env = {"TZ": "Asia/Taipei"}
+      def got(since):
+        out = run_ccsi(home, "events", "--since", since, extra_env=env).stdout
+        return [json.loads(l)["ts"] for l in out.splitlines()]
+      self.assertEqual(got("2026-12-24"), list(times[1:]))
+      self.assertEqual(got("2026-12-24T00:00:00Z"), list(times[2:]))
+      for bad in ("7d", "2026-12-24T10:00:00"):
+        self.assertEqual(run_ccsi(home, "events", "--since", bad, check=False).returncode, 2)
+
+  def test_mirrored_codex_rollout_counts_once(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      mirror_root = home / "mirror"
+      config = home / "config/cc-session-index/extra-roots"
+      config.parent.mkdir(parents=True)
+      config.write_text(f"codex {mirror_root}\n")
+      env = {"XDG_CONFIG_HOME": str(home / "config"), "CODEX_HOME": str(home / "codex")}
+      both = Path("2026/12/01/rollout-both.jsonl")
+      only = Path("2026/12/01/rollout-mirror-only.jsonl")
+      write_codex_rollout(home / "codex/sessions" / both, user_text="sharedneedle 鏡像")
+      write_codex_rollout(mirror_root / both, user_text="sharedneedle 鏡像")
+      write_codex_rollout(mirror_root / only, "01a0bbbb-0000-7000-8000-000000000003", user_text="sharedneedle 鏡像")
+      run_ccsi(home, "index", extra_env=env)
+      for query in (("sharedneedle",), ("鏡像", "--short-scan")):
+        with self.subTest(query=query):
+          hits = [l for l in run_ccsi(home, "search", *query, "-k", "2", extra_env=env).stdout.splitlines() if l.startswith("--- ")]
+          self.assertEqual(sorted(Path(l.split("  ")[0].split("] ")[1]).name for l in hits), [both.name, only.name])
+      events = [json.loads(l) for l in run_ccsi(home, "events", "--vendor", "codex", "--role", "user", extra_env=env).stdout.splitlines()]
+      needles = [e["path"] for e in events if "sharedneedle" in e["text"]]
+      self.assertEqual(needles, [str(home / "codex/sessions" / both), str(mirror_root / only)])
+      (home / "codex/sessions" / both).unlink()
+      self.assertIn(both.name, run_ccsi(home, "search", "sharedneedle", extra_env=env).stdout)
+
+
 class ChangedSearchSourceTest(unittest.TestCase):
   def test_missing_source_does_not_take_a_result_slot(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -362,6 +497,82 @@ class PruneDeletedSessionsTest(unittest.TestCase):
       finally:
         relocated.rename(root)
       self.assertEqual(run_ccsi(home, "search", "restoreneedle").stdout, initial)
+
+
+def write_extra_roots(home, text):
+  cfg = home / ".config/cc-session-index/extra-roots"
+  cfg.parent.mkdir(parents=True, exist_ok=True)
+  cfg.write_text(text)
+
+
+def archived_session(root, name, text):
+  path = root / "probe" / f"{name}.jsonl"
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(json.dumps({
+    "type": "user", "timestamp": "2026-10-19T00:00:00Z",
+    "message": {"role": "user", "content": text},
+  }) + "\n")
+  return path
+
+
+class ExtraRootsTest(unittest.TestCase):
+  def test_extra_roots_file_adds_a_searchable_root(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      archive = home / "archive/claude-projects"
+      path = archived_session(archive, "cold", "archivedneedle")
+      write_extra_roots(home, f"# moved off the internal disk\n\ncc {archive}\n")
+      run_ccsi(home, "index")
+      self.assertIn(path.name, run_ccsi(home, "search", "archivedneedle").stdout)
+      self.assertIn(json.dumps(str(path)), run_ccsi(home, "query", "SELECT path FROM paths").stdout)
+
+  def test_moving_a_session_into_an_extra_root_keeps_it_searchable(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      archive = home / "archive/claude-projects"
+      archive.mkdir(parents=True)
+      write_extra_roots(home, f"cc {archive}\n")
+      original = cc_session(home, "moving", "movingneedle")
+      run_ccsi(home, "index")
+      moved = archive / "probe" / original.name
+      moved.parent.mkdir(parents=True)
+      original.rename(moved)
+      run_ccsi(home, "index")
+      self.assertIn(moved.name, run_ccsi(home, "search", "movingneedle").stdout)
+      paths = run_ccsi(home, "query", "SELECT path FROM paths").stdout
+      self.assertIn(json.dumps(str(moved)), paths)
+      self.assertNotIn(json.dumps(str(original)), paths)
+
+  def test_unmounted_extra_root_keeps_entries_and_says_they_are_unavailable(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      archive = home / "archive/claude-projects"
+      path = archived_session(archive, "offline", "offlineneedle")
+      write_extra_roots(home, f"cc {archive}\n")
+      run_ccsi(home, "index")
+      initial = run_ccsi(home, "search", "offlineneedle").stdout
+      self.assertIn("offline.jsonl", initial)
+      away = archive.parent.rename(home / "archive-unmounted")
+      try:
+        run_ccsi(home, "index")
+        self.assertIn(json.dumps(str(path)), run_ccsi(home, "query", "SELECT path FROM paths").stdout)
+        offline = run_ccsi(home, "search", "offlineneedle")
+        self.assertEqual(offline.stdout, "(no hits)\n")
+        self.assertIn(f"1 indexed files under {archive} are unavailable", offline.stderr)
+      finally:
+        away.rename(archive.parent)
+      back = run_ccsi(home, "search", "offlineneedle")
+      self.assertEqual(back.stdout, initial)
+      self.assertNotIn("unavailable", back.stderr)
+
+  def test_invalid_extra_root_lines_are_ignored_with_a_warning(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      cc_session(home, "main", "mainneedle")
+      write_extra_roots(home, "nosuchvendor /tmp/x\ncc relative/path\ncc\n")
+      result = run_ccsi(home, "index")
+      self.assertIn("extra-roots", result.stderr)
+      self.assertIn("main.jsonl", run_ccsi(home, "search", "mainneedle").stdout)
 
 
 class SearchNoteTest(unittest.TestCase):
@@ -530,12 +741,12 @@ class IndexSafetyTest(unittest.TestCase):
       self.assertEqual(new_count, 1)
 
 
-def write_codex_rollout(path, session_id="01a0aaaa-0000-7000-8000-000000000001"):
+def write_codex_rollout(path, session_id="01a0aaaa-0000-7000-8000-000000000001", *, user_text="codexneedle please"):
   path.parent.mkdir(parents=True, exist_ok=True)
   rows = [
     {"timestamp": "2026-09-13T00:00:00Z", "type": "session_meta", "payload": {"id": session_id, "cwd": "/tmp/proj", "originator": "Codex Desktop", "source": {"subagent": {"thread_spawn": {"agent_role": "cc_judge"}}}}},
     {"timestamp": "2026-09-13T00:00:01Z", "type": "turn_context", "payload": {"cwd": "/tmp/proj", "model": "gpt-5.6-luna", "effort": "max"}},
-    {"timestamp": "2026-09-13T00:00:02Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "codexneedle please"}]}},
+    {"timestamp": "2026-09-13T00:00:02Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": user_text}]}},
     {"timestamp": "2026-09-13T00:00:03Z", "type": "response_item", "payload": {"type": "function_call", "name": "spawn_agent", "arguments": json.dumps({"agent_type": "cc_impl", "message": "do it"})}},
     {"timestamp": "2026-09-13T00:00:04Z", "type": "response_item", "payload": {"type": "function_call_output", "output": "spawned"}},
     {"timestamp": "2026-09-13T00:00:05Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done codexreply"}]}},
@@ -1955,7 +2166,7 @@ class SchemaAndQueryTest(unittest.TestCase):
       post_json = json.loads(run_ccsi(home, "schema", "--json").stdout)
       self.assertTrue(post_json["exists"])
       self.assertEqual(post_json["schema_version"], 3)
-      self.assertEqual(post_json["extractor_version"], 2)
+      self.assertEqual(post_json["extractor_version"], 3)
       self.assertFalse(any("messages_data" in s for s in post_json["ddl"]))
 
     # Legacy v2 index shows upgrade note instead of v3 JOIN notes
@@ -2129,6 +2340,483 @@ class SchemaAndQueryTest(unittest.TestCase):
       self.assertNotEqual(r_to.returncode, 0)
       self.assertIn("timed out", r_to.stderr)
       self.assertLess(elapsed, 5.0)
+
+
+class ListTranscriptsTest(unittest.TestCase):
+  def setUp(self):
+    temp = tempfile.TemporaryDirectory()
+    self.addCleanup(temp.cleanup)
+    self.home = Path(temp.name)
+    self.env = {
+      "CLAUDE_CONFIG_DIR": str(self.home / "claude"),
+      "CODEX_HOME": str(self.home / "codex"),
+      "PI_CODING_AGENT_DIR": str(self.home / "pi"),
+      "XDG_CONFIG_HOME": str(self.home / "config"),
+      "CCSI_LOCK_TIMEOUT": "0.1",
+      "TZ": "UTC-8",
+    }
+    self.sources = (
+      ("cc", self.home / "claude/projects"),
+      ("codex", self.home / "codex/sessions"),
+      ("codex", self.home / "codex/archived_sessions"),
+      ("pi", self.home / "pi/sessions"),
+      ("cc", self.home / "archive_%/projects"),
+    )
+    self.configure_archive(self.sources[-1][1])
+
+  def configure_archive(self, root):
+    config = self.home / "config/cc-session-index/extra-roots"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"cc {root}\n")
+
+  def transcript(self, source, name, mtime=None):
+    vendor, root = self.sources[source]
+    path = root / f"{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if vendor == "codex":
+      write_codex_rollout(path)
+    else:
+      message = {"role": "user", "content": "list fixture"}
+      path.write_text(json.dumps({"type": "user" if vendor == "cc" else "message",
+                                  "message": message}) + "\n")
+    if mtime is not None:
+      os.utime(path, (mtime, mtime))
+    return path
+
+  def index(self, *args, script=SCRIPT):
+    return run_ccsi(self.home, "index", *args, extra_env=self.env, script=script)
+
+  def ls(self, *args, extra_env=None):
+    return run_ccsi(self.home, "ls", *args, check=False,
+                    extra_env={**self.env, **(extra_env or {})})
+
+  def assert_list(self, result, paths, msg=None):
+    self.assertEqual(result.returncode, 0, msg or result.stderr)
+    self.assertEqual(result.stdout, "".join(f"{path}\n" for path in sorted(paths, key=str)), msg)
+
+  def assert_general_failure(self, result, error):
+    self.assertNotIn(result.returncode, (0, 3), result.stderr)
+    self.assertEqual(result.stdout, "")
+    self.assertIn(error, result.stderr)
+
+  def test_source_availability_vendor_subagents_and_since_matrix(self):
+    # 2026-01-02T00:00:00Z, with indexed files on either side of the boundary.
+    boundary = 1767312000
+    fixtures = []
+    for i in range(len(self.sources)):
+      for subagent, delta in product((False, True), (-1, 0, 1)):
+        folder = "subagents" if subagent else "subagents-other"
+        path = self.transcript(i, f"probe/{folder}/at-{delta}", boundary + delta)
+        fixtures.append((i, subagent, delta, path))
+    self.transcript(0, "codex/mirror", boundary)
+    self.index()
+    self.transcript(0, "unindexed", boundary)
+    all_vendors = ("cc", "codex", "pi")
+    filters = [()] + [vendors for n in range(1, 4) for vendors in combinations(all_vendors, n)]
+    cutoffs = ((None, -1), ("2026-01-02T00:00:00Z", 0), ("2026-01-02T08:00:01+08:00", 1))
+    list_checks = strict_failures = 0
+    for present in product((False, True), repeat=len(self.sources)):
+      moved = []
+      try:
+        for i, (_, root) in enumerate(self.sources):
+          if not present[i]:
+            moved.append((root.rename(root.with_name(f"{root.name}-away")), root))
+        for requested, include, (since, lower), strict in product(
+          filters, (True, False), cutoffs, (False, True),
+        ):
+          selected = [i for i, (vendor, _) in enumerate(self.sources) if vendor in (requested or all_vendors)]
+          missing = [self.sources[i][1] for i in selected if not present[i]]
+          args = [part for vendor in requested for part in ("--vendor", vendor)]
+          args.extend(("--subagents", "include" if include else "exclude"))
+          if since:
+            args.extend(("--since", since))
+          if strict:
+            args.append("--strict")
+          result = self.ls(*args)
+          case = f"{present=}, {args=}: {result.stderr}"
+          if strict and missing:
+            self.assertEqual(result.returncode, 3, case)
+            self.assertEqual(result.stdout, "", case)
+            for root in missing:
+              self.assertIn(str(root), result.stderr, case)
+            strict_failures += 1
+          else:
+            expected = [path for i, child, delta, path in fixtures
+                        if i in selected and present[i] and (include or not child) and delta >= lower]
+            self.assert_list(result, expected, case)
+            list_checks += 1
+          for i, (_, root) in enumerate(self.sources):
+            if present[i] or i not in selected:
+              self.assertNotIn(str(root), result.stderr, case)
+      finally:
+        for away, root in moved:
+          away.rename(root)
+    self.assertGreater(list_checks, 0)
+    self.assertEqual(list_checks + strict_failures, 2**5 * 8 * 2 * 3 * 2)
+    print(f"\nR1: {list_checks} listing cases, R2: {strict_failures} strict failures", flush=True)
+
+  def test_unreadable_extra_roots_rejects_source_commands_before_indexing(self):
+    main = self.transcript(0, "main")
+    saved = self.transcript(4, "archive")
+    self.index()
+    self.assert_list(self.ls("--vendor", "cc", "--strict"), [main, saved])
+    database = db_path_for(self.home)
+    before = database.read_bytes()
+    added = self.transcript(0, "added")
+    config = Path(self.env["XDG_CONFIG_HOME"]) / "cc-session-index/extra-roots"
+    config.chmod(0)
+    try:
+      for command in (
+        ("ls", "--vendor", "cc"),
+        ("ls", "--vendor", "cc", "--strict"),
+        ("ls", "--vendor", "cc", "--refresh"),
+        ("ls", "--vendor", "cc", "--refresh", "--strict"),
+        ("index",),
+        ("search", "list fixture"),
+        ("events",),
+      ):
+        with self.subTest(command=command):
+          result = run_ccsi(self.home, *command, check=False, extra_env={**self.env, "LC_ALL": "C"})
+          self.assert_general_failure(result, "cannot read extra-roots")
+          self.assertIn(str(config), result.stderr)
+          self.assertIn("Permission denied", result.stderr)
+          self.assertEqual(database.read_bytes(), before)
+      fresh_index = self.home / "fresh-index"
+      self.assert_general_failure(self.ls("--refresh", extra_env={"CCSI_DB_DIR": str(fresh_index)}),
+                                  "cannot read extra-roots")
+      self.assertFalse(fresh_index.exists())
+      query = run_ccsi(self.home, "query", "SELECT path FROM paths", extra_env=self.env)
+      self.assertCountEqual([json.loads(line)["path"] for line in query.stdout.splitlines()],
+                            [str(main), str(saved)])
+      schema = run_ccsi(self.home, "schema", "--json", extra_env=self.env)
+      self.assertEqual(json.loads(schema.stdout)["schema_version"], 3)
+    finally:
+      config.chmod(0o600)
+
+    config.unlink()
+    config.mkdir()
+    result = self.ls("--vendor", "cc", "--refresh", "--strict")
+    with self.subTest(config_is_directory=True):
+      self.assert_general_failure(result, "cannot read extra-roots")
+      self.assertIn(str(config), result.stderr)
+      self.assertEqual(database.read_bytes(), before)
+    config.rmdir()
+    self.assert_list(self.ls("--vendor", "cc", "--strict"), [main])
+    self.assert_list(self.ls("--vendor", "cc", "--refresh", "--strict"), [main, added])
+    self.assertNotEqual(database.read_bytes(), before)
+
+  def test_ls_uses_index_snapshot_and_currently_configured_roots(self):
+    old = self.transcript(4, "removed-from-config")
+    retained = self.transcript(0, "removed-from-disk")
+    self.index()
+    self.assert_list(self.ls("--vendor", "cc"), [old, retained])
+    self.configure_archive(old.parents[1] / "other")
+    retained.unlink()
+    self.assert_list(self.ls("--vendor", "cc"), [retained])
+
+  def test_subagents_defaults_to_include_and_matches_whole_segment(self):
+    main = self.transcript(0, "probe/subagents-other/main")
+    child = self.transcript(0, "probe/main/subagents/child")
+    self.index()
+    for flags, expected in (((), [main, child]), (("--subagents", "exclude"), [main])):
+      self.assert_list(self.ls(*flags), expected)
+
+  def test_since_includes_local_midnight_and_uses_indexed_mtime(self):
+    # With TZ=UTC-8, local Jan 2 midnight is Jan 1 16:00 UTC.
+    midnight = 1767283200
+    older = self.transcript(0, "before", midnight - 1)
+    equal = self.transcript(0, "equal", midnight)
+    newer = self.transcript(0, "after", midnight + 1)
+    self.index()
+    os.utime(older, (midnight + 1, midnight + 1))
+    for since in ("2026-01-02", "2026-01-02T00:00:00+08:00", "2026-01-01T16:00:00Z"):
+      self.assert_list(self.ls("--since", since), [equal, newer], f"since={since}")
+
+  def test_strict_checks_never_indexed_selected_roots_only(self):
+    main = self.transcript(0, "main")
+    empty_archive = self.sources[4][1]
+    empty_archive.mkdir(parents=True)
+    self.index()
+    for strict in ((), ("--strict",)):
+      result = self.ls("--vendor", "cc", *strict)
+      self.assert_list(result, [main])
+      self.assertEqual(result.stderr, "")
+    wrong_archive = empty_archive.with_name("typo projects")
+    self.configure_archive(wrong_archive)
+    result = self.ls("--vendor", "cc", "--strict")
+    self.assertEqual(result.returncode, 3, result.stderr)
+    self.assertEqual(result.stdout, "")
+    self.assertIn(str(wrong_archive), result.stderr)
+    self.assertNotIn(str(self.sources[1][1]), result.stderr)
+    result = self.ls("--vendor", "codex", "--strict")
+    self.assertEqual(result.returncode, 3, result.stderr)
+    self.assertEqual(result.stdout, "")
+    for _, root in self.sources[1:3]:
+      self.assertIn(str(root), result.stderr)
+    self.assertNotIn(str(wrong_archive), result.stderr)
+
+  def test_nonstrict_warns_with_counts_for_missing_indexed_sources(self):
+    main = self.transcript(0, "main", 1767312000)
+    self.transcript(1, "codex-old", 1767311999)
+    self.transcript(4, "archive-old", 1767311999)
+    self.transcript(4, "archive-new", 1767312000)
+    self.index()
+    for i in (1, 4):
+      root = self.sources[i][1]
+      root.rename(root.with_name(f"{root.name}-away"))
+    for refresh in ((), ("--refresh",)):
+      result = self.ls("--since", "2026-01-02T00:00:00Z", *refresh)
+      self.assert_list(result, [main])
+      for i, count in ((1, 1), (4, 2)):
+        self.assertIn(f"{count} indexed files under {self.sources[i][1]} are unavailable", result.stderr)
+      for i in (2, 3):
+        self.assertNotIn(str(self.sources[i][1]), result.stderr)
+    self.assertEqual(self.ls("--vendor", "pi").stderr, "")
+
+  def test_refresh_adds_new_paths_for_selected_vendors_only(self):
+    main = self.transcript(0, "main")
+    codex = self.transcript(1, "codex")
+    self.index()
+    new_cc = self.transcript(4, "new-cc")
+    new_codex = self.transcript(2, "new-codex")
+    self.assert_list(self.ls(), [main, codex])
+    self.assert_list(self.ls("--refresh", "--vendor", "cc"), [main, new_cc])
+    self.assert_list(self.ls(), [main, new_cc, codex])
+    self.assert_list(self.ls("--refresh"), [main, new_cc, codex, new_codex])
+
+  def test_strict_checks_selected_sources_after_successful_refresh(self):
+    main = self.transcript(0, "main")
+    archived = self.transcript(4, "archived")
+    self.index()
+    archive = self.sources[4][1]
+    away = archive.rename(archive.with_name("projects-away"))
+    added = self.transcript(0, "added")
+    self.assert_list(self.ls("--vendor", "cc"), [main])
+
+    result = self.ls("--refresh", "--strict", "--vendor", "cc")
+    self.assertEqual(result.returncode, 3, result.stderr)
+    self.assertEqual(result.stdout, "")
+    self.assertEqual(result.stderr, f"ccsi: source unavailable: {archive}\n")
+    self.assert_list(self.ls("--vendor", "cc"), [main, added])
+
+    away.rename(archive)
+    latest = self.transcript(0, "latest")
+    result = self.ls("--refresh", "--strict", "--vendor", "cc")
+    self.assert_list(result, [main, archived, added, latest])
+    self.assertEqual(result.stderr, "")
+
+  def test_refresh_executes_listing_sql_with_index_lock_held(self):
+    main = self.transcript(0, "main")
+    self.index()
+    added = self.transcript(4, "added")
+    # Use the real SQLite connection and probe the OS lock during SQL execution.
+    (self.home / "sitecustomize.py").write_text('''
+import fcntl
+import os
+import sqlite3
+import sys
+
+connect = sqlite3.connect
+
+def check_lock():
+  with open(os.environ["TEST_INDEX_LOCK"], "r+") as lock:
+    try:
+      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      return 0
+    print("SQLite executed without the index lock", file=sys.stderr)
+    return 1
+
+def connect_with_probe(*args, **kwargs):
+  db = connect(*args, **kwargs)
+  db.set_progress_handler(check_lock, 1)
+  return db
+
+sqlite3.connect = connect_with_probe
+''')
+    env = {"PYTHONPATH": str(self.home), "TEST_INDEX_LOCK": str(db_path_for(self.home).with_name("index.lock"))}
+    self.assert_list(self.ls("--refresh", extra_env=env), [main, added])
+    self.assert_general_failure(self.ls(extra_env=env), "SQLite executed without the index lock")
+
+  def refresh_cases(self):
+    for missing in (False, True):
+      if missing:
+        self.configure_archive(self.home / "missing-archive")
+      for flags in ((), ("--strict",)):
+        yield missing, flags
+
+  def test_refresh_lock_timeout_takes_precedence_over_missing_sources(self):
+    main = self.transcript(0, "main")
+    for _, root in self.sources:
+      root.mkdir(parents=True, exist_ok=True)
+    self.index()
+    with db_path_for(self.home).with_name("index.lock").open("r+") as lock:
+      fcntl.flock(lock, fcntl.LOCK_EX)
+      for missing, flags in self.refresh_cases():
+        with self.subTest(missing=missing, flags=flags):
+          self.assert_general_failure(self.ls("--refresh", *flags), "waiting for index lock")
+    self.assert_list(self.ls("--refresh"), [main])
+
+  def test_refresh_busy_database_takes_precedence_over_missing_sources(self):
+    main = self.transcript(0, "main")
+    for _, root in self.sources:
+      root.mkdir(parents=True, exist_ok=True)
+    self.index()
+    with closing(sqlite3.connect(db_path_for(self.home))) as db:
+      db.execute("BEGIN EXCLUSIVE")
+      for missing, flags in self.refresh_cases():
+        with self.subTest(missing=missing, flags=flags):
+          self.assert_general_failure(self.ls("--refresh", *flags), "busy")
+    self.assert_list(self.ls("--refresh"), [main])
+
+  def test_refresh_corrupt_database_takes_precedence_over_missing_sources(self):
+    main = self.transcript(0, "main")
+    for _, root in self.sources:
+      root.mkdir(parents=True, exist_ok=True)
+    self.index()
+    database = db_path_for(self.home)
+    valid_bytes = database.read_bytes()
+    damaged = b"not a sqlite database"
+    for missing, flags in self.refresh_cases():
+      with self.subTest(missing=missing, flags=flags):
+        database.write_bytes(damaged)
+        self.assert_general_failure(self.ls("--refresh", *flags), "corrupt")
+        self.assertEqual(database.read_bytes(), damaged)
+    database.write_bytes(valid_bytes)
+    self.assert_list(self.ls("--refresh"), [main])
+
+  def test_refresh_rejects_truncated_database(self):
+    self.transcript(0, "main")
+    self.index()
+    database = db_path_for(self.home)
+    database.write_bytes(b"")
+    self.assert_general_failure(self.ls("--refresh"), "corrupt")
+    self.assertEqual(database.read_bytes(), b"")
+
+  def test_refresh_counts_unreadable_files_without_failing(self):
+    main = self.transcript(0, "main")
+    self.index()
+    unreadable = self.transcript(0, "unreadable")
+    added = self.transcript(0, "added")
+    unreadable.chmod(0)
+    try:
+      result = self.ls("--refresh", "--vendor", "cc")
+      self.assert_list(result, [main, added])
+      self.assertIn(str(unreadable), result.stderr)
+      self.assertIn("failed=1", result.stderr)
+    finally:
+      unreadable.chmod(0o600)
+    self.assert_list(self.ls("--refresh", "--vendor", "cc"), [main, added, unreadable])
+
+  def test_missing_and_legacy_index_require_refresh(self):
+    main = self.transcript(0, "main")
+    database = db_path_for(self.home)
+    for legacy in (False, True):
+      with self.subTest(legacy=legacy):
+        if legacy:
+          database.unlink(missing_ok=True)
+          self.index(script=LEGACY_SCRIPT)
+        self.assert_general_failure(self.ls(), "index database")
+        self.assertEqual(database.exists(), legacy)
+        self.assert_list(self.ls("--refresh"), [main])
+        self.assert_list(self.ls(), [main])
+
+  def test_invalid_since_is_usage_error(self):
+    self.transcript(0, "main")
+    self.index()
+    for since in ("not-a-date", "2026-02-30", "2026-01-02T00:00:00", "2026-01-02T00:00:00+99:00"):
+      with self.subTest(since=since):
+        result = self.ls("--since", since)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("argument --since:", result.stderr)
+
+
+class NestedCodexExtraRootTest(unittest.TestCase):
+  def setUp(self):
+    temp = tempfile.TemporaryDirectory()
+    self.addCleanup(temp.cleanup)
+    self.home = Path(temp.name)
+    claude_home = self.home / "claude"
+    codex_home = self.home / "codex"
+    config_home = self.home / "config"
+    self.env = {
+      "CLAUDE_CONFIG_DIR": str(claude_home),
+      "CODEX_HOME": str(codex_home),
+      "PI_CODING_AGENT_DIR": str(self.home / "pi"),
+      "XDG_CONFIG_HOME": str(config_home),
+    }
+    self.cc = archived_session(claude_home / "projects", "main", "claudeneedle")
+    self.mirror_root = claude_home / "projects/codex"
+    self.rollout = Path("2026/12/01/rollout-x.jsonl")
+    self.mirror = self.mirror_root / self.rollout
+    self.original = codex_home / "sessions" / self.rollout
+    self.original_only = self.original.with_name("rollout-original-only.jsonl")
+    write_codex_rollout(self.mirror, user_text="nestedmirrorneedle 鏡像")
+    write_codex_rollout(self.original)
+    write_codex_rollout(self.original_only, "01a0bbbb-0000-7000-8000-000000000002")
+    most_recent = self.original_only.stat().st_mtime + 1
+    os.utime(self.mirror, (most_recent, most_recent))
+    (codex_home / "archived_sessions").mkdir()
+    config = config_home / "cc-session-index/extra-roots"
+    config.parent.mkdir(parents=True)
+    config.write_text(f"codex {self.mirror_root}\n")
+    run_ccsi(self.home, "index", extra_env=self.env)
+
+  def ls(self, vendor, *args):
+    return run_ccsi(self.home, "ls", "--vendor", vendor, *args, check=False, extra_env=self.env)
+
+  def test_lists_mirror_and_original_once_each_as_codex(self):
+    cc = self.ls("cc")
+    self.assertEqual(cc.returncode, 0, cc.stderr)
+    self.assertEqual(cc.stdout.splitlines(), [str(self.cc)])
+
+    codex = self.ls("codex")
+    self.assertEqual(codex.returncode, 0, codex.stderr)
+    self.assertCountEqual(codex.stdout.splitlines(), [str(self.mirror), str(self.original), str(self.original_only)])
+
+  def test_strict_availability_of_the_mirror_only_affects_codex(self):
+    codex = self.ls("codex", "--strict")
+    self.assertEqual(codex.returncode, 0, codex.stderr)
+
+    for present in (True, False):
+      with self.subTest(mirror_present=present):
+        if not present:
+          self.mirror_root.rename(self.home / "mirror-away")
+        cc = self.ls("cc", "--strict")
+        self.assertEqual(cc.returncode, 0, cc.stderr)
+        self.assertEqual(cc.stdout.splitlines(), [str(self.cc)])
+        self.assertEqual(cc.stderr, "")
+
+    codex = self.ls("codex", "--strict")
+    self.assertEqual(codex.returncode, 3, codex.stderr)
+    self.assertEqual(codex.stdout, "")
+    self.assertIn(str(self.mirror_root), codex.stderr)
+
+  def test_search_labels_a_mirror_only_hit_as_codex(self):
+    search = run_ccsi(self.home, "search", "nestedmirrorneedle", extra_env=self.env)
+    self.assertIn(f"--- [codex] {self.rollout}  ", search.stdout)
+    self.assertIn(">>>nestedmirrorneedle<<<", search.stdout)
+
+  def test_search_scopes_mirror_hits_to_codex(self):
+    self.assert_search_mirror_scope(self.env, self.rollout)
+
+  def test_legacy_search_scopes_mirror_hits_to_codex(self):
+    legacy_rollout = Path("sessions") / self.rollout
+    write_codex_rollout(self.mirror_root / legacy_rollout, user_text="nestedmirrorneedle 鏡像")
+    env = {**self.env, "CCSI_DB_DIR": str(self.home / "legacy-index")}
+    run_ccsi(self.home, "index", script=LEGACY_SCRIPT,
+             extra_env={**env, "CODEX_HOME": str(self.mirror_root)})
+    self.assert_search_mirror_scope(env, legacy_rollout)
+
+  def assert_search_mirror_scope(self, env, rollout):
+    for query, flags in (("nestedmirrorneedle", ()), ("鏡像", ("--short-scan", "--scan-limit", "1"))):
+      with self.subTest(query=query):
+        codex = run_ccsi(self.home, "search", query, "--vendor", "codex", *flags, extra_env=env)
+        self.assertIn(f"--- [codex] {rollout}  ", codex.stdout)
+        self.assertIn(f">>>{query}<<<", codex.stdout)
+        cc = run_ccsi(self.home, "search", query, "--vendor", "cc", *flags, extra_env=env)
+        self.assertEqual(cc.stdout, "(no hits)\n")
 
 
 if __name__ == "__main__":

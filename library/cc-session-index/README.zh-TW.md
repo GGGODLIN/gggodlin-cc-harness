@@ -16,14 +16,14 @@ https://github.com/user-attachments/assets/4cd592d2-1cb5-4b1a-a1f0-5212c901bb6f
 
 1. `ccsi index` 掃描三個工具的對話目錄，為每個檔案記錄 `(mtime, size, offset, ino, rows)`。如果檔案在同一 inode 下長大且已有位移紀錄，就從上次的位元組 `offset` 只讀追加內容。如果最後一筆 JSON 尚未寫完，游標會留在該筆開頭，等下次重讀。如果 Claude Code 設定目錄的 `projects` 是符號連結，`ccsi` 會跟到它指向的位置，讓指向同一對話目錄的帳號在同一份索引中共用同一組紀錄。
 2. FTS5 的 `messages` 表用 `tokenize='trigram'`、`content=''` 和 `contentless_delete=1` 建立索引，不存訊息全文。每個檔案的路徑只在 `paths` 表存一次，`message_refs` 記錄每列的檔案編號、檔內序號、時間與角色。
-3. 文字抽取會保留對話文字，並摘要可搜尋的工具參數，例如檔案路徑、終端機指令、搜尋條件、Skill 名稱與參數、agent 提示詞。沒有可搜尋文字的工具呼叫、展開的 Skill 說明與多數 `<system-reminder>` 區塊會略過。斜線指令和背景任務通知的摘要與結果會保留。
+3. 文字抽取會保留對話文字，並摘要可搜尋的工具參數，例如檔案路徑、終端機指令、搜尋條件、Skill 名稱與參數、agent 提示詞。沒有可搜尋文字的工具呼叫、展開的 Skill 說明與多數 `<system-reminder>` 區塊會略過。斜線指令、你在 agent 忙碌時送出的話，以及背景任務通知的摘要與結果會保留。
 4. `ccsi search` 將每個候選 `.jsonl` 原檔讀取一次，用建索引時的同一套邏輯重算命中文字，再放入記憶體中的臨時 FTS5 表，呼叫 SQLite 的 `snippet()`。如果文字和查詢相同，產生的摘錄會與 v2 逐字一致。
 5. `ccsi events` 讀取同一批對話檔，每行輸出一個正規化 JSONL 事件，讓 `jq` 能查詢三種工具的對話紀錄。
 6. `ccsi schema` 印出索引庫的表結構與關聯說明，`ccsi query` 對 `index.sqlite` 執行唯讀 SQL（`SELECT`／`WITH`／白名單內的唯讀 `PRAGMA`），內建 SQLite authorizer 唯讀守門、記憶體暫存排序、逾時中斷與列數／位元組輸出上限。
 
 | vendor | 預設根目錄（可覆寫環境變數） | 格式 |
 |---|---|---|
-| `cc` | `~/.claude/projects/**/*.jsonl`（`$CLAUDE_CONFIG_DIR/projects`，自動排除 `codex/` 鏡像子樹） | `type=user/assistant`＋`message` |
+| `cc` | `~/.claude/projects/**/*.jsonl`（`$CLAUDE_CONFIG_DIR/projects`，自動排除 `codex/` 鏡像子樹） | `type=user/assistant`＋`message`；agent 忙碌時送出的話是 `type=attachment`＋`queued_command` |
 | `codex` | `~/.codex/sessions/**/*.jsonl`、`~/.codex/archived_sessions/**/*.jsonl`（`$CODEX_HOME`） | `session_meta`／`turn_context`／`response_item`＋`payload` |
 | `pi` | `~/.pi/agent/sessions/**/*.jsonl`（`$PI_CODING_AGENT_DIR/sessions`） | `session`／`model_change`／`message` |
 
@@ -73,14 +73,15 @@ GROUP BY day ORDER BY day DESC;
 SQL
 ```
 
-每次搜尋成功後，`ccsi search` 會在 stderr 印一行提示：命中是文字比對結果、受 `-k` 上限截斷，沒有命中也不代表從沒呼叫過。要數某個工具、skill 或指令實際跑了幾次，請篩 `ccsi events --kind tool_call --tool <Tool>`（skill 用 `--tool Skill` 加 `skill` 欄位），不要數搜尋命中。stdout 不變。
+每次搜尋成功後，`ccsi search` 會在 stderr 印一行提示：命中是文字比對結果、受 `-k` 上限截斷，沒有命中也不代表從沒呼叫過。要數某個工具、skill 或指令實際跑了幾次，請篩 `ccsi events --kind tool_call --tool <Tool>`（skill 用 `--tool Skill` 加 `skill` 欄位），不要數搜尋命中。stdout 不變。`--short-scan` 只讀最近改過的檔（`--scan-limit`，預設 400 個），有檔沒掃到時，stderr 會說明掃到哪一天為止。同一份 Codex rollout 同時在兩個來源（例如 `extra-roots` 登記的鏡像）時，只計算、顯示一次。
 
-`events` 輸出 `vendor`、`session`、`path`、`ts`、`cwd`、`role`、`kind`、`text`（最多 8,000 字元）和 `model`，適用的事件另帶 `tool`。Claude Code 的 `Agent` 呼叫另帶 `agent_type` 和 `agent_model`，`Skill` 呼叫另帶 `skill`。Codex 另帶 `effort`、取自 `session_meta` 的子 agent `agent_role`，以及 `spawn_agent` 的 `agent_type`。Codex 從 `turn_context` 讀取模型名稱，沿用到後續事件。
+`--since` 接受 ISO 日期（當地午夜）或帶時區的時間，與 `ccsi ls` 相同。`events` 輸出 `vendor`、`session`、`path`、`ts`、`cwd`、`role`、`kind`、`text`（最多 8,000 字元）和 `model`，適用的事件另帶 `tool`。Claude Code 的 `Agent` 呼叫另帶 `agent_type` 和 `agent_model`，`Skill` 呼叫另帶 `skill`。Codex 另帶 `effort`、取自 `session_meta` 的子 agent `agent_role`，以及 `spawn_agent` 的 `agent_type`。Codex 從 `turn_context` 讀取模型名稱，沿用到後續事件。
 
 - 索引預設落點（自動設為目錄 `0700`、檔案 `0600` 私密權限）：
   - macOS：`~/Library/Caches/cc-session-index/index.sqlite`
   - Linux／其他：`${XDG_CACHE_HOME:-~/.cache}/cc-session-index/index.sqlite`（僅接受絕對路徑之 `XDG_CACHE_HOME`）
   - 自訂覆寫：設定環境變數 `CCSI_DB_DIR=/path/to/dir`
+- 額外來源：在 `${XDG_CONFIG_HOME:-~/.config}/cc-session-index/extra-roots` 每行寫一個 `<vendor> <絕對路徑>`（`#` 開頭為註解），例如把舊對話搬到外接儲存後寫 `cc /Volumes/Archive/claude-projects`。檔案從預設來源搬進額外來源時，會以新路徑重新索引。額外來源在索引時不存在（例如外接碟沒插），它的紀錄會保留在索引裡；但搜尋結果要回讀原檔，所以資料夾回來之前 `search` 顯示不出這些結果，並會在 stderr 說明。
 - `ccsi index` 會持有 `<DB_DIR>/index.lock` 的 `flock` 獨占鎖。如果資料庫結構或文字抽取版本變更，請執行不帶 `--vendor` 的 `ccsi index`，從所有設定的來源重建。程式會先在同一目錄建立新索引，完成後在鎖內原子換上。重建期間仍可搜尋舊索引。
 - 定時背景增量更新（選用）：macOS `LaunchAgent`（`StartInterval=900`）與 Linux `crontab` 設定範例見英文版 [README.md](/library/cc-session-index/README.md) 的 `Scheduled Background Refresh` 小節
 

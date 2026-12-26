@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/read-image-shrink.py\"",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/read-image-shrink.py\"",
             "timeout": 30
           }
         ]

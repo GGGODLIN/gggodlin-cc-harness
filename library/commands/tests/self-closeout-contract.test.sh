@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 COMMAND="$ROOT/commands/self-closeout.md"
 SCRIPT="$ROOT/scripts/closeout-provenance.py"
+export CCSI_BIN="$ROOT/scripts/tests/fake-closeout-ccsi"
 PASS=0
 FAIL=0
 
@@ -163,15 +164,15 @@ fi
 
 FIXTURE=$(mktemp -d "${TMPDIR:-/tmp}/self-closeout-fixture.XXXXXX")
 FAKE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/self-closeout-home.XXXXXX")
-EMPTY_PROJECTS="$FIXTURE.empty-projects"
-CODEX_TMP="$FIXTURE.codex"
-trap 'rm -rf "$FAKE_HOME" "$FIXTURE" "$EMPTY_PROJECTS" "$CODEX_TMP" "$FIXTURE.plan" "$FIXTURE.projects" "$FIXTURE.gitrm" "$FIXTURE.gitrm-projects" "$FIXTURE.gitrm-plan"' EXIT
-mkdir -p "$EMPTY_PROJECTS" "$CODEX_TMP" "$FAKE_HOME/.claude" "$FAKE_HOME/Desktop/projects/.claude"
+export CLAUDE_CONFIG_DIR="$FIXTURE.empty-config" CODEX_HOME="$FIXTURE.codex"
+CODEX_TMP="$CODEX_HOME/sessions"
+trap 'rm -rf "$FAKE_HOME" "$FIXTURE" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" "$FIXTURE.plan" "$FIXTURE.projects" "$FIXTURE.gitrm" "$FIXTURE.gitrm-projects" "$FIXTURE.gitrm-plan"' EXIT
+mkdir -p "$CLAUDE_CONFIG_DIR/projects" "$CODEX_TMP" "$FAKE_HOME/.claude" "$FAKE_HOME/Desktop/projects/.claude"
 git -C "$FAKE_HOME/.claude" init -q
 git -C "$FAKE_HOME/Desktop/projects/.claude" init -q
 REAL_FAKE_HOME=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$FAKE_HOME")
 
-SELF_REPOS=$(HOME="$FAKE_HOME" CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLAUDE_CODE_SESSION_ID=contract-test-no-such-session python3 "$SCRIPT" --self-repos 2>/dev/null || true)
+SELF_REPOS=$(HOME="$FAKE_HOME" CLAUDE_CODE_SESSION_ID=contract-test-no-such-session python3 "$SCRIPT" --self-repos 2>/dev/null || true)
 if printf '%s\n' "$SELF_REPOS" | grep -qx "$REAL_FAKE_HOME/.claude" && printf '%s\n' "$SELF_REPOS" | grep -qx "$REAL_FAKE_HOME/Desktop/projects/.claude"; then
   PASS=$((PASS + 1)); printf '  ok   --self-repos 永遠含固定共用 repo\n'
 else
@@ -189,7 +190,7 @@ git -C "$FIXTURE" -c user.email=t@t -c user.name=t commit -q -m base
 printf 'staged\n' > "$FIXTURE/plain.txt"
 git -C "$FIXTURE" add plain.txt
 printf 'worktree\n' > "$FIXTURE/plain.txt"
-JSON=$(CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLOSEOUT_SHARED_REPOS="$FIXTURE" python3 "$SCRIPT" --repo "$FIXTURE" --json 2>/dev/null || echo '{}')
+JSON=$(CLOSEOUT_SHARED_REPOS="$FIXTURE" python3 "$SCRIPT" --repo "$FIXTURE" --json 2>/dev/null || echo '{}')
 if printf '%s' "$JSON" | python3 -c '
 import json,sys
 r=json.load(sys.stdin); rows={d["path"]:d for d in r.get("dirty",[])}
@@ -204,7 +205,7 @@ else
 fi
 
 # 回歸：普通專案 repo 有同名 memory/ 資料夾，不得被當成共用帳本（2026-10-09 REFACTOR 題）
-JSON_PLAIN=$(CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$FIXTURE" --json 2>/dev/null || echo '{}')
+JSON_PLAIN=$(CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$FIXTURE" --json 2>/dev/null || echo '{}')
 if printf '%s' "$JSON_PLAIN" | python3 -c '
 import json,sys
 r=json.load(sys.stdin); rows={d["path"]:d for d in r.get("dirty",[])}
@@ -217,7 +218,7 @@ fi
 
 # 行為測試：--plan 只印摘要，共用白名單落檔、未收只給數字
 PLAN_DIR="$FIXTURE.plan"
-PLAN=$(CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLOSEOUT_SHARED_REPOS="$FIXTURE" python3 "$SCRIPT" --repo "$FIXTURE" --session contract-test-no-such-session --plan "$PLAN_DIR" 2>/dev/null || echo '{}')
+PLAN=$(CLOSEOUT_SHARED_REPOS="$FIXTURE" python3 "$SCRIPT" --repo "$FIXTURE" --session contract-test-no-such-session --plan "$PLAN_DIR" 2>/dev/null || echo '{}')
 if printf '%s' "$PLAN" | python3 -c '
 import json,sys
 p=json.load(sys.stdin)
@@ -247,7 +248,7 @@ cat > "$CODEX_TMP/rollout-rw.jsonl" <<EOF
 {"type":"turn_context","payload":{"sandbox_policy":{"type":"workspace-write"}}}
 {"type":"response_item","payload":{"type":"function_call","name":"exec","arguments":"cat $RW_PATH"}}
 EOF
-JSON_CODEX=$(CLOSEOUT_PROJECTS_DIR="$EMPTY_PROJECTS" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$FIXTURE" --json 2>/dev/null || echo '{}')
+JSON_CODEX=$(CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$FIXTURE" --json 2>/dev/null || echo '{}')
 if printf '%s' "$JSON_CODEX" | python3 -c '
 import json,sys
 r=json.load(sys.stdin); rows={d["path"]:d for d in r.get("dirty",[])}
@@ -260,7 +261,7 @@ else
 fi
 
 # 行為測試：cd <repo> && ... --out <relpath> 可認領為 self_bash_only，且 rg -o 不誤認成寫入者
-PROJ_TMP="$FIXTURE.projects/test-proj"
+PROJ_TMP="$FIXTURE.projects/projects/test-proj"
 mkdir -p "$PROJ_TMP" "$FIXTURE/sub"
 printf 'generated\n' > "$FIXTURE/sub/out.json"
 printf 'unclaimed\n' > "$FIXTURE/sub/rg-only.json"
@@ -271,7 +272,7 @@ EOF
 cat > "$PROJ_TMP/sess-other.jsonl" <<EOF
 {"timestamp":"2099-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cd $REAL_FIXTURE && rg -o sub/rg-only.json README.md > /tmp/unrelated.txt"}}]}}
 EOF
-JSON_OUT=$(CLOSEOUT_PROJECTS_DIR="$FIXTURE.projects" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$FIXTURE" --session sess-self --json 2>/dev/null || echo '{}')
+JSON_OUT=$(CLAUDE_CONFIG_DIR="$FIXTURE.projects" CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$FIXTURE" --session sess-self --json 2>/dev/null || echo '{}')
 if printf '%s' "$JSON_OUT" | python3 -c '
 import json,sys
 r=json.load(sys.stdin); rows={d["path"]:d for d in r.get("dirty",[])}
@@ -286,7 +287,7 @@ fi
 
 # 行為測試：具名成功 git rm / git rm --cached 認領為 staged_deletions 並移出 staged_foreign；dry-run／失敗／-r 遞迴／普通 bash_only 被 staged 仍留在 staged_foreign
 RM_REPO="$FIXTURE.gitrm"
-RM_PROJ="$FIXTURE.gitrm-projects/test-proj"
+RM_PROJ="$FIXTURE.gitrm-projects/projects/test-proj"
 RM_PLAN="$FIXTURE.gitrm-plan"
 mkdir -p "$RM_REPO/dir" "$RM_PROJ"
 git -C "$RM_REPO" init -q
@@ -315,7 +316,7 @@ cat > "$RM_PROJ/sess-rm.jsonl" <<EOF
 {"timestamp":"2099-01-01T00:00:07Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu4","is_error":false,"content":"rm 'dir/rec-del.txt'\n"}]}}
 {"timestamp":"2099-01-01T00:00:08Z","message":{"content":[{"type":"tool_use","id":"tu5","name":"Bash","input":{"command":"cd $REAL_RM_REPO && python3 g.py --out out-staged.txt"}}]}}
 EOF
-PLAN_RM=$(CLOSEOUT_PROJECTS_DIR="$FIXTURE.gitrm-projects" CLOSEOUT_CODEX_SESSIONS="$CODEX_TMP" CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$RM_REPO" --session sess-rm --plan "$RM_PLAN" 2>/dev/null || echo '{}')
+PLAN_RM=$(CLAUDE_CONFIG_DIR="$FIXTURE.gitrm-projects" CLOSEOUT_SHARED_REPOS="$ROOT" python3 "$SCRIPT" --repo "$RM_REPO" --session sess-rm --plan "$RM_PLAN" 2>/dev/null || echo '{}')
 if printf '%s' "$PLAN_RM" | python3 -c '
 import json,sys
 p=json.load(sys.stdin)
@@ -332,9 +333,9 @@ else
   FAIL=$((FAIL + 1)); printf '  FAIL 具名成功 git rm 認領與 staged_foreign 邊界\n'
 fi
 rm -rf "$RM_REPO" "$FIXTURE.gitrm-projects" "$RM_PLAN"
-rm -rf "$EMPTY_PROJECTS"
+rm -rf "$CLAUDE_CONFIG_DIR"
 rm -rf "$FIXTURE.projects"
-rm -rf "$CODEX_TMP"
+rm -rf "$CODEX_HOME"
 rm -rf "$PLAN_DIR"
 rm -rf "$FIXTURE"
 

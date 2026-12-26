@@ -70,7 +70,7 @@ def main():
       return
     stop = load_stop_hook()
     # user_time 給 None：通知回合一定在 assistant 講過話之後，沒有 model 欄就不靠快取補位、直接不注入。
-    if stop.active_model(payload, transcript_model(transcript), None) != stop.OPUS:
+    if stop.active_model(payload, transcript_model(transcript), None) not in stop.OPUS_MODELS:
       return
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": REMINDER}}, ensure_ascii=False))
   except Exception:

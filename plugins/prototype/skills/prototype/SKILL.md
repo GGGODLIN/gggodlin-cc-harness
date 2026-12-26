@@ -3,7 +3,7 @@ name: prototype
 description: Build a throwaway HTML prototype to sanity-check a design question (interactive state/logic or switchable UI variations). Use when exploring state models, trying UI variations, or resolving a wayfinder prototype ticket（做個 prototype／先試做驗證）. Do not use once design is settled or for production features.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/prototype/SKILL.md
-upstream-pinned: 6654f6b
+upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 ---
 
 # Prototype

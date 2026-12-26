@@ -15,7 +15,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-OPUS = "claude-opus-5-5"
+OPUS_MODELS = ("claude-opus-5-5", "claude-opus-5-6")
 HAN = re.compile(r"[㐀-鿿]")
 LATIN = re.compile(r"[A-Za-z]")
 WORDS = re.compile(r"\b[A-Za-z]{2,}\b")
@@ -247,7 +247,7 @@ def main():
           return
       else:
         model = active_model(payload, transcript_model, user_time)
-        if model != OPUS:
+        if model not in OPUS_MODELS:
           if not has_backtick_link:
             log_decision(root, payload, "model:" + (model or "unknown"))
             return
