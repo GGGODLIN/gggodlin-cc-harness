@@ -8,7 +8,7 @@
 
 ## Step 3（Python）：跑 mutmut
 
-在專案的乾淨副本或外派環境跑，不在使用者的工作樹裡跑：mutmut 會在 cwd 建 `mutants/` 目錄與 `pyproject.toml` 設定。執行環境照 SKILL.md Step 3 讀 cloud-sandbox 選路。
+在專案的乾淨副本執行，不在使用者的工作樹裡跑。mutmut 會在 cwd 建 `mutants/` 目錄與 `pyproject.toml` 設定。依讀者的環境政策與資源限制選擇隔離環境，未經授權不外送資料。
 
 ```bash
 python3 -m venv <venv> && <venv>/bin/pip install mutmut==3.8.0 'pytest<9'

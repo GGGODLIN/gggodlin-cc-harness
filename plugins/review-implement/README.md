@@ -22,7 +22,7 @@ claude plugin install review-implement@claude-harness --scope user
 ## 使用方式與需求
 
 - **呼叫入口**：安裝並重開 Claude Code 後，可依情境觸發或呼叫 `/review-implement:review-implement`。
-- **必要條件**：支援 plugin 的 Claude Code、無額外依賴。
+- **必要條件**：支援 plugin 的 Claude Code、Git、可用的 `routed-judge` 與審查模型額度。若未配置，請先依本市集 library/agents/routed-judge.md 設定角色，否則審查不能成立。回報前核對 Git 狀態，未查的前提列為未驗證，不能只憑有提交就判定工作樹乾淨。
 - **授權**：MIT 授權（見本目錄 `LICENSE`）。
 
 ## 停用、重新啟用與移除

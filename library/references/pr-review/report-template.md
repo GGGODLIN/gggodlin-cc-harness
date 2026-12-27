@@ -121,6 +121,9 @@ For each Step 4.2 finding (non-strict-liability selected CC + all selected C4), 
 ## Action Items
 
 All selected findings shown below (refuted ones in「參考用」; never from unselected/cancelled cells).
+
+**分級前先看證據**：若 Step 4 因審查者自寫的重現測試缺證而列「待查證」，即使 HIGH 或多席同意也只列「參考用」與 `action=no-op`。保留原判和缺口，行內留言只寫待查事項，不建議修碼。多目標在送 `reconcile` 前對缺證的各來源同樣處理。其餘 `INCONCLUSIVE` 照原分級。
+
 **Severity calibration**（SSOT = `~/.claude/skills/bitbucket-pr-review/SKILL.md` 6c + 6d；有 `corrected_severity` 時以它作為下列分級門檻判定依據並保留原 severity 與 `severity_reason`，列順序仍依最終建議分組）：
 1. **6c Refactor Intent Gate**：移除／削弱防護類先驗 spec / PR description / commit message 三層意圖並追蹤接手 invariant，結論寫備註。
 2. **6d rules**：6d-1 hedge cap / 6d-3 Must Fix 雙半條件（具體重現路徑＋不修就壞「會出貨的東西」）；lone finding 依 Step 4.3b。
@@ -138,7 +141,7 @@ selected CC HIGH（4.2 非 REFUTED/OUT_OF_SCOPE）、4.1/4.2 PARTIAL、selected 
 ### Nice to Have（可選優化）
 selected MEDIUM / LOW。
 
-### 參考用（REFUTED 或 OUT_OF_SCOPE）
+### 參考用（REFUTED、OUT_OF_SCOPE 或自寫重現測試待查證）
 保留對偶來源（4.1 CC 驗 Codex / 4.2 Codex 驗 CC），呈現雙方證據交使用者自判（不寫成「CC 錯了」）。
 
 ## 審查工具比較

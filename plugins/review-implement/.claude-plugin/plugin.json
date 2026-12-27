@@ -1,6 +1,6 @@
 {
   "name": "review-implement",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Use after a spec-backed implementation reaches closeout and before shipping when a post-implementation scope or YAGNI review is needed, or when the user explicitly invokes `/review-implement`. Do not use for pre-implementation spec review, correctness code review, or code repair; use `review-spec`, `/code-review`, or `implement` instead.",
   "author": {
     "name": "Harness maintainers"

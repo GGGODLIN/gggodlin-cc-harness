@@ -1,6 +1,6 @@
 {
   "name": "gpt-convergence-reminder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "這支 hook 在 GPT 主對話開始時提醒模型控制改動範圍，避免重複驗證。",
   "author": {
     "name": "Harness maintainers"

@@ -130,7 +130,7 @@ for pattern in 'HC_TERMINAL_ID' 'HERDR_PANE_ID' 'HERDR_WORKSPACE_ID'; do
   require_text "$routing" "$pattern"
 done
 require_text "$routing" '🔌 接線點：終端後端 — 見 WIRING.md'
-terminal=$(sed -n '/^## 終端後端$/,/^## /p' "$ROOT/WIRING.md")
+terminal=$(sed -n '/^## 終端後端$/,/^## /p' "$ROOT/../WIRING.md")
 require_text "$terminal" '開新的 worker pane 並在其中啟動 agent、往指定 pane 送文字、讀 pane 狀態'
 require_text "$terminal" '用環境變數（例如 pane ID 與 workspace ID）告訴目前的 session 它跑在哪個 pane'
 for pattern in 'claude -p' 'codex exec' 'launcher 加 `-p`' '不照貼顧問給的 headless 指令' '不自寫啟動器' 'config/second-opinion-seats.json' '該席目前不可用' '不自動拉起 Herdr server' "$headless_named" "$headless_warn" "$headless_not_named" "$unmigrated"; do

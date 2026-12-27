@@ -21,8 +21,9 @@ claude plugin install tool-upgrade-guard@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Python 3。
+- **必要條件**：支援 plugin 的 Claude Code、Python 3。啟用前依包內 examples/tool-upgrade-notes/tool-upgrade-notes.json 自備共用清單，存到 `~/.claude/references/tool-upgrade-notes.json` 或用 `TOOL_UPGRADE_NOTES` 指定位置。清單缺失或無效會拒絕已辨識的升級。範例不含你的工具，請合併到原清單並自備釘版來源。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

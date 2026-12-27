@@ -21,6 +21,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "entry=\"${CLAUDE_PLUGIN_ROOT}/hooks/api-error-auto-continue.py\"\nreadable() { [ -f \"$1\" ] && [ -r \"$1\" ] && [ -s \"$1\" ] && [ ! -L \"$1\" ]; }\navailable() { file=$(command -v -- \"$1\" 2>/dev/null) && [ -f \"$file\" ] && [ -x \"$file\" ]; }\nmissing=''\nfor tool in python3; do\n  available \"$tool\" || missing=\"${missing:+$missing、}$tool\"\ndone\nif ! readable \"$entry\"; then\n  printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：入口檔缺失或權限不足，無法啟動。請重新安裝本包。\"}'\nelif [ -n \"$missing\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：缺少：'\"$missing\"'。無法確認「遇暫時性 API 錯誤中斷回合時自動觸發有限次數的安全續接」可用。請安裝缺件，核對指定位置或 PATH 後重開。\"}'\nelse\n  if [ \"${CC_AUTO_CONTINUE-}\" = 0 ] || [ -e \"${CC_AUTO_CONTINUE_STATE_DIR:-$HOME/.claude/state/api-error-auto-continue}/DISABLED\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：已停用自動續接。請核對 CC_AUTO_CONTINUE 和 DISABLED 設定。\"}'\nelif [ -n \"${HC_TERMINAL_ID-}\" ]; then\n  if ! available \"${HC_BIN_PATH:-hc}\"; then\n    printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：缺少 hc，不會自動續接。請安裝 Herdr Core 並確認 HC_BIN_PATH 或 PATH。\"}'\n  elif [ \"${CLAUDE_CODE_DISABLE_TERMINAL_TITLE-}\" = 1 ]; then\n    printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：待確認：請用 hc get 核對終端是否回報 claude-code。若無狀態就不能續接，請取消 CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 後重啟。\"}'\n  else\n    data=\"${HERDR_APP_DATA_DIR:-$HOME/.config/herdr-app/data}\"\n    case \"$HC_TERMINAL_ID\" in\n      *[!A-Za-z0-9_-]*) printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：待確認：請依安裝頁核對終端識別與 session 對照，無法辨識時不會續接。\"}' ;;\n      *)\n        if ! readable \"$data/cc-status/$HC_TERMINAL_ID.json\" && ! readable \"$data/cc-controls/$HC_TERMINAL_ID.json\"; then\n          printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：待確認：啟動時未見終端對照。若一直缺少就不會自動續接。請讓 statusLine 將 session_id 更新到 cc-status/<終端識別>.json，詳見安裝頁。\"}'\n        else\n          printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：待確認：已見對照檔。請用 hc get 核對 claude-code，並確認檔案指向同一個互動 session，否則不會續接。\"}'\n        fi ;;\n    esac\n  fi\nelif [ \"${HERDR_ENV-}\" = 1 ] && [ -n \"${HERDR_PANE_ID-}\" ]; then\n  if available \"${HERDR_BIN_PATH:-herdr}\"; then\n    printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：待確認：舊版 Herdr 請用 herdr agent get \\\"$HERDR_PANE_ID\\\" 核對 result.agent。agent_session.value 須與目前互動對話的 session_id 相同，agent_status 須為 idle 或 done，否則不會續接。\"}'\n  else\n    printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：缺少 herdr，不會自動續接。請安裝舊版指令並確認 HERDR_BIN_PATH 或 PATH。\"}'\n  fi\nelse\n  printf '%s\\n' '{\"systemMessage\":\"[api-error-auto-continue] 自檢：缺少 Herdr 終端身分，不會自動續接。請從 Herdr 終端開啟互動對話，依安裝頁核對 session。\"}'\nfi\nfi",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

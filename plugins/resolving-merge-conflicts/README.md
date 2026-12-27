@@ -22,7 +22,7 @@ claude plugin install resolving-merge-conflicts@claude-harness --scope user
 ## 使用方式與需求
 
 - **呼叫入口**：安裝並重開 Claude Code 後，可依情境觸發或呼叫 `/resolving-merge-conflicts:resolving-merge-conflicts`。
-- **必要條件**：支援 plugin 的 Claude Code、Git。
+- **必要條件**：支援 plugin 的 Claude Code、Git、Python 3.11 以上。先執行 `python3 -c 'import tomllib'`，若缺少模組，請改用含 tomllib 的 Python 3.11 以上版本，否則無法建立合併複查材料。
 - **授權**：保留上游 MIT 授權條款（見本目錄 `LICENSE`）。
 
 ## 停用、重新啟用與移除

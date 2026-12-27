@@ -15,7 +15,7 @@ upstream-pinned: 6654f6b
 
 0. **Requirements gate — to-spec synthesizes, it never discovers.** 確認對話已有使用者實質決策與範圍答案；若仍模糊，停下改跑訪談（決策樹深或回覆猶豫時提議 `/grill-me`）。若未決項超出單場可收斂且多項須先查證／試做／配權限，提議 `/wayfinder`（附一句成本提醒：畫圖約耗一整場訪談）；明確同意才 invoke `wayfinder` 並停下。未決收斂完續進 Step 0a。
 
-0a. **Sharpen offer（Step 1 前，僅未讀一手材料時）**：若本 session 已實讀目標程式碼／外部 API 文件、已跑 `/sharpen` 或使用者已答過此題，說明命中條件後跳過直進 Step 1；否則僅問一句（預設推薦跑）：「要不要先跑 /sharpen（唯讀查到底，再帶發現回來對齊）？我推薦跑，因為〈一句指出尚未實查的第一手程式碼或 API 材料〉。」同意則 invoke `Skill(sharpen)` 並將其發現回帶 Step 0 檢查；拒絕則進 Step 1。
+0a. **Sharpen offer（Step 1 前，僅未讀一手材料時）**：若本 session 已實讀目標程式碼／外部 API 文件、已跑 `/sharpen` 或使用者已答過此題，說明命中條件後跳過直進 Step 1；否則先核對可用的 skill。未安裝時，提問時明說無法直接查核，可另裝 `sharpen@claude-harness` 並重開 Claude Code，或拒絕查核繼續整理規格；不代裝、不代選。僅問一句（預設推薦跑）：「要不要先跑 /sharpen（唯讀查到底，再帶發現回來對齊）？我推薦跑，因為〈一句指出尚未實查的第一手程式碼或 API 材料〉。」同意且已接線才呼叫 `Skill(sharpen:sharpen)`（自備同名 skill 則用其實際入口） 並將其發現回帶 Step 0 檢查；拒絕則進 Step 1。
 
 1. 必要時先查 repo 確認受影響模組與現有邊界，全程沿用領域詞彙與相關 ADR。如果這次有實質改動（只改字、排版或不改行為的整理除外），就在第 2 步前讀[決策回查](references/decision-revalidation.md)，把已查實的影響併入原討論，交接與送審依該指引分開。
 
@@ -23,7 +23,7 @@ upstream-pinned: 6654f6b
 
 2a. **ADR authoring gate — after requirements and test seams are confirmed, before drafting or landing.** Inspect each confirmed decision against the three ADR-FORMAT conditions: hard-to-reverse, surprising without context, and real trade-off. Only decisions with all three true enter one candidate decision set; if non-empty, make exactly one `domain-modeling` invoke for ADR authoring passing the complete candidate decision set with context, alternatives, and consequences (not once per decision). If any condition is false for a decision, omit only that decision and do not let it suppress other qualifying decisions; if none qualify, make zero invokes. This gate does not execute `check-decisions`; landing still follows `openspec validate`. Done when: every decision has a three-condition result, the candidate set is handed off once or empty, and the flow continues to step 3.
 
-3. Draft the spec using `<spec-template>` below. Every User Story and Implementation Decision MUST carry a provenance tag（`[inferred]` 在 yagni 審查負舉證責任，編造引文算 finding）。寫 Testing Decisions 時逐條帶入步驟 2 的選擇，若此時才辨認出規則就先依同一配方選法。權限與跨端契約不因不是純函式而略過。已核准的條件式性質測試（`P1..Pn`）保留原編號、適用域及義務。對四類純函式（多步狀態機／聯鎖轉換、守恆算帳不變量、編解碼 round-trip、冪等／順序無關合併），只有該規則在該適用域選用性質測試時才新增 `P1..Pn`；已選其他方法或不適用的，不因模組形狀再加一套。若有條件式 PBT，就在寫 `## Testing Decisions` 前讀 [tests.md](/library/skills/tdd/tests.md)「Conditional Property-Based Testing (PBT)」，列明各條的輸入域與獨立 Oracle 邊界（衍生新產品承諾則退回補來源標記；一般 CRUD／UI 省略）。續進 Step 3a。
+3. Draft the spec using `<spec-template>` below. Every User Story and Implementation Decision MUST carry a provenance tag（`[inferred]` 在 yagni 審查負舉證責任，編造引文算 finding）。寫 Testing Decisions 時逐條帶入步驟 2 的選擇，若此時才辨認出規則就先依同一配方選法。權限與跨端契約不因不是純函式而略過。已核准的條件式性質測試（`P1..Pn`）保留原編號、適用域及義務。對四類純函式（多步狀態機／聯鎖轉換、守恆算帳不變量、編解碼 round-trip、冪等／順序無關合併），只有該規則在該適用域選用性質測試時才新增 `P1..Pn`；已選其他方法或不適用的，不因模組形狀再加一套。若有條件式 PBT，就在寫 `## Testing Decisions` 前讀 [tests.md](references/tests.md)「Conditional Property-Based Testing (PBT)」，列明各條的輸入域與獨立 Oracle 邊界（衍生新產品承諾則退回補來源標記；一般 CRUD／UI 省略）。續進 Step 3a。
 
 3a. **Behavior completeness pass**：只補該功能實際會遇到的非正常路徑行為並折入 User Stories 或 Implementation Decisions（保留來源標記），不加空標題或行為矩陣。Then continue to step 3b.
 
@@ -40,7 +40,7 @@ upstream-pinned: 6654f6b
 ## Implementation Decisions
 每條尾附必填 `{{source-tag}}`。**Do NOT include specific implementation file paths or code snippets**（極易過時；唯一例外：prototype 產出比散文精確的決策片段如 state machine／schema 可精簡內嵌並標註來源）。
 ## Testing Decisions
-公開行為測試原則、受測模組、既有測試先例；有不變量時逐條列出規則來源、適用域、方法和選擇來源，依步驟 3 在對應規則下列適用的 Conditional PBT 規格（[tests.md](/library/skills/tdd/tests.md)）。
+公開行為測試原則、受測模組、既有測試先例；有不變量時逐條列出規則來源、適用域、方法和選擇來源，依步驟 3 在對應規則下列適用的 Conditional PBT 規格（[tests.md](references/tests.md)）。
 ## Out of Scope
 明確列出本次規格排除的範圍邊界（不可省略）。
 ## Further Notes

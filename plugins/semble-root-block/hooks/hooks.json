@@ -12,6 +12,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "entry=\"${CLAUDE_PLUGIN_ROOT}/hooks/semble-root-block.py\"\nreadable() { [ -f \"$1\" ] && [ -r \"$1\" ] && [ -s \"$1\" ] && [ ! -L \"$1\" ]; }\navailable() { file=$(command -v -- \"$1\" 2>/dev/null) && [ -f \"$file\" ] && [ -x \"$file\" ]; }\nmissing=''\nfor tool in /usr/bin/python3; do\n  available \"$tool\" || missing=\"${missing:+$missing、}$tool\"\ndone\nif ! readable \"$entry\"; then\n  printf '%s\\n' '{\"systemMessage\":\"[semble-root-block] 自檢：入口檔缺失或權限不足，無法啟動。請重新安裝本包。\"}'\nelif [ -n \"$missing\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[semble-root-block] 自檢：缺少：'\"$missing\"'。無法確認「阻擋程式碼搜尋 MCP 直接對家目錄或多 repo 聚合根目錄掃描」可用。請安裝缺件，核對指定位置或 PATH 後重開。\"}'\nelse\n  printf '%s\\n' '{\"systemMessage\":\"[semble-root-block] 自檢：待確認：請在 MCP 工具中核對 mcp__semble__search 或 mcp__semble__find_related。須以 semble 名稱接入，其他名稱及 CLI 不受保護。\"}'\nfi",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

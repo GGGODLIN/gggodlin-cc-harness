@@ -21,8 +21,9 @@ claude plugin install gpt-convergence-reminder@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Bash、jq。
+- **必要條件**：支援 plugin 的 Claude Code、Bash、jq。先執行 `jq --version`，若找不到指令請先安裝 jq 並確認 PATH，否則 session 仍能啟動，但不會顯示提醒。只處理 GPT 主對話。若啟動事件沒有模型名，依序查對話紀錄、模型快取與 `CC_VENDOR`；請確認啟動器提供正確的後端名稱，辨識不到 GPT 就不提醒。非 Astra 的 GPT 還會讀 `~/.codex/AGENTS.md` 或 `GPT_CONVERGENCE_POLICY` 指定檔，啟用前請核對共用規則段落可交給模型。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

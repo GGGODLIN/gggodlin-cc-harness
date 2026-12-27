@@ -1,6 +1,6 @@
 {
   "name": "repeat-verify-reminder",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "程式沒改就把同一個驗證指令再跑一次，不會產生新證據；這支 hook 在偵測到一字不差的重跑時提醒換驗證角度。",
   "author": {
     "name": "Harness maintainers"

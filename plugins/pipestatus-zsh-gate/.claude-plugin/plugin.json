@@ -1,6 +1,6 @@
 {
   "name": "pipestatus-zsh-gate",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "為了避免測試失敗卻只看到 `tail` 成功，這個 hook 在 Bash 工具執行前，攔下幾種會掩蓋測試退出碼的寫法。",
   "author": {
     "name": "Harness maintainers"

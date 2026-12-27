@@ -10,7 +10,7 @@ upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
 
 # Test-Driven Development
 
-適用條件與 description 相同：本批 implement 已明確選 `tdd` 且有 required 測試，或使用者在非回歸收尾批次外明確要求 test-first／red-green／先寫測試。保留 model-callable 與 implement → Skill(tdd) 接線及手動入口；此為選用條件，非 runtime 安全鎖。
+適用條件與 description 相同：本批 implement 已明確選 `tdd` 且有 required 測試，或使用者在非回歸收尾批次外明確要求 test-first／red-green／先寫測試。保留 model-callable 與 implement → Skill(tdd:tdd) 接線及手動入口；此為選用條件，非 runtime 安全鎖。
 
 若本批選 `regression-closeout`（含收尾補測），回到所選配方、不套用本 TDD 迴圈；[tests.md](tests.md) 與 [mocking.md](mocking.md) 可獨立讀，不因此載入本 skill（已載入正文不卸載、不聲稱清空 context）。
 

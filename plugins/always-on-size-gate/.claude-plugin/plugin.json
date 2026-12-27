@@ -1,6 +1,6 @@
 {
   "name": "always-on-size-gate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "修改常駐規則檔時，若檔案變大且超過單檔或合計上限，就提示先精簡內容或移出細節。等長或縮短不受上限阻擋。",
   "author": {
     "name": "Harness maintainers"

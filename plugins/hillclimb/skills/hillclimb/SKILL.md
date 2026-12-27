@@ -14,7 +14,7 @@ Sustained, scientific single-variable optimization against a frozen measurement 
 
 ## Invocation and Trigger
 
-- **Invocation capability**: Model-callable via `Skill(hillclimb)` and user-invocable via `/hillclimb`. Inbound pointers from `debugging` and `implement` route here when a one-off performance task turns into multi-round metric climbing.
+- **Invocation capability**: Model-callable via `Skill(hillclimb:hillclimb)` and user-invocable via `/hillclimb`. Inbound pointers from `debugging` and `implement` route here when a one-off performance task turns into multi-round metric climbing.
 - **Trigger condition**: Authoring guidance — choose this skill when there is a quantifiable metric, a repeatable test corpus or workload, and the goal requires trying multiple sequential hypotheses to improve the number.
 
 ## Process

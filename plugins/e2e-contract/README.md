@@ -22,7 +22,7 @@ claude plugin install e2e-contract@claude-harness --scope user
 ## 使用方式與需求
 
 - **呼叫入口**：安裝並重開 Claude Code 後，可依情境觸發或呼叫 `/e2e-contract:e2e-contract`。
-- **必要條件**：支援 plugin 的 Claude Code、無額外依賴。
+- **必要條件**：支援 plugin 的 Claude Code、契約回歸需可測的應用程式。Playwright 路線需專案測試環境。TesterArmy 未接線時不可用，須自備服務與相容的 `e2e-tester-army` skill，不自動改選。依讀者的環境政策與資源限制選擇執行位置，實跑前確認測試目標、資料去向和操作授權。若有缺口，先說明補法並暫停，未經授權不外送資料。
 - **授權**：MIT 授權（見本目錄 `LICENSE`）。
 
 ## 停用、重新啟用與移除

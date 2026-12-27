@@ -35,7 +35,7 @@ bandit -r .                                # Security scan
 pytest <≤3 related test files> --cov=app --cov-report=term-missing # Coverage for the changed area
 ```
 
-On M5 the heavy-task gate denies the full suite and more than three listed test files; report that the full suite still needs to run instead of running it, so main can offload it through `cloud-sandbox`.
+Follow the reader's resource policy and execution permissions. If the full suite cannot run within those limits, report which tests remain unrun and why so the main session can arrange an approved environment. Do not transfer data without authorization.
 
 ## Review Output Format
 

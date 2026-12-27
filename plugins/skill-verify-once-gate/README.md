@@ -21,8 +21,9 @@ claude plugin install skill-verify-once-gate@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Python 3。
+- **必要條件**：支援 plugin 的 Claude Code、Python 3。須另行設定 `skill-verify-auditor` 角色（可參考 `library/agents/skill-verify-auditor.md`），派工時在 `description` 放一個 `skill-verify:<skill>` 標記，將 `<skill>` 換成實際名稱。只裝此包不會啟動稽核，其他角色不受這項次數限制。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

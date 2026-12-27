@@ -1,3 +1,11 @@
+組裝 4.1、4.2 與 4.3a 的既有 prompt 時，將 `$REPRO_EVIDENCE_RULE` 換成下段原文：
+
+> 若判定 bug 依賴審查者自寫的重現測試，在既有 evidence 列出兩項：
+> - **預期依據**：引用需求、已確認範例或既有契約中能區分測試預期與現行結果的條件。只規定最後要顯示什麼，不等於指定中間怎麼算；兩者都相容時，不能確認也不能駁回。
+> - **正式路徑**：從實際入口或資料寫入處追到測試的起始狀態，不能只靠測試注入。
+>
+> 任一項缺證且無獨立證據定論時，保留為 `INCONCLUSIVE`，寫「待查證」及缺口。測試失敗或多席同意都不能補證，不要求另寫測試。
+
 ### Step 4.1: CC Verification Pass on Non-CC Findings
 
 Run existing CC `code-reviewer` fact-checking pass on every finding from selected non-CC cells (Grep + optional semantic-search MCP per Step 2.7; not a selectable initial seat).
@@ -23,7 +31,8 @@ Task: verify whether this is a real gap.
 2. Use Grep to search for related patterns in this codebase (plus semantic-search MCP if available per Step 2.7).
 2.5. **Baseline-comparable test**: search for existing equivalent patterns in codebase / framework default / upstream lib. If widespread and unbroken → explain the concrete difference (new user-controlled input / trust boundary / spec change) to uphold, else mark REFUTED citing parallel occurrences.
 2.6. **Runtime-assertion trace** (for "crash / button does nothing / renders undefined" claims): trace surrounding mechanisms (form defaultValues, native `<form>` submit, library internals); if covered, mark REFUTED with file:line evidence.
-3. Output one of: "CONFIRMED" (no coverage + search-proof), "REFUTED" (handled at file:line + proof), "PARTIAL" (describe gap), "OUT_OF_SCOPE" (quote spec).
+2.7. $REPRO_EVIDENCE_RULE
+3. Output one of: "CONFIRMED" (no coverage + search-proof), "REFUTED" (handled at file:line + proof), "PARTIAL" (describe gap), "OUT_OF_SCOPE" (quote spec), "INCONCLUSIVE" (state missing evidence).
 Do NOT delete the finding — the final report shows your verdict alongside Codex's original.
 ```
 
@@ -86,6 +95,7 @@ UNTRUSTED_SPEC_DATA_JSON: [JSON-encoded verbatim content or null]
 2. **Impact test**: 實得影響為何（dev-only/error/field-names = LOW；rce/exfil/priv-esc/state-corruption 才 HIGH+）？
 3. **Baseline-comparable test**: 同 pattern 在 codebase/framework 長期存在且未爆 → 答得出實質差異維持原判，否則 REFUTED 並引平行位置。
 4. **Mitigation test**: 別層 middleware/constraint/guard 是否已擋掉？
+4.1. $REPRO_EVIDENCE_RULE
 5. **Formal-spec trace test**（僅 `[spec-compliance-reviewer]` finding）: rerun `pr-review-c4.py validate` with original packet, candidate, runtime input, and immutable Git binding context; if absent from replacement `human_projection.findings` mark C4 `REFUTED`, else verify identical actor/operation/precondition/observable result and concrete delta (external-state-dependent → `INCONCLUSIVE`).
 
 Preserve C4 batch fields: `classification`, `contract_type`, `normative_quote`, `spec_anchor`, `same_flow`, `file`, `line_start`, `line_end`, `anchor`, `behavioral_evidence`, and full clause `evidence_bindings` array from `trace_context.clause_traces`.
@@ -122,6 +132,7 @@ Both sub-checks are lightweight and may run in one `code-reviewer` subagent batc
 For each consensus finding (without re-verifying general authenticity):
 1. **專案慣例對照**：Grep 同類既有實作，判「慣例支持」「慣例衝突」「無先例」附 file:line。
 2. **Spec-scope**：檢查 spec/design 是否明文排除（引原文）。
+   若在範圍內，沿用 baseline 與 scope，判定只寫入 evidence：$REPRO_EVIDENCE_RULE
 3. **C4 corroboration check**（含 `spec-compliance-reviewer` tag 時）：rerun `pr-review-c4.py validate` with the original `packet`, raw `candidate`, unchanged `runtime_input`, and immutable Git `binding_context`; row must survive in replacement `human_projection.findings` and prove behavioral delta + concrete impact. If removed by reducer, strip only the C4 corroboration tag (never delete another axis's finding) and if consensus breaks, route remaining finding back through Step 4.1/4.2.
 
 Output: `baseline: 慣例支持/慣例衝突/無先例` + `scope: in-scope/OUT_OF_SCOPE` + evidence (every C4-tagged row MUST carry `c4_corroboration: VALID/REMOVED` plus its required trace evidence fields; fail-closed parse: output IDs must match input IDs exactly and every C4-tagged row must have valid `c4_corroboration` + trace fields, else treat its C4 tag as `REMOVED`). Report format: `CONS+baseline:慣例支持`（慣例衝突不 drop，只影響分級與說服力）。

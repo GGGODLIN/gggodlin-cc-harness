@@ -6,7 +6,7 @@
   guard.py mode [observe|kill|off]
   guard.py status
 
-observe (the default) never kills; it asks the agent to stop its own program. Switching to kill is the user's call.
+observe (the default) records what would be stopped, but never kills. Switching to kill is the user's call.
 Threat model: an honest agent whose test ran away, not one that hides. Does not promise: catching a program an
 agent hid by dropping its environment, parent, process group and scratch path before the first scan that sees it,
 nor many small programs that are only large in total.
@@ -17,9 +17,11 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import logging
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 from collections import Counter
@@ -46,6 +48,7 @@ def limit(name: str, fallback: int) -> int:
 LIMIT = limit("MEM_GUARD_LIMIT_GB", default_limits(RAM)[0])
 REPEAT_LIMIT = limit("MEM_GUARD_REPEAT_GB", default_limits(RAM)[1])
 EVERY = 10
+MAX_SAMPLE_GAP = 3 * EVERY
 DAY = 86400
 MODES = ("observe", "kill", "off")
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -53,7 +56,7 @@ SCRATCH = re.compile(r"/tmp/claude-\d+/s/(\d+)(?:/|$)")
 SESSION_PATH = re.compile(rf"/tmp/claude-\d+/[^/\s]+/({UUID})(?:/|$)")
 # Programs that are large on purpose. Matched on the executable and the first arguments only.
 LARGE_ON_PURPOSE = re.compile(
-  r"ollama|llama[-_.]|mlx[-_.]|\bmlx\b|lm[ -]?studio|vllm|comfyui|whisper|Virtualization|qemu|\bvfkit\b|krunkit|docker|colima|limactl", re.I)
+  r"ollama|llama[-_.]|mlx[-_.]|\bmlx\b|lm[ -]?studio|vllm|comfyui|whisper|Virtualization|qemu|\bvfkit\b|krunkit|docker|colima|limactl", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -74,7 +77,7 @@ def program(args: list[str]) -> str:
   """What was run: the script when an interpreter runs one, else the executable."""
   if not args:
     return "?"
-  if re.match(r"(python|node|bun|deno|ruby|perl|bash|zsh|sh)[\d.]*$", os.path.basename(args[0]), re.I):
+  if re.match(r"(python|node|bun|deno|ruby|perl|bash|zsh|sh)[\d.]*$", os.path.basename(args[0]), re.IGNORECASE):
     for i, arg in enumerate(args[1:], 1):
       if arg == "-m" and i + 1 < len(args):
         return f"-m {args[i + 1]}"
@@ -155,25 +158,28 @@ def mode() -> str:
 
 def log(row: dict) -> None:
   STATE.mkdir(parents=True, exist_ok=True)
-  with (STATE / "incidents.jsonl").open("a") as handle:
+  # A redirected or blocking log must not write elsewhere or stall a scan.
+  flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+  with os.fdopen(os.open(STATE / "incidents.jsonl", flags, 0o600), "a", encoding="utf-8") as handle:
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+      raise OSError("unsafe mem-guard incident log")
     handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def notice(name: str, found: list[dict], killed: bool, nth: int, known: bool) -> str:
+def notice(name: str, found: list[dict], killed: bool, nth: int, known: bool, action: str) -> str:
   peak = max(f["gb"] for f in found)
   pids = "、".join(str(f["pid"]) for f in found)
-  lines = [f"[mem-guard] 你這個 session 開的程式失控，{'已被終止' if killed else '還在跑'}。"
-           if known else f"[mem-guard] 有一支 AI 開的程式失控{'，已終止' if killed else '，還在跑'}，查不到是哪個 session。不是你或你的 subagent 開的就忽略。",
-           f"程式：{name}（PID {pids}），{len(found)} 個程序，最大一個佔 {peak:.0f} GB 記憶體。",
-           f"完整指令：{found[0]['command']}"]
+  lines = [f"[mem-guard] {action}",
+           f"程式：{name}（PID {pids}），最大 {peak:.2f} GiB。這台有 {RAM / GB:.0f} GiB 記憶體。"]
+  if not known:
+    lines.append("查不到是哪個 session。不是你或你的 subagent 開的就忽略。")
+  lines.append(f"指令：{found[0]['command']}")
   if killed:
-    lines.append("它是被 mem-guard 用 SIGKILL 終止的，不是測試自己失敗，也不是環境偶發。")
-  else:
-    lines.append(f"現在就做：確認這幾個 PID 是你開的，然後 kill -9 {' '.join(str(f['pid']) for f in found)}。這台有 {RAM / GB:.0f} GB 記憶體，放著會讓整台電腦卡死。")
-  lines.append("不要原樣重跑：同一份程式會再次失控。先找出為什麼停不下來（多半是迴圈不再前進）。變異測試就把那個變異記成「逾時／超標」並跳過。")
-  lines.append("要再跑同類測試，每次執行都包 `memcap --gb 2 --sec 60 -- <指令>`：超標會連子程序一起收掉，只設 timeout 收不到孫程序。")
+    lines.append("這是 mem-guard 送出的 SIGKILL，不是測試自己失敗。不要原樣重跑，先查原因並回報。")
+    lines.append("需要重試時，依工作量設定 memcap 的記憶體與時間上限。")
   if nth > 1:
-    lines.append(f"這支程式在你收到通知後又失控，已是第 {nth} 次。停止再試，把狀況回報給使用者或派你工作的 agent。")
+    lines.append(f"收到通知後同名程式再次達到提醒門檻，第 {nth} 次。請核對工作內容。")
   lines.append("如果是你派出去的 subagent 或 worker 開的，把這段轉告它。")
   return "\n".join(lines)
 
@@ -213,10 +219,35 @@ def tell_user(text: str) -> str:
   return send(text) if send else "off"
 
 
+def notify(send, *args) -> str:
+  try:
+    return send(*args)
+  except Exception as error:
+    # Optional channels can raise arbitrary exceptions containing private endpoints.
+    logging.getLogger(__name__).exception("Notification failed: %s", type(error).__name__, exc_info=False)
+    return f"error:{type(error).__name__}"
+
+
+def continuous(previous: tuple[float, float], now: tuple[float, float]) -> bool:
+  # Darwin uptime excludes sleep. Allow one second of clock skew, not a suspend or a long blocked scan.
+  elapsed = now[0] - previous[0]
+  awake = now[1] - previous[1]
+  return 0 <= elapsed <= MAX_SAMPLE_GAP and abs(elapsed - awake) <= 1
+
+
+def clocks() -> tuple[float, float]:
+  return time.time(), time.clock_gettime(time.CLOCK_UPTIME_RAW)
+
+
 class Guard:
   def __init__(self) -> None:
     self.owners = Owners()
     self.told: dict[tuple[int, float], int] = {}
+    self.samples: dict[tuple[int, float], tuple[int, ...]] = {}
+    self.candidates: set[tuple[int, float]] = set()
+    self.window: list[tuple[tuple[float, float], str]] = []
+    self.following: dict[tuple[int, float], tuple[str, int]] = {}
+    self.last_miss: dict[str, int] = {}
     self.history: list[dict] = [r for r in read_json(STATE / "recent.json", []) if time.time() - r["at"] < DAY]
 
   def before(self, owner: Owner, name: str, started: float) -> int:
@@ -231,63 +262,172 @@ class Guard:
     seen = STATE / "notices" / row["who"] / f"{row['ident']}.seen"
     return min((mark.stat().st_mtime for mark in seen.glob("*")), default=float("inf"))
 
+  def recheck(self, p: procs.Proc, size: int, current: str, item: dict) -> str:
+    rows = procs.table()
+    root = rows.get(p.pid)
+    if not root or root.key != p.key:
+      self.samples.pop(p.key, None)
+      return "identity_changed"
+    checked = procs.footprint(p.pid)
+    item["checked_gib"] = checked / GB if checked else None
+    if checked < size:
+      # A subsequent rise must not bridge a drop seen between regular scans.
+      self.samples.pop(p.key, None)
+      return "footprint_dropped" if checked else "footprint_unknown"
+    if mode() != current:
+      return "mode_changed"
+    item["checked_pressure"] = procs.pressure()
+    if item["checked_pressure"] != "critical":
+      return "pressure_unknown" if item["checked_pressure"] == "unknown" else "pressure_recovered"
+    if not continuous(self.window[-1][0], clocks()):
+      self.samples.pop(p.key, None)
+      return "stale_sample"
+    if current == "kill":
+      item["killed"] = procs.kill(root)
+      if item["killed"]:
+        for pid in procs.descendants({root.pid}, rows) - {root.pid}:
+          procs.kill(rows[pid])
+    return "eligible"
+
   def scan(self) -> list[dict]:
+    current = mode()
+    previous, self.samples = self.samples, {}
+    flagged, self.candidates = self.candidates, set()
+    if current == "off":
+      self.told.clear()
+      self.window.clear()
+      self.following.clear()
+      self.last_miss.clear()
+      return []
     rows = procs.table()
     self.owners.update(rows)
-    self.told = {k: v for k, v in self.told.items() if k in {p.key for p in rows.values()}}
-    current = mode()
-    if current == "off":
-      return []
-    groups: dict[tuple[Owner, str], list[dict]] = {}
+    stamp, pressure = clocks(), procs.pressure()
+    at = stamp[0]
+    gap = bool(self.window) and not continuous(self.window[-1][0], stamp)
+    if gap:
+      previous.clear()
+      flagged.clear()
+      self.window.clear()
+      self.last_miss.clear()
+    self.window = self.window[-2:] + [(stamp, pressure)]
+    sizes = {p.key: procs.footprint(p.pid) for p in rows.values()}
+    self.told = {k: v for k, v in self.told.items() if k in sizes}
+    groups: dict[tuple[Owner, str, bool], list[dict]] = {}
+    misses = Counter()
     for p in rows.values():
-      size = procs.footprint(p.pid)
+      size = sizes[p.key]
       if size < min(LIMIT, REPEAT_LIMIT):
         continue
       args, _ = procs.args_env(p.pid)
-      if harness(args) or LARGE_ON_PURPOSE.search(" ".join(args[:3])):
+      if not args or harness(args) or LARGE_ON_PURPOSE.search(" ".join(args[:3])):
+        if size >= LIMIT:
+          misses["excluded" if args else "args_unknown"] += 1
         continue
       owner, name = self.owners.by_proc.get(p.key, Owner()), program(args)
       cap = REPEAT_LIMIT if self.before(owner, name, p.start) else LIMIT
-      # After the first word, speak again only each time it doubles.
-      if size < max(cap, 2 * self.told.get(p.key, 0)):
+      samples = previous.get(p.key, ())[-2:] + (size,)
+      candidate = False
+      if size >= LIMIT:
+        self.samples[p.key] = samples
+        if owner.kind not in ("claude", "codex", "pi"):
+          misses["owner_unconfirmed"] += 1
+        elif len(samples) < 3:
+          misses["sample_gap" if gap else "too_few_samples"] += 1
+        elif not samples[0] < samples[1] < samples[2]:
+          misses["not_increasing"] += 1
+        else:
+          candidate = pressure == "critical"
+      if not candidate and size < max(cap, 2 * self.told.get(p.key, 0)):
         continue
-      groups.setdefault((owner, name), []).append(
-        {"proc": p, "pid": p.pid, "gb": size / GB, "size": size, "command": shlex.join(args)[:300]})
-    return [self.report(owner, name, found, current) for (owner, name), found in groups.items()]
+      window = self.window[-len(samples):]
+      item = {"pid": p.pid, "started": p.start, "gb": size / GB, "command": shlex.join(args)[:300],
+              "samples_gib": [n / GB for n in samples], "sample_times": [t[0] for t, _ in window],
+              "sample_pressures": [level for _, level in window], "would_kill": False, "killed": False}
+      if candidate:
+        item["recheck"] = self.recheck(p, size, current, item)
+        item["would_kill"] = item["recheck"] == "eligible"
+        if item["would_kill"]:
+          self.candidates.add(p.key)
+        else:
+          misses[item["recheck"]] += 1
+      groups.setdefault((owner, name, candidate), []).append(item)
 
-  def report(self, owner: Owner, name: str, found: list[dict], current: str) -> dict:
-    ours = bool(owner.session or owner.kind)
-    nth = max(self.before(owner, name, f["proc"].start) for f in found) + 1
-    dead = 0
-    if current == "kill" and ours:
-      rows = procs.table()
-      for f in found:
-        family = procs.descendants({f["pid"]}, rows)
-        dead += procs.kill(f["proc"])
-        for pid in family - {f["pid"]}:
-          procs.kill(rows[pid])
-    killed = dead == len(found)
-    for f in found:
-      self.told[f["proc"].key] = f["size"]
-    ident = f"{int(time.time() * 1000)}-{found[0]['pid']}"
-    text = notice(name, found, killed, nth, bool(owner.session or owner.terminal))
-    told = deliver(owner, text, ident) if ours else "nobody"
-    now = time.time()
-    if owner.session or owner.terminal:
-      self.history.append({"at": now, "name": name, "who": owner.session or owner.terminal, "told": told, "ident": ident})
+    # Complete every check and save local evidence before calling a potentially blocking channel.
+    pending = []
+    for (owner, name, candidate), found in groups.items():
+      ident = f"{time.time_ns()}-{found[0]['pid']}"
+      notify = not candidate
+      for item in found:
+        key = (item["pid"], item["started"])
+        if candidate:
+          first, peak = self.following.get(key, (ident, 0))
+          peak = max(peak, sizes[key], (item.get("checked_gib") or 0) * GB)
+          self.following[key] = first, peak
+          item.update(candidate_id=first, peak_gib=peak / GB, alive=True)
+          if item["would_kill"] and (current == "kill" or key not in flagged or sizes[key] >= 2 * self.told.get(key, 0)):
+            notify = True
+      sent = [f["pid"] for f in found if f["killed"]]
+      row = {"kind": "decision", "at": at, "mode": current, "name": name, "owner": asdict(owner), "ident": ident,
+             "nth": max(self.before(owner, name, f["started"]) for f in found) + 1, "pressure": pressure,
+             "candidate": candidate, "would_kill": any(f["would_kill"] for f in found), "found": found,
+             "killed": bool(sent), "killed_pids": sent}
+      log(row)
+      if notify:
+        for f in found:
+          key = (f["pid"], f["started"])
+          self.told[key] = sizes[key]
+        pending.append((owner, row))
+    if pressure == "critical" and not self.candidates:
+      reasons = dict(misses) or {"none_at_limit": 1}
+      if reasons != self.last_miss:
+        log({"kind": "critical_no_candidate", "at": at, "mode": current, "pressure": pressure,
+             "would_kill": False, "reasons": reasons})
+      self.last_miss = reasons
+    else:
+      self.last_miss.clear()
+    self.follow_up(sizes, at, pressure, flagged)
+    return [self.report(owner, row) for owner, row in pending]
+
+  def follow_up(self, sizes: dict, at: float, pressure: str, flagged: set) -> None:
+    for key, (ident, peak) in list(self.following.items()):
+      if key in self.candidates:
+        continue  # The decision already records this sample and its peak.
+      alive = key in sizes
+      size = sizes.get(key, 0)
+      if alive and key not in flagged and size <= peak and len(self.window) > 1 and self.window[-2][1] == pressure:
+        continue
+      log({"kind": "followup", "at": at, "candidate_id": ident, "pid": key[0], "started": key[1],
+           "alive": alive, "gb": size / GB if size else None, "peak_gib": max(peak, size) / GB, "pressure": pressure})
+      if alive:
+        self.following[key] = ident, max(peak, size)
+      else:
+        del self.following[key]
+
+  def report(self, owner: Owner, row: dict) -> dict:
+    found, name, ident, nth = row["found"], row["name"], row["ident"], row["nth"]
+    if not row["candidate"]:
+      action = "🟡 記憶體高用量。請查看工作進度，不要只因用量高就終止。"
+    elif row["mode"] == "observe":
+      targets = "、".join(str(f["pid"]) for f in found if f["would_kill"])
+      action = f"🔴 記憶體壓力危急。觀察模式未終止，複查後的候選 PID：{targets}。請核對現況。"
+    else:
+      targets = "、".join(map(str, row["killed_pids"])) or "無"
+      action = f"🔴 記憶體壓力危急，已送出 {len(row['killed_pids'])}/{len(found)} 個 SIGKILL：{targets}。"
+    text = notice(name, found, row["killed"], nth, bool(owner.session or owner.terminal), action)
+    told = notify(deliver, owner, text, ident) if owner.session or owner.kind else "nobody"
+    if (owner.session or owner.terminal) and not row["candidate"]:
+      self.history.append({"at": time.time(), "name": name, "who": owner.session or owner.terminal, "told": told, "ident": ident})
       write_json(STATE / "recent.json", self.history)
     where = owner.terminal or owner.session[:8] or "查不到"
-    head = f"{'⚪ 僅通知' if killed else '🔴 要你處理'} **記憶體失控：{name}**"
-    do = ("已自動終止，你不用做事。" if killed else
-          f"你要做：確認它有沒有停；沒停就在終端跑 `kill -9 {' '.join(str(f['pid']) for f in found)}`。")
+    pids = "、".join(str(f["pid"]) for f in found)
     known = {"terminal": "已直接告訴開它的 agent。", "hook": "開它的 agent 下次用工具時會收到通知。",
-             "broadcast": "查不到是哪個 agent，已通知所有 session。", "nobody": "沒有 agent 可通知。"}[told]
-    pushed = tell_user(f"{head}\n{do}\n{len(found)} 個程序，最大 {max(f['gb'] for f in found):.0f} GB；來源 session：{where}。{known}"
-                     + (f"\n收到通知後又發生，第 {nth} 次。" if nth > 1 else ""))
-    row = {"at": now, "mode": current, "name": name, "killed": killed, "nth": nth, "owner": asdict(owner), "told": told,
-           "user": pushed, "found": [{k: f[k] for k in ("pid", "gb", "command")} for f in found], "ident": ident}
-    log(row)
-    return row
+             "broadcast": "查不到是哪個 agent，已通知所有 session。", "nobody": "沒有 agent 可通知。"}.get(told, "通知 agent 失敗。")
+    message = f"{action}\n**{name}**（PID {pids}），最大 {max(f['gb'] for f in found):.2f} GiB；來源 session：{where}。{known}"
+    if nth > 1:
+      message += f"\n同名程式第 {nth} 次達到提醒門檻。"
+    pushed = notify(tell_user, message)
+    log({"kind": "delivery", "ident": ident, "at": time.time(), "told": told, "user": pushed})
+    return {**row, "told": told, "user": pushed}
 
   def tidy(self) -> None:
     for path in (STATE / "notices").glob("*/*.txt"):
@@ -321,14 +461,20 @@ def main(argv: list[str]) -> int:
         guard.scan()
         guard.tidy()
         (STATE / "alive").touch()
-      except Exception as error:  # one bad scan must not end the watch
-        print(f"{time.strftime('%F %T')} {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+      except Exception:  # A failed scan breaks the evidence for consecutive growth.
+        guard.samples.clear()
+        guard.candidates.clear()
+        logging.getLogger(__name__).exception("%s mem-guard scan failed", time.strftime("%F %T"))
       time.sleep(EVERY)
   elif verb == "status":
     alive = STATE / "alive"
     age = f"{time.time() - alive.stat().st_mtime:.0f} 秒前" if alive.exists() else "從未"
     path = STATE / "incidents.jsonl"
-    print(f"模式 {mode()}｜上限 {LIMIT / GB:g} GB｜上次掃描 {age}｜事件 {len(path.read_text().splitlines()) if path.exists() else 0} 筆")
+    count = 0
+    if path.exists():
+      with path.open() as handle:
+        count = sum(1 for _ in handle)
+    print(f"模式 {mode()}｜首次提醒 {LIMIT / GB:g} GiB｜記憶體壓力 {procs.pressure()}｜上次掃描 {age}｜紀錄 {count} 列")
   else:
     print(__doc__, file=sys.stderr)
     return 2

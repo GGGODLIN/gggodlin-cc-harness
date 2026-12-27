@@ -9,6 +9,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "entry=\"${CLAUDE_PLUGIN_ROOT}/hooks/gpt-convergence-reminder.sh\"\nreadable() { [ -f \"$1\" ] && [ -r \"$1\" ] && [ -s \"$1\" ] && [ ! -L \"$1\" ]; }\navailable() { file=$(command -v -- \"$1\" 2>/dev/null) && [ -f \"$file\" ] && [ -x \"$file\" ]; }\nmissing=''\nfor tool in bash jq; do\n  available \"$tool\" || missing=\"${missing:+$missing、}$tool\"\ndone\nif ! readable \"$entry\" || [ ! -x \"$entry\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[gpt-convergence-reminder] 自檢：入口檔缺失或權限不足，無法啟動。請重新安裝本包。\"}'\nelif [ -n \"$missing\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[gpt-convergence-reminder] 自檢：缺少：'\"$missing\"'。無法確認「Session 開場注入先收斂再動手、不無止盡發散的工作提醒」可用。請安裝缺件，核對指定位置或 PATH 後重開。\"}'\nelse\n  printf '%s\\n' '{\"systemMessage\":\"[gpt-convergence-reminder] 自檢：待確認：僅 GPT 主對話會收到提醒。請核對模型識別或啟動器的 CC_VENDOR，並依安裝頁確認共用規則。\"}'\nfi",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

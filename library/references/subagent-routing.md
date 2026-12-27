@@ -18,7 +18,7 @@
 
 按任務性質決定 model：
 
-- **實作任務**（production code / 多檔整合）：`routed-impl` 釘死 sonnet + high（2026-08-12 routed-agent-enforce KEEP 定案時為 opus + medium；2026-09-29 Sonnet 5.5 起改 sonnet，品質靠 main 與 reviewer 驗收把關）；需讀既有 code 找 pattern 的整合要謹慎驗證、別把 plan snippet 直接貼上不比對現況
+- **實作任務**（production code / 多檔整合）：`routed-impl` 釘死 sonnet + high（原為 opus + medium；2026-09-29 Sonnet 5.5 起改 sonnet，品質靠 main 與 reviewer 驗收把關）；需讀既有 code 找 pattern 的整合要謹慎驗證、別把 plan snippet 直接貼上不比對現況
 - **機械任務**（長翻譯 / 摘要 / 格式轉換 / 大量 chunk）：`routed-mech` 釘死 sonnet + medium（description 需 `<mech-ok>`）；要 haiku **一律在 workflow authoring 寫死**
 - **判斷類**（架構決策 / synthesis / verify / 主軸抽取）：`routed-judge` 釘死 opus + high、不繼承 main（2026-07-20 拍板，見下方「Fable 配額政策」）
 
@@ -34,7 +34,7 @@
 - 任一項不確定時，不填 marker，改派 `routed-judge`。
 - marker 只證明 main 做過顯式低配決策，不代表 gate 理解或驗證了自然語言意圖。
 
-**安全敏感修飾符**（跨三分類疊加、不是第四分類）：任務涉及防禦性安全工作（authz / crypto / secret 處理 / 漏洞修補 / 安全工具開發）→ 顯式 `model: opus` + `effort: high`、**不繼承 main**。理由：Fable 級模型的安全分類器可能中途拒絕正當防禦性安全工作，pre-route 讓 refusal path 不可達、而不是碰到了再處理（借鑑 pilotfish security-executor 設計、2026-07-13 引入）。token 照原分類標（多為 `<routed:實作>` 或 `<routed:判斷>`）。
+**安全敏感修飾符**（跨三分類疊加、不是第四分類）：任務涉及防禦性安全工作（authz / crypto / secret 處理 / 漏洞修補 / 安全工具開發）→ 顯式 `model: opus` + `effort: high`、**不繼承 main**。理由：Fable 級模型的安全分類器可能中途拒絕正當防禦性安全工作，pre-route 讓 refusal path 不可達、而不是碰到了再處理（借鑑 [pilotfish 的 security-executor 設計](https://github.com/Nanako0129/pilotfish/blob/1ac02e77d9df9d3ab3d119d82db1f4ce8b638cd6/templates/agents/security-executor.md)、2026-07-13 引入）。token 照原分類標（多為 `<routed:實作>` 或 `<routed:判斷>`）。
 
 ### 分類順序：看正確性責任、不看副作用
 
@@ -149,7 +149,7 @@ Locked surface 的生命週期沿用既有 agent-contract gate：bootstrap 走�
 
 安全敏感修飾符不受本段影響（原本就顯式 opus）。
 
-## routed-* enforce（常態；2026-08-12 routed-agent-enforce trial KEEP 結案）
+## routed-* enforce（常態啟用）
 
 **`general-purpose` 與所有無定義檔的 agent 已停用**（含內建 `claude`；CC 層 `permissions.deny` 已加 `Agent(general-purpose)` / `Agent(claude)` 先攔，hook 白名單 fail-closed 後備）。即興派工改用四個 model + effort 已釘死的 agent，**不需 `<routed:>` token**——agent 選擇本身就是分類宣告；`routed-mech` 另須在 description 放 `<mech-ok>`：
 
@@ -164,14 +164,14 @@ Locked surface 的生命週期沿用既有 agent-contract gate：bootstrap 走�
 - Workflow `agent()` 不經過本白名單（E2 例外照舊）；workflow 端改由 `workflow-routing-gate.py` 檢查，規則見「B. Workflow author 寫 script」
 - 互動式 `routed-mech` 在 sentinel 開啟或關閉時都檢查 description 的 `<mech-ok>`；Fable N1 仍優先於 mech marker
 - 升級階梯改用 per-call `model` override 打在同一個 routed-* 上（frontmatter model 會被 per-call 參數覆蓋）；Fable 終級仍需 description 的 `<fable-ok>`。`architecture-critic` 不接受裸 `<fable-ok>`，其 Fable 窄例外只認 `/review-spec 3 <spec>` 建立的可信 permit、完整 artifact packet，以及含 permit ID／lens 的 description marker；固定 marker或沒有 permit 的 `model:fable` 仍會被擋
-- `routed-impl` 的 effort 是 routed-agent-enforce trial 首次定義（三分類原本只定 model、實作類 effort 空白；當時 medium，2026-09-29 改 sonnet + high）
+- `routed-impl` 的 effort 原為 medium，2026-09-29 改 sonnet + high（三分類原本只定 model，未定實作類 effort）
 - EXTRA_ALLOW 的 `claude-code-guide` 是 CC 內建（磁碟無定義檔、預設跑 haiku——2026-07-30 transcript 實錄）；查證結果要寫進規則檔的任務帶 per-call `model: sonnet|opus` 蓋掉（同日 probe 實測 override 生效、transcript 實錄 `claude-sonnet-5`）。effort 無 per-call 參數、內建 agent 不可調
 
 **啟用開關**：`~/.claude/hooks/routed-enforce.on` 存在時啟用白名單強制。改名不需重啟，但只會回退白名單；`routed-mech` 的 `<mech-ok>` opt-in 仍保留。完整回退需同時還原 mech gate、agent 契約與 routing 文件。
 
 ⚠️ **開啟前必須確認 routed-* 已載入**（agent 檔需重啟 session 才生效，2026-07-26 實測）。在未載入的 session 開啟 sentinel → 該 session 失去所有即興派工能力（general-purpose 被擋、routed-* 不存在）。檢查方式：派工錯誤訊息附的可用 agent 清單裡有沒有 `routed-impl`。
 
-Trial 全程紀錄見 `~/Desktop/projects/.claude/trials/archived.md` `routed-agent-enforce` 段（2026-08-12 KEEP 結案）。
+這項規則在試用結束後保留。
 
 ## 三場景的執行紀律
 
@@ -188,7 +188,7 @@ T2-routing-gate hook 強制 enforce；互動式 `routed-mech` 即使 sentinel �
 
 實際 routing 仍由 main 自決：token 只強制過 gate、不指定具體 model。但 main 為 Fable 時多一道檢查（fable-gate 注入 `CC_FABLE_MAIN=1`）：general-purpose 派工**未指定 model → deny**，需顯式指定（判斷 → opus、機械/實作 → sonnet）或在 description 標 `<fable-ok>`（僅限失敗升級終級；prompt 內同名文字不算授權）。effort 無 tool 參數、在 prompt 內寫「以 xhigh 深度推理」等指示。
 
-實作 / 重構型派工 prompt 先套模板（目標 / 不變量 / 範圍 / spec / 驗收 / 回報合約六件套）→ 見 memory `reference_dispatch_prompt_templates`。若目標檔案受契約測試保護（檔頭含 `<!-- 本檔在契約測試底下：... -->`），派工前確認受委派 subagent 的 `tools` 含 `Bash` 可執行契約測試，不派無 `Bash` 的 subagent 直接修改受保護檔案（`contract-test-preflight-gate.sh` 會在首次 Edit/Write 前攔截無 `Bash` 的改動）。
+實作 / 重構型派工 prompt 先套模板（目標 / 不變量 / 範圍 / spec / 驗收 / 回報合約六件套）。可直接填寫：`目標：___；不變量：___；範圍：___；spec：___；驗收：___；回報合約：___`。若目標檔案受契約測試保護（檔頭含 `<!-- 本檔在契約測試底下：... -->`），派工前確認受委派 subagent 的 `tools` 含 `Bash` 可執行契約測試，不派無 `Bash` 的 subagent 直接修改受保護檔案（`contract-test-preflight-gate.sh` 會在首次 Edit/Write 前攔截無 `Bash` 的改動）。
 
 **背景 subagent 並發上限**：多席平行派發前，先現場讀取 `~/.claude/settings.json` 的 `env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`（或現行同名環境變數；未設時沿 CC 執行期回報上限）。此上限計算的是**包含既有在途（in-flight）背景 agent** 在內的總槽位天花板：單批派發前須先扣除目前仍在途的背景 agent 數，只送出不超過剩餘可用槽位的數量；超出的席次待完成通知釋出槽位後再補派。若收到 `Concurrent subagent limit reached (...)... Do not retry right now`，嚴禁在同一回合內重試派發，改等在途背景 agent 完成通知釋出槽位後再補派。
 
@@ -213,7 +213,7 @@ await agent('翻譯這段', { agentType: 'routed-mech', model: 'haiku' })
 await agent('掃描 X / HN / Reddit 近期討論', { agentType: 'social-scout' })
 ```
 
-- 2026-09-29 probe 實證（workflow `wf_1d4eecfa-e86`，transcript 的 `message.model` 與 `effort` 欄）：`agentType` 會套用定義檔的 model＋effort（mech → sonnet/medium、judge → opus/high、impl → sonnet/high，session effort 為 medium 時照樣），per-call `model` 會覆蓋 model、effort 仍取定義檔。
+- 2026-09-29 probe 實證（transcript 的 `message.model` 與 `effort` 欄）：`agentType` 會套用定義檔的 model＋effort（mech → sonnet/medium、judge → opus/high、impl → sonnet/high，session effort 為 medium 時照樣），per-call `model` 會覆蓋 model、effort 仍取定義檔。
 - workflow 裡的 `routed-mech` 不需要 `<mech-ok>`：那道檢查掛在 Agent tool 的 PreToolUse，workflow 不會觸發。
 - 例外：使用者確認過的模型設定可以替 `routed-*` 帶 per-call `model`，例如 `/retro-workflow` 起跑摘要確認的各階段模型，或使用者批准過的 workflow 本身寫定的席位模型（`retro-workflow.js`、`daily-topic-analysis-minimal.js` 的 `routed-judge` 席）。臨時寫的 workflow 不能自己把 `routed-judge` 換成較便宜的模型：曾有一場把判斷席換成 Flash 後讀錯內容。下方 gate 分不出模型來源，這條靠自律。
 - 例外：specialized agent（`url-fetcher`、`chrome-fetcher` 等）照用自己的 `agentType`。只在非 Anthropic vendor session 跑、刻意繼承 main 的 workflow 會被下方 gate 擋；真要跑就暫時用停用開關，不另設放行標記。
@@ -282,7 +282,7 @@ main 級解出會重複出現的模式（同型修改套用到 N 個檔 / N 個 
 T2-routing-gate hook trial 期累積 audit log 看：
 
 - **deny rate 高** → main 真常忘規則、gate 有用
-- **deny rate 低** → main 當前 model 自律已夠；gate 轉入保險絲模式（低頻 review），退役判準改看「vendor / model 切換事件期間的攔截數」——連續 2 次切換事件、各自首兩週皆 0 攔截才考慮退役（單次安靜不足以退役、否則保險絲定位自毀；deny rate 低≠educated、見 [[feedback_hook_not_llm_trainer_attribution_2026_06_29]]）
+- **deny rate 低** → main 當前 model 自律已夠；gate 轉入保險絲模式（低頻 review），退役判準改看「vendor / model 切換事件期間的攔截數」——連續 2 次切換事件、各自首兩週皆 0 攔截才考慮退役（單次安靜不足以退役、否則保險絲定位自毀；deny rate 低≠educated）
 - **token 偷懶率**（標 `<routed:判斷>` 但實際是機械）→ 高 = gate 流於形式、需加更嚴 enforce
 
 2026-07-03 audit snapshot：真實 deny rate 3/64 = 4.7%（12 天、扣 smoke 13 筆）、偷懶率抽查 ≈ 0% → 已依上行轉入保險絲模式。
@@ -308,5 +308,5 @@ Trace log: `~/.claude/hooks/T2-routing-gate.trace.log`
 
 - `~/.claude/skills/workflow-hardening/SKILL.md` — workflow 寫作期間 always-on skill、§8 為本檔 workflow specific 延伸
 - `~/.claude/hooks/T2-routing-gate.sh`（已全域 deploy 2026-06-21、經 fable-gate.sh 註冊於 settings.json）— main session 強制 enforce 機制
-- memory `reference_cc_pretooluse_agent_mutate_probe_2026_06_21` — workflow agent 不 fire hook 的 B probe 實證
-- memory `feedback_always_on_rule_adherence_empirical_low` — always-on rule 採用率低、不是集中能解的問題
+- B 組實測：workflow agent 未觸發 hook。
+- 原作者的使用觀察（未附統計資料） — always-on rule 採用率低、不是集中能解的問題

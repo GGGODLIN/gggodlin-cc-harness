@@ -1,6 +1,6 @@
 {
   "name": "read-image-shrink",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "在 macOS 上，讓 `Read` 改讀大圖的 JPEG 縮圖，保留原圖。",
   "author": {
     "name": "Harness maintainers"

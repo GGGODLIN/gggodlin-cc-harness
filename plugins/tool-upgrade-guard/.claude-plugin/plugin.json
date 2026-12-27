@@ -1,6 +1,6 @@
 {
   "name": "tool-upgrade-guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "一次升級很多工具時，個別工具的釘版或配套步驟容易被漏掉；這支 gate 在升級指令命中登記過的工具時要求先處理注意事項。",
   "author": {
     "name": "Harness maintainers"

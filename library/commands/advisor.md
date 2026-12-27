@@ -81,7 +81,7 @@ jq -r '[.data.limits[]? | select(.kind == "weekly_scoped") | .percent] | max // 
 ### 目錄席位的唯讀單席入口
 
 1. 使用者明選第三方 Fable 或 Codex 後，讀 `~/.claude/skills/agent-dispatch/SKILL.md`「單席交接（新路）」與 `~/.claude/skills/agent-dispatch/references/session-routing.md`，不另問派工同意。無 Herdr 身分或開不起來即標該席失敗並寫原因，不換路。
-2. Step 4 四段寫入 600 權限 brief（首行只寫「做完了」或「卡住了：缺什麼」），跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py <seat-id> <brief-file> <cwd> --log-dir <收據目錄>`（啟動唯讀鎖），記 `terminal`、`session_id`、`turn` 並驗 `first_message.sent` 與 `started` 為 true。
+2. Step 4 四段寫入 600 權限 brief（首行只寫「做完了」或「卡住了：缺什麼」），跑 `python3 ~/.claude/skills/agent-dispatch/scripts/open-seat.py <seat-id> <brief-file> <cwd> --log-dir <收據目錄>`（啟動唯讀鎖），記 `terminal`、`session_id`、`turn` 並驗 `first_message.sent` 與 `first_message.started` 都是布林值 `true`。
 3. 背景掛 `hc wait <terminal> --timeout 1800 --json`（最多等 30 分鐘；xhigh 逐條核對常超過 5 分鐘），喚醒後跑 `python3 ~/.claude/skills/agent-dispatch/scripts/worker-turns.py --harness <harness> --session <session_id> --turn <turn>`（CC 外殼加 `--cwd <cwd>`）收件。無追問即 `hc kill <terminal>`＋`hc rm <terminal>`。僅確認本席本輪且首行「做完了」交 Step 5；空白、缺首行、卡住或開席失敗一律標失敗、不當成該席意見、不重送、不換模型。30 分鐘到時 `hc wait` 回 `reason=timeout` 且 `status=working`（各席皆同）不直接關席，停下問使用者「續等或放棄」，等回覆再處理（本條優先於新路第 3 步的逾時回報）；其餘逾時照上句標失敗。落檔由 main 寫。
 
 ### 第三方 Fable 路徑

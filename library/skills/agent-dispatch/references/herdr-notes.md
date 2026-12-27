@@ -27,7 +27,7 @@
 
 ## 新 worktree 的信任確認框（2026-09-22 實測、2026-11-23 更新、2026-11-30 改按法）
 
-- Claude Code 在新 worktree 跳「Yes, I trust this folder」或「Yes, I trust this repository」信任確認框時（預設游標在 `No, exit`；repository 框印的是主 repo 根目錄，不是 worktree 路徑），`start-worker.sh` 的 `herdr-core` 在首輪輪詢逾時未啟動後會讀畫面，自動送出方向鍵與 Enter 代按同意並重新計算首輪啟動等待。`open-seat.py` 對 `~/Desktop`、`~/code`、`~/.claude` 底下的目錄也照同樣方式代按。路徑對不上或遇到不認得的確認框就不按，`start-worker.sh` 的失敗訊息會寫 `blocked on a prompt it does not press`。
+- 新 worktree 啟動時，`start-worker.sh` 的 `herdr-core` 可能在首輪等待逾時後自動同意目錄信任提示，並重新等待啟動。**自動同意不保證已核對目錄**。部分提示不會比對路徑，不能把自動操作視為讀者已授權。使用前請核對工作目錄、主 repo 根目錄及額外目錄；無法確認就不要自動派工。原作者環境的 `open-seat.py` 會核對路徑，但公開版不附這支程式，讀者自備的接線須另行確認。不認得的提示不代按，`start-worker.sh` 會報 `blocked on a prompt it does not press`。
 - 非 repo 的暫存資料夾也可能跳框。優先沿用原工作目錄。Claude 唯讀單席若要隔離純文字材料，`open-seat.py` 只對這次指定為工作目錄或 `--add-dir`、與私人交代檔同層的私人資料包作例外。只接受空目錄或一般 `.txt`、`.md`、`.diff` 檔，排除專案設定與連結；自訂 `SEAT_TRUST_ROOTS` 時不套用例外。確認時核對畫面路徑，不信任整個暫存區。
 - 按法（2026-11-30 實測後修正）：框剛畫出約 1.4 秒內送的方向鍵會被吞，方向鍵和 Enter 相隔 70 毫秒連發會選到 `No, exit` 讓 Claude Code 直接退出。所以兩支程式都先等一下才按、方向鍵沒移動就重送，連續兩次重讀畫面都看到游標在 Yes 才送 Enter；停不到 Yes 就不送 Enter 並報 `cursor did not settle on the Yes option; Enter not sent`。按下 Yes 後 Claude 啟動期間 `hc wait` 會立刻回無狀態，`open-seat.py` 會繼續等到真的就緒。
 - 帶 `--add-dir` 開席時，代按工作目錄那個之後，每個未信任的額外目錄會再跳「Adding a new directory… Yes, add it」。`start-worker.sh` 依序代按，最多「`--add-dir` 數＋1」次；只看畫面底部最後一個確認框，捲動歷史裡已按過的不會再按。2026-11-23 實測：多 PR 審查的外部席位因只代按第一個而卡死。

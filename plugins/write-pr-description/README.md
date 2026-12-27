@@ -22,7 +22,7 @@ claude plugin install write-pr-description@claude-harness --scope user
 ## 使用方式與需求
 
 - **呼叫入口**：安裝並重開 Claude Code 後，可依情境觸發或呼叫 `/write-pr-description:write-pr-description`。
-- **必要條件**：支援 plugin 的 Claude Code、無額外依賴。
+- **必要條件**：支援 plugin 的 Claude Code、從本機變更起草需 Git，可用 `git --version` 檢查。若未安裝，請提供要說明的差異與驗證結果。
 - **授權**：保留上游 MIT 授權條款（見本目錄 `LICENSE`）。
 
 ## 停用、重新啟用與移除

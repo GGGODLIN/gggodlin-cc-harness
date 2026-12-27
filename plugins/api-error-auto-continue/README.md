@@ -21,8 +21,9 @@ claude plugin install api-error-auto-continue@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Python 3。
+- **必要條件**：支援 plugin 的 Claude Code、Python 3。只支援互動 session；須從 Herdr 終端啟動，並備妥新版 `hc` 或舊版 `herdr`。新版另需兩項接線：① `hc get "$HC_TERMINAL_ID"` 的 `status.app` 須為 `claude-code`；若無狀態，先取消 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 並重啟。② 自備終端與 session 的對照。在 `HERDR_APP_DATA_DIR`（預設 `~/.config/herdr-app/data`）下，讓 Claude Code 的 `statusLine` 將當前 `session_id` 以同名 JSON 欄位更新到 `cc-status/<終端識別>.json`，或沿用 `cc-controls/<終端識別>.json` 的 `sessionId`。終端識別取 `HC_TERMINAL_ID`，將 `/` 換成 `_`，不要寫死 session。一般終端、無頭呼叫、缺接線或身分衝突時不會自動續接，請自行確認中斷位置後決定是否繼續。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

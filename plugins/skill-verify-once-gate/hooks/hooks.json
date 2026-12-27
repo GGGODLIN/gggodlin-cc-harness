@@ -38,6 +38,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "entry=\"${CLAUDE_PLUGIN_ROOT}/hooks/skill-verify-once-gate.py\"\nreadable() { [ -f \"$1\" ] && [ -r \"$1\" ] && [ -s \"$1\" ] && [ ! -L \"$1\" ]; }\navailable() { file=$(command -v -- \"$1\" 2>/dev/null) && [ -f \"$file\" ] && [ -x \"$file\" ]; }\nmissing=''\nfor tool in python3; do\n  available \"$tool\" || missing=\"${missing:+$missing、}$tool\"\ndone\nif ! readable \"$entry\"; then\n  printf '%s\\n' '{\"systemMessage\":\"[skill-verify-once-gate] 自檢：入口檔缺失或權限不足，無法啟動。請重新安裝本包。\"}'\nelif [ -n \"$missing\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[skill-verify-once-gate] 自檢：缺少：'\"$missing\"'。無法確認「強制每個 skill 的 Self-Verify 稽查每回合只派一次、禁反覆重派洗到過關」可用。請安裝缺件，核對指定位置或 PATH 後重開。\"}'\nelse\n  off=\"${SKILL_VERIFY_ONCE_DISABLED:-$HOME/.claude/.skill-verify-once-disabled}\"\ncase \"$off\" in\n  '~') off=\"$HOME\" ;;\n  '~/'*) off=\"$HOME/${off#??}\" ;;\n  '~'*) printf '%s\\n' '{\"systemMessage\":\"[skill-verify-once-gate] 自檢：待確認：自訂位置無法核對。請使用絕對路徑後重開。\"}'; exit 0 ;;\nesac\nif [ -f \"$off\" ] && [ ! -L \"$off\" ] && [ -O \"$off\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[skill-verify-once-gate] 自檢：稽核限次已停用，請核對 SKILL_VERIFY_ONCE_DISABLED 指向的停用檔。\"}'\nelse\n  printf '%s\\n' '{\"systemMessage\":\"[skill-verify-once-gate] 自檢：待確認：請核對 skill-verify-auditor 角色及 description 的 skill-verify:<名稱> 標記。只裝本包不會啟動稽核。\"}'\nfi\nfi",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

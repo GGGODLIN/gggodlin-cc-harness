@@ -22,7 +22,7 @@ claude plugin install deep-check@claude-harness --scope user
 ## 使用方式與需求
 
 - **呼叫入口**：安裝並重開 Claude Code 後，可依情境觸發或呼叫 `/deep-check:deep-check`。
-- **必要條件**：支援 plugin 的 Claude Code、無額外依賴。
+- **必要條件**：支援 plugin 的 Claude Code、交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。突變測試另需專案適用的工具。
 - **授權**：MIT 授權（見本目錄 `LICENSE`）。
 
 ## 停用、重新啟用與移除

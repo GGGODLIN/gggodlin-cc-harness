@@ -42,6 +42,13 @@ class PrReviewMergedRangeContractTest(unittest.TestCase):
     self.assertIn("不自動擴大 PR 清單", step)
     self.assertIn("完成後接 Step 2.06", step)
 
+  def test_offer_merged_review_after_fetch_without_changing_the_basis_silently(self):
+    fetch = self.section('## Step 2: Fetch PR Data', '## Step 2.05')
+    for phrase in ('GitHub', 'MERGED', '主動推薦', '合併後現況', '確認後',
+                   '不必重打', 'Step 2.06', '明確要看原 PR'):
+      with self.subTest(phrase=phrase):
+        self.assertIn(phrase, fetch)
+
   def test_range_preparation_sits_between_multi_target_prep_and_input_basis(self):
     for earlier, later in (
       ("## Step 2.05", "## Step 2.06"),

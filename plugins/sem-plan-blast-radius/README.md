@@ -21,8 +21,9 @@ claude plugin install sem-plan-blast-radius@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Bash。
+- **必要條件**：支援 plugin 的 Claude Code、Bash、jq、Git、Python 3、sem（Ataraxy-Labs/sem）。先執行 `command -v jq git python3 sem` 確認四個路徑，缺少哪個就先安裝並確認 PATH，否則無法提供影響範圍提醒。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

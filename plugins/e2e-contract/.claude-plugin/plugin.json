@@ -1,6 +1,6 @@
 {
   "name": "e2e-contract",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Use when e2e-route 選派文件／補丁行為確認或既有契約回歸，或手動 /e2e-contract（含確認案例、重跑與換工具）。Do not use for 自然語言直選（先走 e2e-route）、普通探索固化、純單測／API 測試或只修紅燈。",
   "author": {
     "name": "Harness maintainers"

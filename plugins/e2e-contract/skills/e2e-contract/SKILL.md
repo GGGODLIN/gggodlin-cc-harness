@@ -5,14 +5,16 @@ description: Use when e2e-route 選派文件／補丁行為確認或既有契約
 
 # E2E 行為契約
 
+提出選項或接到指定工具時先說明可用條件。契約回歸需可測的應用程式。Playwright 路線需專案測試環境。TesterArmy 未接線時不可用，須自備服務與相容的 `e2e-tester-army` skill，不自動改選。依讀者的環境政策與資源限制選擇執行位置，實跑前確認測試目標、資料去向和操作授權。若有缺口，先說明補法並暫停，未經授權不外送資料。若指定未接的 TesterArmy，先說明缺件和補法並等候，不呼叫缺少的 skill。
+
 先確認要保留的行為，再驗產品；目前 code 的結果不是正確答案。人的決定、案例內容和受測版本分開保存，未來合併上游仍用原預期找差異。
 
 ## 入口與工作種類
 
-模型可呼叫本 skill；正式父邊是 e2e-route，手動入口是 /e2e-contract。自然語言直接交入時先呼叫 `Skill(e2e-route)` 並結束，不先寫測試或操作 app；這是選用指引，不是硬性攔截。
+模型可呼叫本 skill；正式父邊是 e2e-route，手動入口是 /e2e-contract。自然語言直接交入時先呼叫 `Skill(e2e-contract:e2e-route)` 並結束，不先寫測試或操作 app；這是選用指引，不是硬性攔截。
 
 1. route 正式交入後，使用 `work-kind=contract` 與本題已選工具。若交接缺工具或原任務，就停止回報，不再回 route 補救。
-2. 手動交入且未選工具時，把原任務與 contract 工作種類交給 `Skill(e2e-route)` 一次並結束。已有本題有效選擇就沿用；環境阻塞不等於改選工具。
+2. 手動交入且未選工具時，把原任務與 contract 工作種類交給 `Skill(e2e-contract:e2e-route)` 一次並結束。已有本題有效選擇就沿用；環境阻塞不等於改選工具。
 3. 本題已有契約與確認紀錄就接第 3 步；沒有則接第 1 步。新的獨立任務不繼承上一題確認。
 
 ## 1. 定範圍與來源
@@ -44,7 +46,7 @@ description: Use when e2e-route 選派文件／補丁行為確認或既有契約
 
 1. 如果子集可執行，就在任何 setup／寫測試／實跑前讀 [共同執行契約](references/execution-contract.md)。
 2. 用 `mode=contract` 交入原任務、契約位置、子集與版本／指紋、確認原話來源、操作範圍、本題工具及 create 或 rerun 目的。這是提示內容的本地契約，不是新增平台欄位。
-3. TesterArmy 呼叫 `Skill(e2e-tester-army)`；Playwright 呼叫 `Skill(e2e-explore-then-batch)`。註明由 e2e-contract 正式交入，不冒充 route／手動，不平行啟動另一套。
+3. TesterArmy 呼叫 `Skill(e2e-tester-army)`；Playwright 呼叫 `Skill(e2e-contract:e2e-explore-then-batch)`。註明由 e2e-contract 正式交入，不冒充 route／手動，不平行啟動另一套。
 4. 子 skill 按共同契約保存；不完整交接停止，不回 route 重試或降級普通模式。
 
 做完：只交已確認子集，工具來源與模式可辨識。接第 5 步。

@@ -1,6 +1,6 @@
 {
   "name": "wayfinder",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Plan huge, multi-session foggy work as a local map of decision tickets resolved one at a time. Use when /wayfinder or to-spec step 0 reports wayfinder-scale fog and user agrees. Do not use for well-scoped single-session features (to-spec/to-tickets) or without user go-ahead.",
   "author": {
     "name": "Harness maintainers"

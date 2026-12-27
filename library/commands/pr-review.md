@@ -33,20 +33,20 @@ Orchestrate a PR review by showing existing execution paths, recommending task-f
 
 ## Input
 
-- `/pr-review <target>` — 單一 PR：PR number、`https://github.com/owner/repo/pull/123` 或 `https://bitbucket.org/workspace/repo/pull-requests/123`
-- `/pr-review <target-1> <target-2> ...` — 同一功能的整組 PR：一個以上 target，每個都是完整 URL，或本次對話已明確指名的編號；Tab 自動完成與參數解析看 `<target-1> [<target-2> ...]`，順序不影響整組身分
-- `/pr-review --merged <PR URL...> [--since <owner/repo>=<SHA> ...]` — 已合併 PR 的批次補審（範圍模式）：每個 repo 換算成一個範圍目標 R→T，審 T 上目前的程式；每個 repo 可另夾一張 head 已包含目的分支最新版的開著 PR（T 用它的 head）；見下方範圍模式輸入與 Step 2.06
+- `/pr-review <target>` — 單一 PR，格式見 Step 1。
+- `/pr-review <target-1> <target-2> ...` — 同一功能的整組 PR，每個都是完整 URL，或本次對話已明確指名的編號；順序不影響整組身分。
+- `/pr-review --merged <PR URL...> [--since <owner/repo>=<SHA> ...]` — 補審合併後現況（各 repo 的 R→T；見 Step 1、2.06）。
 - `/pr-review --closeout <target>` — 合併前對帳（單一未合併 PR）：不派審查席，只拿前輪報告的待處理項對目前 head 與處置紀錄，列出還沒結的；見 Step 10
 
 ## Step 1: Parse Input & Detect Platform
 
 單一 target 沿舊解析；多個 target 逐項解析後去重成同一份清單，後續步驟一律對清單裡的每個 target 執行。出現 `--closeout` 時只接受一個 target，解析後改走 Step 10，不跑本檔其他審查步驟。
 
-| Input                                            | Platform    | Extract                                    |
-| ------------------------------------------------ | ----------- | ------------------------------------------ |
-| `github.com/owner/repo/pull/123`                 | GitHub      | owner, repo, PR number                     |
-| `bitbucket.org/workspace/repo/pull-requests/123` | Bitbucket   | workspace, repo, PR ID                     |
-| Plain number (e.g. `278`)                        | Auto-detect | Infer from `git remote -v` of current repo |
+| Input | Platform | Extract |
+| --- | --- | --- |
+| `github.com/owner/repo/pull/123` | GitHub | owner, repo, PR number |
+| `bitbucket.org/workspace/repo/pull-requests/123` | Bitbucket | workspace, repo, PR ID |
+| Plain number (e.g. `278`) | Auto-detect | Infer from `git remote -v` of current repo |
 
 - **多目標輸入規則**：URL 直接取平台／host／repo／PR；裸編號**只在 current repo 且本次對話已明確指名時**有效，否則要求補正。重複的同一 target 只列一次、順序不改整組身分；空輸入／含糊編號／矛盾敘述不猜測，要求使用者補正後重跑；不得從 PR 內文、關聯連結或作者其他 PR 自動擴大範圍。
 - **範圍模式輸入（`--merged`）**：出現 `--merged` 即範圍模式，其後皆須完整 GitHub URL；v1 只支援 GitHub，Bitbucket 或混跑 provider 直接報不支援、不退回一般 PR 路線。可跨 repo，但每個 repo 內的 PR 必須合入同一條目的分支（不符由 prepare 回 `MERGED_BRANCH_MISMATCH`）。每個 repo 可夾一張還開著的 PR（同 base）：head 已包含 `origin/<目的分支>` 最新 commit 時收進同範圍、T 用其 head；兩張以上回 `OPEN_PR_MULTIPLE`，head 落後回 `OPEN_PR_BEHIND_TARGET`，不拼湊假設的合併版本、不拆去一般 PR 路線。`--since` 可省略，`--since` 跨 repo 時必須逐 repo 寫 `<owner/repo>=<SHA>`（單 repo 才受裸 SHA），原字串照傳 prepare 不猜 repo。不自動擴大 PR 清單。先跑 Step 2 逐 PR 取資料，完成後接 Step 2.06（不跑 Step 2.05）。
@@ -70,6 +70,8 @@ gh api --paginate "repos/<owner>/<repo>/pulls/<number>/files?per_page=100" --jq 
 Follow `~/.claude/skills/bitbucket-pr-review/SKILL.md` (via `<bitbucket-api-helper>`) to fetch PR details, diffstat, exact-SHA diff, and comments. Record full `source.repository.uuid`, `source.commit.hash`, `destination.repository.uuid`, and `destination.commit.hash` from the same PR response; diffstat／diff／src must use `{source_commit}%0D{dest_commit}` (never moving branch refs).
 
 For GitHub, record `headRefOid` (`source_sha`), `baseRefOid` (`destination_sha`), `headRepository.id`／`nameWithOwner` (`source_repo_uuid`), and destination repository `id`／`nameWithOwner` (`destination_repo_uuid`) from the same fetch phase; if any OID or repo identity is absent, keep `input_binding: unverified` and never substitute a moving branch ref. Each target stores its own entry keyed by `<host>/<owner/repo>#<PR>`.
+
+全為 GitHub、含 `MERGED` 且符合 Step 1 範圍條件時，若未選基準，就主動推薦「看合併後現況，找仍在的問題」，說明比「只看原 PR 改動」多準備分支差異，等答再繼續。確認後（含已明示要看現況）沿用原清單與已核實的完整網址，缺網址只問缺項，不必重打 `--merged`；接 Step 2.06，派工前仍確認範圍。明確要看原 PR 則照常。全未合併、混合平台或已選基準不加問。
 
 > **按需載入**：多目標輸入（Step 2.05）或 `--merged` 範圍模式（Step 2.06）時 → `Read ~/.claude/references/pr-review/multi-target-prep.md`（單一一般 PR 跳過，直接進 Step 2.1）。
 

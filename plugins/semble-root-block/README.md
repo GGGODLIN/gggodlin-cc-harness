@@ -21,8 +21,9 @@ claude plugin install semble-root-block@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Python 3（`/usr/bin/python3`）。
+- **必要條件**：支援 plugin 的 Claude Code、Python 3（`/usr/bin/python3`）。須自備並以 `semble` 為名接入搜尋 MCP，在 Claude Code 確認工具名稱為 `mcp__semble__search` 或 `mcp__semble__find_related`。未接入、名稱不同或直接使用 CLI 時不會觸發這項保護。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

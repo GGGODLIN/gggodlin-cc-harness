@@ -22,7 +22,7 @@ claude plugin install auto-choice@claude-harness --scope user
 ## 使用方式與需求
 
 - **呼叫入口**：安裝並重開 Claude Code 後，可依情境觸發或呼叫 `/auto-choice:auto-choice`。
-- **必要條件**：支援 plugin 的 Claude Code、無額外依賴。
+- **必要條件**：支援 plugin 的 Claude Code、獨立判定須依包內第 2 節自備指定的模型接線；未接時依該節揭露限制，不能視為獨立同意。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。
 - **授權**：保留上游 MIT 授權條款（見本目錄 `LICENSE`）。
 
 ## 停用、重新啟用與移除

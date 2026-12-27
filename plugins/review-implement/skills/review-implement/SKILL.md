@@ -9,6 +9,8 @@ description: "Use after a spec-backed implementation reaches closeout and before
 
 # review-implement
 
+提出選項或開始審查前，先向讀者說明所需條件；未接線時，回覆須列出缺件、影響與具體補法，不代為配置或派工。Git、可用的 `routed-judge` 與審查模型額度。若未配置，請先依本市集 library/agents/routed-judge.md 設定角色，否則審查不能成立。回報前核對 Git 狀態，未查的前提列為未驗證，不能只憑有提交就判定工作樹乾淨。
+
 置於 implement closeout 測試、code review、修正與 local commits 後，final push／PR handback／archiving 前之唯讀 post-implementation acceptance gate。Scope 檢查實作是否留在 accepted scope 內；YAGNI 檢查 final diff 能否縮小而仍滿足同一組 confirmed acceptance。兩軸分開，Main 保留 evidence verification 與決策責任。
 
 ## 1. 自動選軸與 Opus 席，揭露後鎖定 target
@@ -67,7 +69,7 @@ Agent(
 
 Fable 席用 `model: "fable"` 與 `<fable-ok> <review-implement-selection:v1 model=fable axis=scope>`；YAGNI 換 `axis=yagni`。既有 `<review-implement-fable:v1 axis=scope|yagni>` 仍可讀作相容快捷方式，新選用記 generic selection marker；不改 `subagent_type`、不裸派 Fable、不加新 permit。
 - 每 `<model, axis>` 恰派一次；同一 axis 可選兩個不同 model，不暗加未選席；選 `all` 時平行派出本輪 selected 的 seat，兩個不同 model 的 prompt 不放對方 output、finding 或結論。報告只列本輪 selected seats。
-- failed-seat retry 先以新的成功 `Skill(review-implement)` invocation 重新顯示同一份矩陣與固定選單，使用者重選後只派失敗的 `<model, axis>` seat（成功 seat 不重派）。
+- failed-seat retry 先以新的成功 `Skill(review-implement:review-implement)` invocation 重新顯示同一份矩陣與固定選單，使用者重選後只派失敗的 `<model, axis>` seat（成功 seat 不重派）。
 
 ## 4. 收齊結果，對失敗 fail closed
 

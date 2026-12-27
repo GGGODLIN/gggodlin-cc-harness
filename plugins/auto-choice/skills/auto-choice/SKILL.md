@@ -11,6 +11,8 @@ metadata:
 
 # auto-choice
 
+提出選項或開始審查前，先向讀者說明所需條件；未接線時，回覆須列出缺件、影響與具體補法，不代為配置或派工。獨立判定須依包內第 2 節自備指定的模型接線；未接時依該節揭露限制，不能視為獨立同意。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。
+
 把實作者在規格留白處自行拍板的決定列成**帳本**供人審決定。**只審不改**（不動 code／測試／build；可讀檔、跑既有測試、寫臨時探針但交回前刪除），不擋流程。
 
 ## 1. 收集決定
@@ -93,6 +95,8 @@ SNAPSHOT_TOTAL_LINES: <快照檔總行數>
 完成後接 Step 5。
 
 ## 5. 呈現
+
+獨立稽核未完成時，在末行狀態前附上缺件、影響與補法：獨立判定須依包內第 2 節自備指定的模型接線；未接時依該節揭露限制，不能視為獨立同意。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。
 
 1. 開頭一行「先看這幾條」：把握度最低的 2–3 條（不分判定）。
 2. 分組排序：`needs-user` → `unsound` → `sound`（組內把握度由低到高；`sound` 照列）。

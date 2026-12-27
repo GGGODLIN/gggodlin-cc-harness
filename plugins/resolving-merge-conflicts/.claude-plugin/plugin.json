@@ -1,6 +1,6 @@
 {
   "name": "resolving-merge-conflicts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Use when you need to resolve an in-progress git merge/rebase conflict. Do not use for ordinary code or test failures without unmerged Git paths.",
   "author": {
     "name": "Harness maintainers"

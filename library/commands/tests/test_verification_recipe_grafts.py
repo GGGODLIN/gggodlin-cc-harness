@@ -138,6 +138,15 @@ class VerificationRecipeGrafts(unittest.TestCase):
       with self.subTest(decision=decision):
         self.assertIn(decision, body)
 
+  def test_invariant_changes_compare_the_original_check_before_pass(self):
+    body = section(self.reference, '## 不變量驗證', '### 操作序列測試')
+    before = section(body, '1. **辨認規則**', '2. **決定是否問**')
+    after = section(body, '4. **執行與歸因**', '**首抓**')
+    for term in ('既有不變量檢查', '改前', '未提交', '判定函式', '適用範圍'):
+      self.assertIn(term, before)
+    for term in ('判 PASS 前', 'diff -u', '原反例', '規格', '未驗證', 'Verification Log'):
+      self.assertIn(term, after)
+
   def test_invariant_plan_and_evidence_follow_both_testing_modes(self):
     spec = (ROOT / 'skills/to-spec/SKILL.md').read_text()
     for stage in (section(spec, '2. 擬定測試 seam', '2a. **ADR'),

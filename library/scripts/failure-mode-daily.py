@@ -34,6 +34,8 @@ PROBE_KV_RE = re.compile(r"(?:^|\s)probe=(\S*)")
 MODE_KV_RE = re.compile(r"(?:^|\s)mode=(\S*)")
 PR_REF_RE = re.compile(r"^(?:PR\s*#|#|(?:(?:github|bitbucket):)?(?:github\.com|bitbucket\.org)/[^/\s]+/[^#\s]+#)(\d+)\b", re.I)
 LOCAL_SHA_RE = re.compile(r"^(local:[^\s@＋]+@[0-9a-fA-F]{6,40})(?:[\s＋].*)?$")
+# 只認「兩位數票號＋發現代號」；「功能名 T03」的 T03 本身是票號，合併會少算。
+TICKET_FINDING_RE = re.compile(r"^(\d{2}) [A-Z]\d{1,3}$")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 
 
@@ -144,6 +146,9 @@ def normalize_work_unit(repo: str, ref: str) -> tuple[str, str]:
   local_m = LOCAL_SHA_RE.match(clean_ref)
   if local_m:
     return clean_repo, local_m.group(1)
+  finding_m = TICKET_FINDING_RE.match(clean_ref)
+  if finding_m:
+    return clean_repo, finding_m.group(1)
   return clean_repo, clean_ref
 
 

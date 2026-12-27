@@ -172,11 +172,11 @@ User invokes with a loose idea, or accepts the proposal after a requirements gat
 User invokes with a board (or the session resumes one). A named ticket is optional — without one, the agent picks the next decision, not the user's priorities.
 
 1. Load **map.md** only — the low-res view, not every ticket body. Done when: destination and Notes are in context.
-2. Choose the ticket: the user-named one, else the first frontier ticket from `scripts/frontier.sh`. **Claim it** (`status: claimed`) before any work. Done when: exactly one ticket is claimed.
+2. Choose the ticket: the user-named one, else the first frontier ticket from `scripts/frontier.sh`. If small, independent frontier decisions share evidence and a deadline, offer to handle those named tickets in sequence to avoid repeating setup. Explain the extra time. Only an explicit request or acceptance expands the batch; otherwise keep one. **Claim it** (`status: claimed`) before any work. Done when: exactly one ticket is claimed.
 3. Resolve it by its type — zoom into related or closed tickets on demand; consult whatever the map's Notes name. HITL tickets resolve only through live exchange with the user.
 4. Record: write `## Resolution` on the ticket, set `status: closed`, append one line to the map's Decisions-so-far (name wrapping the link + one-line gist). Done when: all three writes exist.
 5. Update the frontier: create-then-wire any newly surfaced tickets; graduate fog the answer made specifiable (clearing each graduated patch from Not yet specified); rule mis-scoped tickets out of scope; update or delete tickets the decision invalidated. Done when: the board reflects the new state of knowledge.
-6. Stop after one ticket. When the frontier is empty and no fog remains, the map is clear: **hand off, don't build** — run /to-spec to collapse the map's linked decisions into a spec, then /to-tickets and /implement as usual. Skipping to-spec throws the linked detail away.
+6. Stop after one ticket unless the user approved a batch. For that batch, repeat steps 2–5 one ticket at a time, rechecking readiness and keeping every human decision separate. Stop if the next agreed ticket is blocked or the agreed list ends. When the frontier is empty and no fog remains, the map is clear: **hand off, don't build** — run /to-spec to collapse the map's linked decisions into a spec, then /to-tickets and /implement as usual. Skipping to-spec throws the linked detail away.
 
 ## 踩過的坑
 

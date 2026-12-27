@@ -1,6 +1,6 @@
 # 派工前先核對席位與權限
 
-派工前請自備終端後端、席位清單與開席程式。公開版附的是介面說明，不是可直接啟動的席位。只想驗證派工同意規則，可在公開 repo 根目錄執行 `bash skills/agent-dispatch/scripts/tests/explicit-consent-contract.test.sh`，不需要帳號或終端服務。
+派工前請自備終端後端、席位清單與開席程式。公開版附的是介面說明，不是可直接啟動的席位。只想驗證派工同意規則，可在公開 repo 根目錄執行 `bash library/skills/agent-dispatch/scripts/tests/explicit-consent-contract.test.sh`，不需要帳號或終端服務。
 
 ## 先確認誰能派、可以送什麼
 

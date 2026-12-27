@@ -12,6 +12,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "entry=\"${CLAUDE_PLUGIN_ROOT}/hooks/tool-upgrade-guard.py\"\nreadable() { [ -f \"$1\" ] && [ -r \"$1\" ] && [ -s \"$1\" ] && [ ! -L \"$1\" ]; }\navailable() { file=$(command -v -- \"$1\" 2>/dev/null) && [ -f \"$file\" ] && [ -x \"$file\" ]; }\nmissing=''\nfor tool in python3; do\n  available \"$tool\" || missing=\"${missing:+$missing、}$tool\"\ndone\nif ! readable \"$entry\"; then\n  printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：入口檔缺失或權限不足，無法啟動。請重新安裝本包。\"}'\nelif [ -n \"$missing\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：缺少：'\"$missing\"'。無法確認「執行系統或套件升級指令前檢查版本注意事項與固定 SHA 防誤升」可用。請安裝缺件，核對指定位置或 PATH 後重開。\"}'\nelse\n  off=\"${TOOL_UPGRADE_GUARD_OFF-$HOME/.claude/hooks/tool-upgrade-guard.off}\"\ncase \"$off\" in\n  '~') off=\"$HOME\" ;;\n  '~/'*) off=\"$HOME/${off#??}\" ;;\n  '~'*) printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：待確認：自訂位置無法核對。請使用絕對路徑後重開。\"}'; exit 0 ;;\nesac\nnotes=\"${TOOL_UPGRADE_NOTES-$HOME/.claude/references/tool-upgrade-notes.json}\"\ncase \"$notes\" in\n  '~') notes=\"$HOME\" ;;\n  '~/'*) notes=\"$HOME/${notes#??}\" ;;\n  '~'*) printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：待確認：自訂位置無法核對。請使用絕對路徑後重開。\"}'; exit 0 ;;\nesac\nif [ -e \"${off:-.}\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：升級檢查已停用，請核對 TOOL_UPGRADE_GUARD_OFF 指向的停用檔。\"}'\nelif ! readable \"$notes\"; then\n  printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：缺少可讀的工具清單，已辨識的升級會被拒絕。請依包內範例建立清單並用 TOOL_UPGRADE_NOTES 指定。\"}'\nelse\n  printf '%s\\n' '{\"systemMessage\":\"[tool-upgrade-guard] 自檢：待確認：清單存在。請依包內範例核對格式、工具與釘版來源，無效清單會使升級遭拒。\"}'\nfi\nfi",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

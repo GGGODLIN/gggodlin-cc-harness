@@ -21,8 +21,9 @@ claude plugin install skill-description-gate@claude-harness --scope user
 
 ## 執行環境需求
 
-- **必要條件**：支援 plugin 的 Claude Code、Bash、Python 3。
+- **必要條件**：支援 plugin 的 Claude Code、Bash、jq。先執行 `jq --version`，若找不到指令請先安裝 jq 並確認 PATH，否則會略過檢查。
 - 安裝完成後請重新啟動 Claude Code 讓 hook 生效。
+- 新開或恢復對話時，接線自檢會顯示本包的本機工具狀況。缺件請依提示補齊後重開；「待確認」請按上方條件核對。自檢不會執行待檢工具、連線或代改設定；找到工具不代表功能已實測。停用本包後重開即停止提示。
 
 ## 如果以前手動裝過（舊版註冊對照）
 

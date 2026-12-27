@@ -1,6 +1,6 @@
 {
   "name": "dotenv-read-gate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "這支 hook 會攔截它辨識出的 `.env` 直接讀取及整檔輸出，避免把密碼或金鑰印進對話。",
   "author": {
     "name": "Harness maintainers"

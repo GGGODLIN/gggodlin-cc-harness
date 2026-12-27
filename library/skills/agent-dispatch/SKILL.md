@@ -22,7 +22,8 @@ main 開 Herdr session 的總入口，分**實作 worker**（一 repo 一包票�
 ## 單席交接（新路）
 
 1. **寫交代並開席**：依 `assets/seat-handoff-template.md` 分列任務／邊界／脈絡，逐字貼使用者原話、另列 main 判讀，要求回覆第一行只寫「做完了」或「卡住了：缺什麼」。跑 `python3 scripts/open-seat.py <seat-id> <brief-file> <cwd> --log-dir <目錄>`（僅使用者當次明講模型／effort 才加 `--model`/`--effort`，禁指定外殼）。失敗或 Herdr 未跑即停下回報，不改走原生 subagent 或 pi-subtask、不換模型、不拉起 Herdr。
-2. **核首則送達並記三識別**：記 `terminal`、`session_id` 與送出時 `turn`（首則 `1`）。僅 `first_message.sent` 與 `started` 皆 true 算接到，否則 `hc read <terminal>` 看畫面回報、不自動重送。
+   - Claude 唯讀席沿用已信任的 repo。若需讀暫存材料，就在開席前依 `references/herdr-notes.md`「新 worktree 的信任確認框」準備與 brief 同層的獨立私人資料夾，`--add-dir` 只指向那一包，不傳 brief 的父目錄。
+2. **核首則送達並記三識別**：記 `terminal`、`session_id` 與送出時 `turn`（首則 `1`）。收據的 `first_message.sent` 與 `first_message.started` 都是布林值 `true` 才算接到，否則 `hc read <terminal>` 看畫面回報、不自動重送。
 3. **背景等待並收件**：背景 Bash 跑 `hc wait <terminal> --timeout 1800 --json`（最多等 30 分鐘）（指名位址供 Stop 檢查辨歸屬）。
    - 喚醒後跑 `python3 scripts/worker-turns.py --harness <harness> --session <session_id> --turn <turn>`（Claude Code 加 `--cwd <cwd>`）讀本輪回覆全文：首行「做完了」才算交件；「卡住了：…」、空白、舊答案或讀檔失敗算未交付並回報。
    - 逾時未回時 `hc read <terminal>` 看畫面回報未交付。

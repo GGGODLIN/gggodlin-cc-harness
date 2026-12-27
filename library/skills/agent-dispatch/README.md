@@ -10,7 +10,7 @@
 - [副本與派工整合測試](/library/skills/agent-dispatch/scripts/tests/seat-sandbox.test.py)
 
 ```bash
-python3 -IB skills/agent-dispatch/scripts/tests/seat-sandbox.test.py SandboxModuleTest
+python3 -IB library/skills/agent-dispatch/scripts/tests/seat-sandbox.test.py SandboxModuleTest
 ```
 
 這個範例只跑 `SandboxModuleTest`。看到 `OK` 表示副本模組通過，不能據此認定派工已接通。副本用來隔開工作目錄，不限制程序存取其他路徑。
@@ -55,7 +55,7 @@ python3 -IB skills/agent-dispatch/scripts/tests/offline-reply.test.py -v
 在公開 repo 根目錄執行：
 
 ```bash
-bash skills/agent-dispatch/scripts/tests/explicit-consent-contract.test.sh
+bash library/skills/agent-dispatch/scripts/tests/explicit-consent-contract.test.sh
 ```
 
 [派工同意測試](/library/skills/agent-dispatch/scripts/tests/explicit-consent-contract.test.sh)會載入[文字斷言工具](/library/skills/agent-dispatch/scripts/tests/contract-assertions.sh)並讀取[派工說明](/library/skills/agent-dispatch/references/session-routing.md)。私人版檢查終端選路的四個提示。公開版這四項改查[終端規則](/library/rules/common/terminal-backend-routing.md)的接線標記、[終端後端](/WIRING.md#終端後端)的操作介面與身分傳遞方式，以及讀者要自備的元件。兩版都保留主檔的派工同意與身分要求。

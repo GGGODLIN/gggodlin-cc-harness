@@ -51,6 +51,17 @@ def table() -> dict[int, Proc]:
   return {p.pid: p for pid in buffer[:count] if pid > 0 and (p := read(pid)) and not p.zombie}
 
 
+def pressure() -> str:
+  # The sysctl exports NOTE_MEMORYSTATUS_PRESSURE_* flags, not XNU's internal enum.
+  level = _U32()
+  size = ctypes.c_size_t(ctypes.sizeof(level))
+  if _libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level), ctypes.byref(size), None, 0) != 0:
+    return "unknown"
+  if size.value != ctypes.sizeof(level):
+    return "unknown"
+  return {1: "normal", 2: "warning", 4: "critical"}.get(level.value, "unknown")
+
+
 def footprint(pid: int) -> int:
   """Bytes the process is charged for, compressed and swapped pages included. RSS leaves those out,
   so a runaway whose memory got compressed can be missing from the top of the RSS list."""

@@ -11,11 +11,13 @@ upstream-status: orphaned
 
 # Resolving Merge Conflicts
 
+Git、Python 3.11 以上。先執行 `python3 -c 'import tomllib'`，若缺少模組，請改用含 tomllib 的 Python 3.11 以上版本，否則無法建立合併複查材料。
+
 Use only while Git reports unmerged paths.
 
 1. **Start with a compact summary** of the merge/rebase and unresolved paths:
    ```bash
-   python3 ~/.claude/skills/resolving-merge-conflicts/scripts/extract_conflict_context.py --repo .
+   python3 "${CLAUDE_SKILL_DIR}"/scripts/extract_conflict_context.py --repo .
    ```
    Keep the list of conflicted paths for step 7 (if lost after staging, recover with `git merge-tree --write-tree --name-only HEAD MERGE_HEAD` or `HEAD^1 HEAD^2`).
 
@@ -23,7 +25,7 @@ Use only while Git reports unmerged paths.
 
 3. **Inspect one conflicted file at a time**:
    ```bash
-   python3 ~/.claude/skills/resolving-merge-conflicts/scripts/extract_conflict_context.py --repo . --file <path>
+   python3 "${CLAUDE_SKILL_DIR}"/scripts/extract_conflict_context.py --repo . --file <path>
    ```
    Read the full file only when the compact output is insufficient to preserve intent. For binary, rename, or submodule conflicts, a missing text preview is not sufficient: inspect index stages, modes/commits, and history.
 
@@ -31,7 +33,7 @@ Use only while Git reports unmerged paths.
 
 5. **Re-check unresolved conflicts after each file** until empty, repeating Steps 2–5:
    ```bash
-   python3 ~/.claude/skills/resolving-merge-conflicts/scripts/extract_conflict_context.py --repo .
+   python3 "${CLAUDE_SKILL_DIR}"/scripts/extract_conflict_context.py --repo .
    git diff --name-only --diff-filter=U
    ```
 
@@ -40,9 +42,9 @@ Use only while Git reports unmerged paths.
 7. **Review every conflicted file for a side whose change disappeared.** Build the three-diff bundle (base to ours, base to theirs, base to the result) via `prepare_merge_review.py` (pick the matching mode; do not run both):
    ```bash
    # In-progress merge after staging resolved files (MERGE_HEAD present):
-   python3 ~/.claude/skills/resolving-merge-conflicts/scripts/prepare_merge_review.py --repo . --staged --out /tmp/merge-review-bundle.txt
+   python3 "${CLAUDE_SKILL_DIR}"/scripts/prepare_merge_review.py --repo . --staged --out /tmp/merge-review-bundle.txt
    # Already-committed merge or delegated worker handoff (HEAD^1 vs HEAD^2):
-   python3 ~/.claude/skills/resolving-merge-conflicts/scripts/prepare_merge_review.py --repo . --commit HEAD --out /tmp/merge-review-bundle.txt
+   python3 "${CLAUDE_SKILL_DIR}"/scripts/prepare_merge_review.py --repo . --commit HEAD --out /tmp/merge-review-bundle.txt
    ```
    (During rebase with `REBASE_HEAD`, compute `base=$(git merge-base HEAD REBASE_HEAD)` and emit `git diff "$base" HEAD -- <path>`, `git diff "$base" REBASE_HEAD -- <path>`, and `git diff --cached "$base" -- <path>` for each step-1 path.)
 

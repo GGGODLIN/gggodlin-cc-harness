@@ -351,6 +351,25 @@ class FailureModeDailyTest(unittest.TestCase):
     out_reversed = self.run_cli()
     self.assertIn("- F5.2：5 張獨立工作單", out_reversed)
 
+  def test_finding_codes_after_ticket_number_count_as_one_ticket(self):
+    d = (TODAY - timedelta(days=1)).isoformat()
+
+    def tagged(refs):
+      return "".join(
+        f"{d} | Failure-miss | F6 | demo | {ref} | 條件 → 症狀 | implement-review [reviewed {d} 不改 probe=F6.1]\n" for ref in refs
+      )
+
+    # 票 08 的三個發現加上三張別的票 → 4 單，沒有候選就靜默；補一張新票才滿 5 單
+    refs = ["08 T04", "08 T10", "08 C11", "04 P09", "07 P12", "sample/02"]
+    self.tax.write_text(HEAD + tagged(refs))
+    self.assertEqual(self.run_cli().strip(), "__SILENT__")
+    self.tax.write_text(HEAD + tagged([*refs, "09 C01"]))
+    self.assertIn("- F6.1：5 張獨立工作單", self.run_cli())
+
+    # 功能名後面的 T03 本身就是票號，不能合併
+    self.tax.write_text(HEAD + tagged([f"sample-flow T0{k}" for k in range(1, 6)]))
+    self.assertIn("- F6.1：5 張獨立工作單", self.run_cli())
+
   def test_top3_cap_with_ten_qualifying_subitems_and_decision_lifecycle_suppression(self):
     dec_block = "## 累犯決策紀錄（回流機制追加區）\n\n每行五欄：略\n\n"
     base_head = HEAD.replace("## 案例登記", dec_block + "---\n\n## 案例登記")

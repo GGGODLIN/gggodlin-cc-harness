@@ -51,6 +51,22 @@ class PrReviewReportProjectionContractTest(unittest.TestCase):
     self.assertIn("`action=no-op` 的 inline-comment block 只留在完整證據副檔", self.command)
     self.assertIn("發現總覽仍保留所有 finding", self.command)
 
+  def test_reviewer_written_reproductions_stay_pending_without_both_sources(self):
+    start = self.command.index("## Step 4: Cross-Axis Verification Pass")
+    step = self.command[start:self.command.index("## Step 4.5:", start)]
+    for heading in ("#### Verification Prompt to CC", "#### Verification Prompt to Codex"):
+      prompt = step.split(heading, 1)[1].split("```", 2)[1]
+      self.assertIn("$REPRO_EVIDENCE_RULE", prompt)
+    consensus = step.split("### 4.3a", 1)[1].split("### 4.3b", 1)[0]
+    self.assertIn("$REPRO_EVIDENCE_RULE", consensus)
+    rule = step.split("### Step 4.1:", 1)[0]
+    for term in ("$REPRO_EVIDENCE_RULE", "自寫", "預期依據", "能區分", "不能確認也不能駁回",
+                 "正式路徑", "任一", "INCONCLUSIVE", "待查證", "不要求另寫測試"):
+      self.assertIn(term, rule)
+    actions = self.report_structure.split("## Action Items", 1)[1].split("### Must Fix", 1)[0]
+    for term in ("自寫", "待查證", "參考用", "action=no-op", "不建議修碼"):
+      self.assertIn(term, actions)
+
   def test_fable_shadow_trial_wiring_is_retired(self):
     self.assertIn("Model comparison trials do not run inside `/pr-review`", self.command)
     self.assertNotIn("#### 🔬 Fable 影子對照", self.command)

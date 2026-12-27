@@ -12,6 +12,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "entry=\"${CLAUDE_PLUGIN_ROOT}/hooks/skill-description-gate.sh\"\nreadable() { [ -f \"$1\" ] && [ -r \"$1\" ] && [ -s \"$1\" ] && [ ! -L \"$1\" ]; }\navailable() { file=$(command -v -- \"$1\" 2>/dev/null) && [ -f \"$file\" ] && [ -x \"$file\" ]; }\nmissing=''\nfor tool in bash jq; do\n  available \"$tool\" || missing=\"${missing:+$missing、}$tool\"\ndone\nif ! readable \"$entry\" || [ ! -x \"$entry\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[skill-description-gate] 自檢：入口檔缺失或權限不足，無法啟動。請重新安裝本包。\"}'\nelif [ -n \"$missing\" ]; then\n  printf '%s\\n' '{\"systemMessage\":\"[skill-description-gate] 自檢：缺少：'\"$missing\"'。無法確認「編輯 `SKILL.md` 後檢查 description 是否誤寫流程摘要或違反漸進揭露規則」可用。請安裝缺件，核對指定位置或 PATH 後重開。\"}'\nelse\n  printf '%s\\n' '{\"systemMessage\":\"[skill-description-gate] 自檢：本機工具齊備，尚未驗證實際觸發。\"}'\nfi",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }
