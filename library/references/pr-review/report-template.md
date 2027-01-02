@@ -25,7 +25,6 @@
 **覆蓋 (ENH-A)**: selected primary `|F|=N` → covered C / no-issues R / skipped S / **missed M**（未選 primary：`N-A (primary not selected)`；chunked: 是/否，門檻 15 檔 or 800 行）；範圍模式照 `coverage.counts` 寫三個數字：`|F|=N` → 已審 A / 明確跳過 S / **未交代 U**（A+S+U=N），不寫 covered／missed
 **定位 (ENH-B)**: selected findings anchored exact X / ambiguous Y / **FAILED Z**
 **React-doctor (2.97)**: 新引入 N 條 / 未引入新問題（既有 M 條不計）/ SKIPPED (<reason>) / N-A（非 React PR）
-**Type-aware diff-lint (2.975)**: 新引入 N 條 / 改動檔內未引入新問題 / SKIPPED (<reason>) / N-A（無 TypeScript 檔）；有 `skipped_files`／`unchecked_files`／`unbaselined_files`／`generated_files`／`unmatched_files` 時附在行尾；只查改動檔、不涵蓋改動波及的未改動檔；只出現在單一 PR 報告；非初次 reviewer selection cell
 **Formal spec traceability (2.65)**: selected formal-spec cell 的 `SKIPPED (<reason_code>)` 加三態之一——`SKIPPED (no normative source)` / `SKIPPED (normative sources scanned, none intersect)` / `SKIPPED (scan not run: <原因>)`——/ `DISPATCHED（clauses C / findings F / observations O / invalidated I）` / `FAILED (<reason_code>)`；未選定寫 `N-A (not selected)`
 **審查軸狀態**: 只列 selected initial set 與既有 4.1／4.2 verification results（PASS／FAIL／N-A + 證據或原因，禁 PENDING；取消初次 reviewer 不算未完成，也不算已完成）。
 
@@ -66,10 +65,6 @@ Per-file table: filename, change type, description（一般 PR 加 Step 2.55 的
 ## React-doctor 機械掃描
 
 （僅「新引入 N 條」時出現；每條列 rule id + file:line + 修法提示 + CC 建議級別；與模型 finding 重合者改於該 finding 複查欄註佐證。）
-
-## 型別新增違規機械掃描
-
-（僅 Type-aware diff-lint header 為「新引入 N 條」時出現；格式同上：rule id + file:line + 一行修法提示 + CC 建議級別。`no-unsafe-assignment` 的修法寫在輸入端驗證或收窄型別，不寫「改型別註記」。Step 2.975）
 
 ## 發現總覽
 

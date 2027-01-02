@@ -52,6 +52,7 @@ ccsi index
 ```sh
 ccsi index                                          # 建立或增量更新索引（三個 vendor 都掃）
 ccsi index --vendor codex                           # 只掃指定 vendor（cc / codex / pi）
+ccsi ls --refresh --vendor cc                       # 更新 CC 索引並列出路徑
 
 ccsi search "查詢字串" -k 10                         # 全文檢索（64-trigram 摘要，約 66 個中文字）
 ccsi search "Herdr 左下角 狀態" -C 2                 # 顯示同檔案中命中列前後各最多 2 筆訊息
@@ -82,8 +83,17 @@ SQL
   - Linux／其他：`${XDG_CACHE_HOME:-~/.cache}/cc-session-index/index.sqlite`（僅接受絕對路徑之 `XDG_CACHE_HOME`）
   - 自訂覆寫：設定環境變數 `CCSI_DB_DIR=/path/to/dir`
 - 額外來源：在 `${XDG_CONFIG_HOME:-~/.config}/cc-session-index/extra-roots` 每行寫一個 `<vendor> <絕對路徑>`（`#` 開頭為註解），例如把舊對話搬到外接儲存後寫 `cc /Volumes/Archive/claude-projects`。檔案從預設來源搬進額外來源時，會以新路徑重新索引。額外來源在索引時不存在（例如外接碟沒插），它的紀錄會保留在索引裡；但搜尋結果要回讀原檔，所以資料夾回來之前 `search` 顯示不出這些結果，並會在 stderr 說明。
-- `ccsi index` 會持有 `<DB_DIR>/index.lock` 的 `flock` 獨占鎖。如果資料庫結構或文字抽取版本變更，請執行不帶 `--vendor` 的 `ccsi index`，從所有設定的來源重建。程式會先在同一目錄建立新索引，完成後在鎖內原子換上。重建期間仍可搜尋舊索引。
-- 定時背景增量更新（選用）：macOS `LaunchAgent`（`StartInterval=900`）與 Linux `crontab` 設定範例見英文版 [README.md](/library/cc-session-index/README.md) 的 `Scheduled Background Refresh` 小節
+- `ccsi ls` 列出已入索引的路徑。加上 `--refresh` 會先更新選定的來源。每次 `index` 或 `ls --refresh` 都會獨立走訪，再取得一次 `<DB_DIR>/index.lock`。預設最多等鎖 60 秒，可用 `CCSI_LOCK_TIMEOUT` 調整。拿到鎖後才與最新索引比對，再次核對疑似變更或消失的檔案。大量更新時其他寫入者仍可能需要等待。
+- `events --session` 直接讀取對話原檔。目錄未變動時，可重用 `<DB_DIR>/names-v2/` 內的檔名清單。這份快取只含路徑及目錄中繼資料，可安全刪除。首次查找可能較慢。建索引仍會逐檔檢查。
+- 如需定時更新，請參考英文版 [README.md](/library/cc-session-index/README.md) 的 `Scheduled Background Refresh` 小節，內有 macOS LaunchAgent 與 Linux crontab 範例。
+
+## SQLite WAL 與唯讀副本
+
+請把索引放在本機檔案系統。新建及重建的索引使用 SQLite 預寫式日誌（WAL）。現有 v3 索引會在更新時原地切換，不必重建。若其他連線阻止切換，當次沿用原模式，下次再試。v3 結構不變，遵守同一把鎖的舊版 v3 仍能讀寫。若需升級舊結構或抽取版本，請執行不帶 `--vendor` 的 `ccsi index`，並依提示關閉讀取連線。
+
+使用 WAL 時，讀取交易會保留開始時的快照。更新後 `ccsi` 會執行不等待讀者的被動式 checkpoint。長時間未結束的讀取交易可能讓日誌無法回收，**WAL 沒有固定大小上限**。請結束長交易，讓 SQLite 有機會完成 checkpoint。請交由 SQLite 管理 `-wal`、`-shm` 和 `-journal`。要複製使用中的索引，請使用 SQLite 備份 API，或先關閉所有連線並確認沒有附屬檔，再複製主檔。
+
+`search`、`query`、`schema` 和不帶刷新的 `ls` 會先用 SQLite 一般唯讀模式。若無法以唯讀模式開啟且沒有附屬檔，才可能改用 `immutable=1`。這個模式會略過 SQLite 鎖，只適合內容固定的獨立副本。程式會在讀取前後核對主檔身分、大小、時間戳記和附屬檔，偵測到變動就報錯。遇到錯誤請捨棄該次輸出。
 
 ## 已知限制
 

@@ -169,6 +169,33 @@ class GateTest(unittest.TestCase):
     decision, _ = self.run_hook(f"trap 'git -C {self.repo} worktree remove --force {tree}' EXIT; true")
     self.assertEqual(decision, 'deny')
 
+  # known-good: a search pattern is data. 2026-12-15..28 blocked twelve read-only searches, some for quotes inside the pattern.
+  def test_search_patterns_that_spell_out_the_command_are_allowed(self):
+    for command in (
+        "command grep -nE 'rm -f |git worktree remove|NO_REMOTE' notes.txt | cut -c1-155",
+        """P=a.txt; command grep -nE '"name": "(Skill|mcp__[^ "]+)"|git worktree remove|rm -?f? ' "$P" | head""",
+        """cat a.txt | command grep -v '"git worktree remove' | cut -c1-154""",
+        "cd /tmp && rg -n 'force|git worktree remove|--force' src",
+        "for f in a b; do /usr/bin/grep -c 'git worktree remove' \"$f\"; done",
+        "n=$(LC_ALL=C grep -c 'git worktree remove' a.txt); echo $n",
+        """awk '/^x/{l=$1} /"name": "(Bash|Skill)"/ && /Skill"|git fetch|worktree remove|git rm /{print l}' a.txt""",
+        "find . -name '*.md' -print0 | xargs -0 command grep -l 'git worktree remove'"):
+      self.assertEqual(self.run_hook(command)[0], 'allow', command)
+
+  # known-bad pair: a search next to, feeding, or naming a removal does not exempt the removal itself.
+  def test_a_search_does_not_exempt_a_real_removal(self):
+    tree = self.worktree('searched')
+    (tree / 'app.py').write_text('changed\n')
+    remove = f'git -C {self.repo} worktree remove --force {tree}'
+    for command in (f"grep -n 'git worktree remove' notes.txt; {remove}",
+                    f"rg -q 'x' notes.txt && {remove}",
+                    f"bash -c '{remove}'",
+                    f"grep -q x notes.txt || bash -c '{remove}'",
+                    'rg -l x | xargs git worktree remove --force',
+                    """awk '{ system("echo; git worktree remove --force " $1) }' list.txt""",
+                    f"rg -l x | xargs -I{{}} sh -c '{remove}'"):
+      self.assertEqual(self.run_hook(command)[0], 'deny', command)
+
   # boundary: targets the gate cannot read are denied, including the exact 2026-12-05 loop.
   def test_loop_variable_target_is_denied(self):
     command = (f'for w in t03 t04; do git -C {self.repo} worktree remove --force {self.root}/wt/worker-$w '

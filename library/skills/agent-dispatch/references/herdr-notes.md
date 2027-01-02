@@ -54,6 +54,7 @@
 
 ### 續接
 
+- Core：跑過 agent 的終端回到 shell 後，從 agent 裡直接 `hc send` 啟動指令會被包成 `<hc from=…>…</hc>`，zsh 報 `parse error near '\n'`（hc 0.1.23，2026-12-15 與 12-31 共 3 次）。改送 `env -u HC_TERMINAL_ID hc send <t> "<啟動指令>"`，2026-12-15 以此在原終端接回 Claude Code worker，終端編號與收據不變。從沒跑過 agent 的新終端不會被包，所以 `start-worker.sh` 不受影響。下面各條的「送」都指這個寫法；Codex、pi 未實機驗過。
 - Claude Code：原生訂閱 worker 在原 pane 回到 shell 後送 `claude <啟動參數> --resume <session>`。配方 worker 改送 `cc-pick --recipe '<收據的 recipe JSON>' <其餘啟動參數> --resume <session>`：互動 zsh 的 `claude` 是 `cc-pool-shell.sh` 的白名單 `env -i` 函式，會清掉 `ANTHROPIC_BASE_URL` 等配方變數；`cc-pick` 外殼自己設好配方環境，再把配方後面的參數原樣交給 `claude`。參數傳遞已用 `CCP_MODEL_MAP_PREVIEW=1` 預覽驗過，尚未實機接回。`cc-pick --dry-run` 只印環境對映，不含交給 `claude` 的參數，不能拿來拼裸 `claude`。
 - Codex：在原 pane 回到 shell 後 `herdr agent start <name> --kind codex --pane <pane> -- resume <session> -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox`，接回同一 session 與同一檔，模型沿用原 session。實測當下沒帶 `-c`，resume 時同樣跳更新選單；`codex resume --help` 列有 `-c`。
 - pi：同樣參數加 `--approve --session-id <同一 uuid>` 重開即接回同一檔。pi 要用 `/quit` 離開，Ctrl-C 只清輸入列。

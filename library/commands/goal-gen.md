@@ -73,7 +73,7 @@ Plan 階段做的 fact-check 只查文件 / API，**查不出「user 環境實�
 | Cloud API | `gh auth status` / `aws sts get-caller-identity` / `gcloud auth list` | 登入過期 / 帳號未 link |
 | Existing service | `curl --max-time 2 <endpoint>` + `lsof -i:<port>` | Port 衝突 / 舊 daemon 還在 |
 | Git push | `git remote -v` + `gh auth status` | SSH key 沒設 / token 過期 |
-| 任務會 git commit | `git status --porcelain` | 工作區有**非本任務**的未 commit 改動 → 自主 per-task commit 會把無關改動吸進 commit、破壞 clean-rollback；列 ⚠️ 請 user 先 stash / commit 掉 |
+| 任務會 git commit | `git status --porcelain` | 只看任務**會改到的檔**：已有別人未 commit 的改動 → 點名提交仍會把同一檔的舊改動一起收進去，列 ⚠️ 請 user 先 stash / commit 該檔。其他檔的未 commit 改動不擋、不列待辦，但 goal 條件要寫明每次用 `git commit --only -m "<訊息>" -- <本任務路徑>`（新檔先 `git add --intent-to-add -- <路徑>`） |
 | sudo 需求 | grep task description「sudo / install / system」字 | 必須 user 自己跑 |
 | Mic / Camera / 輔助使用等系統權限 | 沒有查詢指令（`tccutil` 只有 `reset`，會清掉既有授權，不要拿來查） | 直接列 ⚠️ 請 user 確認已授權 |
 

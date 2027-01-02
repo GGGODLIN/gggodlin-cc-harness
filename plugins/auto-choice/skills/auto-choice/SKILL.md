@@ -1,10 +1,10 @@
 ---
 name: auto-choice
-description: "Use when 一段實作已完成、交回或合併前，需要列出實作者在規格或 prompt 沒寫到的地方自己做了哪些決定——implement closeout 在 commit 前呼叫；使用者說「列出你替我做的決定」「auto-choice」「這段你自己拍板了什麼」，或臨時修改越改越大、/goal 或 handoff-impl 跑完、subagent 交件回來時也用。Do not use for 正確性 code review（/code-review）、範圍或 YAGNI 審查（review-implement）、實作前的 spec review（review-spec）、修改程式碼或修 bug。"
+description: "Use when 一段實作已完成、交回或合併前，需要列出實作者在規格或 prompt 沒寫到的地方自己做了哪些決定——implement closeout 在 commit 前呼叫；使用者說「列出你替我做的決定」「auto-choice」「這段你自己拍板了什麼」，或臨時修改越改越大、/goal 或外派 worker 跑完、subagent 交件回來時也用。Do not use for 正確性 code review（/code-review）、範圍或 YAGNI 審查（review-implement）、實作前的 spec review（review-spec）、修改程式碼或修 bug。"
 metadata:
   upstream: dzhng/skills
-  upstream-path: skills/engineering/audit-decisions/SKILL.md
-  upstream-pinned: 5e69685d935be8fffccfbe0224f9aa57d078e611
+  upstream-path: skills/review/audit-decisions/SKILL.md
+  upstream-pinned: e8208f78664e2af0a646c7030a223d3c45aaa454
 ---
 
 <!-- 本檔在契約測試底下：python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py；bash ~/.claude/skills/implement/scripts/tests/review-implement-handoff-contract.test.sh（接線）；python3 ~/.claude/commands/tests/test_independent_verification_and_consensus_gates.py -->
@@ -23,26 +23,29 @@ metadata:
 
 完成條件：八類皆標有／無；每條具出處。若決定引用歷史資料，就在組盲審卡前讀[決策回查的「不外送」](references/decision-revalidation.md)，分開本機出處和可轉交的條件。
 
-## 2. 判定與三家族共識閘
+## 2. 判定與單席盲審
 
 每條填兩值：**判定**（`sound`／`unsound`／`needs-user`）與**把握度**（低／中／高，決定排序）。
 
 - **非補丁原則**：「能跑」不算合理；僅剛好蓋過失敗案例的修法（調大 timeout/buffer、特例）判 `unsound`。`unsound` 須寫該從哪個正確決定重做（必須成立的性質），不寫補丁。可客觀推導（數學／時區／協定）或與同專案規格／型別／註解矛盾卻靠自寫斷言轉綠者一律判 `unsound`，不偽裝成 `needs-user`。
 - **四類紅線（不得判 `sound`）**：凡規格或提示詞未明文授權，卻改變**權限（permissions）**、**信任／驗證邊界（trust/auth boundaries）**、**資料揭露範圍（data exposure）**，或引入**破壞性／對外副作用（destructive/external side-effects，如刪資料、寫外部系統、對外請求或通知）**者，一律不得標 `sound`——違背規格／型別／安全不變量判 `unsound`，無客觀正解判 `needs-user`（交回標 `BLOCKING_CHOICE`）。
 - **`needs-user`**：僅留品味、產品方向、外部成本或上述四類未明文邊界變更；每條附可撤回的暫定做法與撤回方式（無人值守可照暫定做法續行，但改變對外計算結果或命中四類紅線者仍標阻斷，見第 5 節）。
-- **三家族共識閘（Step 1 掃出 ≥1 條實質決定時自動執行；掃出 `0 條` 實質決定時直接跳過）**：將全部待判決定整理為**去除判定與把握度**的盲測決策卡，**單一批次**平行送交三個**不同家族**模型投票（1 批 3 席，不逐條拆送防 429）。從執行轉錄核對各席**實際服務模型**確屬不同家族（由讀者自備不同家族的模型接線），禁同家族別名冒充，且全程不計算、不儲存、不比對任何**驗證用途 hash**：
-  - **3/3 不同家族全數回 `proceed`**：通過共識閘（可維持 `sound`，並於既有帳本判定理由欄附記三家族共識摘要）；四類**紅線永遠優先於共識閘**，命中者仍不得標 `sound`。
-  - **任一家回 `ask-user` 或 `reject`**：攔下不得自動放行，升格為 `needs-user` 或 `unsound`（維持 `BLOCKING_CHOICE` 語意），於既有帳本理由欄記喊停家族與理由（不建第二帳本）。
-  - **缺席 1 家（429／逾時／格式錯）**：僅在剩餘 2 個不同家族均回 `proceed` 時放行並於帳本與呈現標「**共識閘 2/3**（缺席：<模型與原因>）」；任一家異議即依上條升格為 `needs-user` 或 `unsound`（維持既有 `BLOCKING_CHOICE` 語意與呈現／阻斷規則），並記喊停家族與理由。
-  - **有效不同家族 ≤1 家（含原生單模型環境）或全掛**：退回現有單模型判定，於帳本與呈現明寫「**三家族共識閘未構成**（原因）」，不卡死收尾。
 
-完成條件：每條具判定與把握度；≥1 條時完成三家族共識閘與核對／降級揭露；四類紅線零標 `sound`；`unsound` 有正確決定、`needs-user` 有暫定做法與撤回方式。
+### 獨立盲審
+
+第 1 節掃出 ≥1 條實質決定時自動執行；掃出 `0 條` 實質決定時直接跳過盲審，仍寫帳本並做第 4 節稽查。獨立指另開新對話、不看主判；映射到的模型和 main 相同仍要派。
+
+1. 派前先備好一個唯讀評審角色（公開版不附，由讀者自備，只給讀取工具），查清它在目前設定下實際會用哪個模型，不憑 Opus 等別名推定。映射到哪個模型就由那個模型審，不為了等特定模型而跳過，也不改設定。沒有這個角色就照第 3 點標「未盲審（沒有評審角色）」，不拿一般角色頂替。把所有卡**去除判定與把握度**，**單一批次**只派一席獨立審查：`Agent(subagent_type: "<你的評審角色>")`，推理檔位由讀者決定。附上本節判定原則；每卡只給卡號、去識別的規格條件與擬採決定。要求只看卡面、不用工具，逐卡回 `卡號|proceed／ask-user／reject|具體理由`（保留／交本人／重做）。
+2. 從執行紀錄核對本次子對話的模型與檔位，僅見群組就只記群組。帳本與呈現都寫明「盲審：<實際模型>」；和 main 同款就加註「與 main 同模型，可能有相同盲點」。逐卡在既有帳本理由欄記盲審意見。`proceed` 只可維持原本合理的 `sound`；四類紅線永遠優先於盲審。`ask-user` 或 `reject` 不得自動放行，回查原始證據，依上述原則判 `needs-user` 或 `unsound`，維持第 5 節 `BLOCKING_CHOICE` 語意。
+3. 查不到有效映射、實際模型或檔位與派前查到的不符、逾時或失交時，退回主判，在帳本與呈現標「未盲審（原因）」，不算同意；若僅部分卡缺票、重號、錯碼或缺理由，僅該卡如此處理，保留其他卡的異議。派出後不補派、不換模型，不另開外部通道。全程不計算、不儲存、不比對任何**驗證用途 hash**。
+
+完成條件：每條具判定與把握度；實質決定逐卡有盲審理由或缺口；四類紅線零標 `sound`；`unsound` 有正確決定、`needs-user` 有暫定做法與撤回方式。完成後接第 3 節。
 
 ## 3. 寫帳本
 
 落點：openspec change → `openspec/changes/<change>/choices.md`；`.scratch/<feature>/` → `.scratch/<feature>/choices.md`；無 spec → scratchpad `choices-<主題>.md`。已存在則以本次 pass／commit 為標題 append（已記定案不重列重判）。
 
-如果已查實的前提反轉會影響權限、資料正確性、對外承諾或難以撤回的取捨，就在原判定理由標記「AI 自決：成立前提、來源」。別把共識票當成使用者核准。引用其他決定時只指回原處。
+如果已查實的前提反轉會影響權限、資料正確性、對外承諾或難以撤回的取捨，就在原判定理由標記「AI 自決：成立前提、來源」。別把盲審意見當成使用者核准。引用其他決定時只指回原處。
 
 每條六欄：**何時**（pass／commit）｜**決定**（一行標題＋白話情境：觸發事件、現在怎麼做、沒選的做法會怎樣；首見術語就地解釋）｜**規格缺口**｜**影響範圍**｜**判定**（值＋理由；`unsound` 附正確決定、`needs-user` 附暫定做法與撤回方式）｜**把握度**（低／中／高）。同區扎堆時於段尾建議回 spec 重切。完成後接 Step 4。
 
@@ -98,7 +101,7 @@ SNAPSHOT_TOTAL_LINES: <快照檔總行數>
 
 獨立稽核未完成時，在末行狀態前附上缺件、影響與補法：獨立判定須依包內第 2 節自備指定的模型接線；未接時依該節揭露限制，不能視為獨立同意。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。
 
-1. 開頭一行「先看這幾條」：把握度最低的 2–3 條（不分判定）。
-2. 分組排序：`needs-user` → `unsound` → `sound`（組內把握度由低到高；`sound` 照列）。
+1. 開頭一行「先看這幾條」：把握度最低的 2–3 條（不分判定）。若有難以撤回的決定，在同一行末尾用 **【！難以撤回】** 點名，不擠掉原清單。
+2. 分組排序：`needs-user` → `unsound` → `sound`（組內把握度由低到高；`sound` 照列）。若退版仍難消除實際影響（如已寄出的通知收不回），不論把握度，在該項前原樣加 **【！難以撤回】**，簡述留下的後果、已驗與未驗。標記不改排序、判定或停點。
 3. 附帳本 `file://` 連結與 Step 4 收尾行。
 4. 被 implement 呼叫時交回此段供 handback 引用（不重寫）；若含未修 `unsound` 或會改對外計算結果、權限、信任／驗證邊界、資料揭露範圍或破壞性／對外副作用之 `needs-user`，段首標 `BLOCKING_CHOICE` 交 main 停下裁決。

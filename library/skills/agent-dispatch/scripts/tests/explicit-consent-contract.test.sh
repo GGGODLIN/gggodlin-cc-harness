@@ -41,15 +41,20 @@ require '--launcher <name>'
 require 'launcher 不存在時不建 terminal，並指名缺哪一個'
 forbid_text "$text" 'Ticket 04 實作前不可用'
 
-# 使用者當輪點名的 headless 呼叫照做並提醒映射；顧問建議與模糊授權不算點名。
-headless_named='如果使用者在當輪明確點名要用 `claude -p`、`codex exec` 這類 headless 呼叫，就照做'
+# 使用者點名的 headless 呼叫照做並提醒映射；顧問建議與模糊授權不算點名。
+# 點名一次，同一場對話的同一件工作做完前都算數，換工作才重問。
+# 全文只留在 rules 那一份，SKILL 只放指針，避免兩份各改各的。
+headless_named='如果使用者明確點名要用 `claude -p`、`codex exec` 這類 headless 呼叫，就照做'
+headless_scope='同一場對話的同一件工作做完前都算數，不逐輪重問，換工作才重問'
 headless_warn='會繼承本 session 的模型映射'
-headless_not_named='顧問建議、上一輪的指定或「用什麼都行」不算點名'
+headless_not_named='顧問建議或「用什麼都行」不算點名'
 # 尚未遷移的呼叫端路徑要寫在決策點旁；只寫在 references 時，05 RED runner 把 advisor 原生 Fable 與 Codex 判成不可用。
 unmigrated='尚未遷移的呼叫端既有路徑照舊'
-for pattern in "$headless_named" "$headless_warn" "$headless_not_named" "$unmigrated"; do
+for pattern in '照 `~/.claude/rules/common/terminal-backend-routing.md` 的「第二意見或委派任務」那條，這裡不重抄' "$unmigrated"; do
   require "$pattern"
 done
+forbid_text "$text" "$headless_named"
+forbid_text "$text" '在當輪明確點名'
 require '使用者明說「派 worker」或「用 agent-dispatch」'
 require '未回覆、拒絕或取消時不派工，也不反覆遊說'
 require '如果任務或 repo 改變，或 worker 數增加，就在副作用前重新取得同意。'
@@ -133,9 +138,10 @@ require_text "$routing" '🔌 接線點：終端後端 — 見 WIRING.md'
 terminal=$(sed -n '/^## 終端後端$/,/^## /p' "$ROOT/../WIRING.md")
 require_text "$terminal" '開新的 worker pane 並在其中啟動 agent、往指定 pane 送文字、讀 pane 狀態'
 require_text "$terminal" '用環境變數（例如 pane ID 與 workspace ID）告訴目前的 session 它跑在哪個 pane'
-for pattern in 'claude -p' 'codex exec' 'launcher 加 `-p`' '不照貼顧問給的 headless 指令' '不自寫啟動器' 'config/second-opinion-seats.json' '該席目前不可用' '不自動拉起 Herdr server' "$headless_named" "$headless_warn" "$headless_not_named" "$unmigrated"; do
+for pattern in 'claude -p' 'codex exec' 'launcher 加 `-p`' '不照貼顧問給的 headless 指令' '不自寫啟動器' 'config/second-opinion-seats.json' '該席目前不可用' '不自動拉起 Herdr server' "$headless_named" "$headless_scope" "$headless_warn" "$headless_not_named" "$unmigrated"; do
   require_text "$routing" "$pattern"
 done
+forbid_text "$routing" '上一輪的指定'
 
 unmigrated_now='尚未遷移的呼叫端既有路徑照舊（advisor 的原生 Fable Agent）'
 session_routing=$(<"$ROOT/skills/agent-dispatch/references/session-routing.md")

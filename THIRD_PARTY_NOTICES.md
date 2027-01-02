@@ -164,8 +164,8 @@ For to-questionnaire, see the [local copy of the mattpocock/skills MIT license](
 - License: MIT
 - Copyright holder: Matt Pocock
 - Modified: yes
-- Paths: `commands/pr-review.md`, `commands/wait-what.md`, `skills/caveman`, `skills/debugging`, `skills/domain-modeling`, `skills/grill-me`, `skills/implement`, `skills/prototype`, `skills/resolving-merge-conflicts`, `skills/tdd`, `skills/to-questionnaire`, `skills/to-spec`, `skills/to-tickets`, `skills/wayfinder`, `skills/wizard`, `skills/write-pr-description`, `skills/zoom-out`
-- License text: `commands/pr-review.md.LICENSE-mattpocock-skills`, `commands/wait-what.md.LICENSE-mattpocock-skills`, `skills/caveman/LICENSE`, `skills/debugging/LICENSE-mattpocock-skills`, `skills/domain-modeling/LICENSE`, `skills/grill-me/LICENSE-mattpocock-skills`, `skills/implement/LICENSE`, `skills/prototype/LICENSE`, `skills/resolving-merge-conflicts/LICENSE-mattpocock-skills`, `skills/tdd/LICENSE`, `skills/to-questionnaire/LICENSE`, `skills/to-spec/LICENSE`, `skills/to-tickets/LICENSE`, `skills/wayfinder/LICENSE`, `skills/wizard/LICENSE`, `skills/write-pr-description/LICENSE-mattpocock-skills`, `skills/zoom-out/LICENSE`
+- Paths: `commands/pr-review.md`, `commands/wait-what.md`, `skills/debugging`, `skills/domain-modeling`, `skills/grill-me`, `skills/implement`, `skills/prototype`, `skills/resolving-merge-conflicts`, `skills/tdd`, `skills/to-questionnaire`, `skills/to-spec`, `skills/to-tickets`, `skills/wayfinder`, `skills/wizard`, `skills/write-pr-description`
+- License text: `commands/pr-review.md.LICENSE-mattpocock-skills`, `commands/wait-what.md.LICENSE-mattpocock-skills`, `skills/debugging/LICENSE-mattpocock-skills`, `skills/domain-modeling/LICENSE`, `skills/grill-me/LICENSE-mattpocock-skills`, `skills/implement/LICENSE`, `skills/prototype/LICENSE`, `skills/resolving-merge-conflicts/LICENSE-mattpocock-skills`, `skills/tdd/LICENSE`, `skills/to-questionnaire/LICENSE`, `skills/to-spec/LICENSE`, `skills/to-tickets/LICENSE`, `skills/wayfinder/LICENSE`, `skills/wizard/LICENSE`, `skills/write-pr-description/LICENSE-mattpocock-skills`
 
 ### obra/superpowers
 

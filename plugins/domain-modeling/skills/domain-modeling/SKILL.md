@@ -3,7 +3,7 @@ name: domain-modeling
 description: Build and sharpen a project's ubiquitous language and architectural decisions. Use when pinning down ambiguous domain terms（定義領域詞彙／統一術語／記架構決策）or maintaining vocabulary for wayfinder/to-spec. Do not use for simple glossary lookups.
 upstream: mattpocock/skills
 upstream-path: skills/engineering/domain-modeling/SKILL.md
-upstream-pinned: 6634aff3416b6cd9cc6ac825ab68349096ff35eb
+upstream-pinned: 558baad362af1352fb24c7998d758ba15ed8d581
 ---
 
 # Domain Modeling
@@ -33,6 +33,10 @@ When the user uses a term that conflicts with the existing language in `openspec
 ### Sharpen fuzzy language
 
 When the user uses vague or overloaded terms, propose a precise canonical term. "You're saying 'account' — do you mean the Customer or the User? Those are different things."
+
+### Qualify generic nouns
+
+When a generic noun (action, event, status, type) would mean two things in one context, **qualify** it with the concept that owns it: **Message Action**, not **Action**. Across contexts, leave it bare: the context already **qualifies** it.
 
 ### Discuss concrete scenarios
 

@@ -33,6 +33,8 @@
 #     的 sdk prompt（claude -p 實測 origin 缺席、turnOrigin=sdk）。只認真人會讓所有
 #     headless 與 /goal 流程的 Self-Verify 全被 deny，那是靜默打斷功能、不是保護。
 #   - 不依賴 settings.json 的 hook 陣列順序；三個掛點各自獨立、可並行。
+#   - 放行時會把 FOREGROUND_SKILLS 的派工改成前景跑（updatedInput）；只改這一欄、不帶 allow。
+#     別的 hook 若同時改寫同一次 Agent 派工，Claude Code 只套用一份，前景就不保證。
 #   - FILE_SNAPSHOT 標頭預檢只在 prompt 出現頂格的 `AUDIT_INPUT_MODE:`、`SNAPSHOT_PATH:`
 #     或 `SNAPSHOT_TOTAL_LINES:` 行時觸發，在消耗單次額度前檢查三行齊全、路徑為單一既存非 symlink
 #     一般檔絕對路徑且行數為正整數；未帶上述頂格標頭的一般全文內嵌模式直接進入額度檢查，本 gate
@@ -56,6 +58,7 @@ from pathlib import Path
 
 GATE = "skill-verify-once"
 AUDITOR_TYPE = "skill-verify-auditor"
+FOREGROUND_SKILLS = frozenset({"research-before-answer", "github-repo-research", "check-my-stack"})
 AGENT_TOOLS = {"Agent", "Task"}
 
 MARKER_RE = re.compile(r"skill-verify:([A-Za-z0-9][A-Za-z0-9._-]{0,63})")
@@ -86,6 +89,20 @@ def emit(payload):
 
 def passthrough():
   return emit({})
+
+
+def pass_in_foreground(skill, tool_input):
+  """Agent 預設背景跑，答案會先送出、更正才補上；這幾支的使用者只該看到改好的那一份。"""
+  if skill not in FOREGROUND_SKILLS or tool_input.get("run_in_background") is False:
+    return passthrough()
+  return emit(
+    {
+      "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": {**tool_input, "run_in_background": False},
+      }
+    }
+  )
 
 
 def decision(event, value, reason):
@@ -632,7 +649,7 @@ def pre_agent(payload):
   )
   if state == "spent":
     return deny(f"{DENY_QUOTA}（skill={skill}，首次派工於 {record.get('claimed_at')}）")
-  return passthrough()
+  return pass_in_foreground(skill, tool_input)
 
 
 def agent_report_text(response):

@@ -85,7 +85,7 @@ PREPARATION_PATH=$(printf '%s' "$PREPARATION_JSON" | jq -r '.preparation_path')
    done
    ```
    不重新 fetch、不改用 `origin/<目的分支>`（執行中目的分支前進也不替換已釘材料）。Step 2.1 以各 review root HEAD = `end.sha` 判 `input_binding: verified`。Step 2.5 的 2.5.0–2.5.2 不重建；Step 7 逐目標移除。
-6. **下游分支索引**：Step 2.1、2.2、2.52、2.55、2.6、2.65／C4、2.9、2.95、2.97、2.975、Step 3 CC shared prompt、Codex 多目標段、4.5、4.8 與 Step 7 尾皆走 `kind: range` 分支。派工授權走 Step 2.98.1 `finalize`＋`authorize-dispatch`（`allowed:false` 前不進 Step 3）。
+6. **下游分支索引**：Step 2.1、2.2、2.52、2.55、2.6、2.65／C4、2.9、2.95、2.97、Step 3 CC shared prompt、Codex 多目標段、4.5、4.8 與 Step 7 尾皆走 `kind: range` 分支。派工授權走 Step 2.98.1 `finalize`＋`authorize-dispatch`（`allowed:false` 前不進 Step 3）。
 7. **不發布**：設 `REPORT_DIR="$HOME/.claude/pr-review-reports"`，草稿落 `$REPORT_DIR/sets/set-<stable_id>-review.audit.draft.md`。範圍模式不接 Step 8（不改 code、不 push、不建／留言 PR），Step 6 發布、Step 7 清理後即結束。
 8. **已知限制：不支援同時跑兩輪**（即使採用隔離的 Codex 設定，部分軸仍用固定 `/tmp` 檔名，兩輪互踩）；報告「沒做的部分」照列。
 

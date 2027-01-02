@@ -12,8 +12,9 @@ const MAX_INSPECTED_OPEN_TASKS = 1;
 
 const ASYNC_AGENT_RE = /Async agent launched successfully\.[\s\S]{0,240}?\bagentId:\s*([a-f0-9]{8,24})\b/u;
 const BG_BASH_RE = /(?:Command running in background with ID:|moved to the background \(ID:)\s*([a-z0-9_-]{6,24})\)?\.\s*Output is being written to:\s*(\S+)/iu;
-const TASK_NOTIF_ID_RE = /<task-id>([^<\s]+)<\/task-id>/iu;
+const TASK_NOTIF_ID_RE = /<task-id>([^<\s]+)<\/task-id>/giu;
 const TASK_NOTIF_STATUS_RE = /<status>([^<\s]+)<\/status>/iu;
+const NOT_RUNNING_RE = /\bis not running\b/iu;
 const RUNNING_RETRIEVAL_RE = /<retrieval_status>timeout<\/retrieval_status>[\s\S]{0,120}?<task_id>([^<\s]+)<\/task_id>[\s\S]{0,120}?<status>running<\/status>/iu;
 
 const safeSlice = (text, limit) => {
@@ -48,6 +49,35 @@ const toolResultText = (content) => {
 const isClosedStatus = (status) => {
   const normalized = String(status ?? "").trim().toLowerCase();
   return normalized === "completed" || normalized === "failed" || normalized === "killed" || normalized === "stopped";
+};
+
+// A task the agent stops itself gets no task-notification; the TaskStop result is the only record.
+const stoppedTaskId = (pairedUse, block, text) => {
+  if (pairedUse?.name !== "TaskStop" || typeof pairedUse.input?.task_id !== "string") {
+    return null;
+  }
+  return block.is_error !== true || NOT_RUNNING_RE.test(text) ? pairedUse.input.task_id.trim() : null;
+};
+
+// Claude Code records a real launch in toolUseResult. Tool output that merely quotes an old launch
+// message (reading a transcript, a log, this source) has no such field, so text counts only without it.
+const launchedAgentId = (record, text) => {
+  const result = record.toolUseResult;
+  if (result !== null && typeof result === "object") {
+    return result.status === "async_launched" && typeof result.agentId === "string" ? result.agentId : null;
+  }
+  return result === undefined ? text.match(ASYNC_AGENT_RE)?.[1] ?? null : null;
+};
+
+const launchedBash = (record, text) => {
+  const result = record.toolUseResult;
+  if (result !== null && typeof result === "object") {
+    return typeof result.backgroundTaskId === "string"
+      ? { id: result.backgroundTaskId, outputPath: result.backgroundOutputPath ?? "" }
+      : null;
+  }
+  const match = result === undefined ? text.match(BG_BASH_RE) : null;
+  return match ? { id: match[1], outputPath: match[2] } : null;
 };
 
 const MAX_PATH_CHARACTERS = 280;
@@ -451,10 +481,12 @@ export const extractMicroAnchorFromRecords = (records, recoveryPacket = "") => {
         ? toolResultText(content)
         : "";
     if (rawUserText.includes("<task-notification>")) {
-      const idMatch = rawUserText.match(TASK_NOTIF_ID_RE);
       const statusMatch = rawUserText.match(TASK_NOTIF_STATUS_RE);
-      if (idMatch?.[1] && isClosedStatus(statusMatch?.[1])) {
-        openTasks.delete(idMatch[1].trim());
+      if (isClosedStatus(statusMatch?.[1])) {
+        // Reopening a session reports every task it lost in one notice with several ids.
+        for (const [, id] of rawUserText.matchAll(TASK_NOTIF_ID_RE)) {
+          openTasks.delete(id);
+        }
       }
       continue;
     }
@@ -487,8 +519,9 @@ export const extractMicroAnchorFromRecords = (records, recoveryPacket = "") => {
         }
       }
       const text = toolResultText(block.content);
+      const launch = launchedBash(record, text);
       const bashLaunch = pairedUse?.name === "Bash" &&
-        (pairedUse.input?.run_in_background === true || BG_BASH_RE.test(text));
+        (pairedUse.input?.run_in_background === true || launch !== null);
       if (block.is_error !== true && !bashLaunch && pairedUse?.name === "Bash" && typeof pairedUse.input?.command === "string") {
         const detectedBranch = extractBranchFromToolResult(text, pairedUse.input.command);
         if (detectedBranch !== undefined) {
@@ -513,21 +546,24 @@ export const extractMicroAnchorFromRecords = (records, recoveryPacket = "") => {
         unresolvedErrors.delete(target);
       }
 
-      const agentMatch = text.match(ASYNC_AGENT_RE);
-      if (agentMatch?.[1]) {
-        const id = agentMatch[1].trim();
-        openTasks.delete(id);
-        openTasks.set(id, { id, outputPath: null, display: `agent:${id}` });
+      const stoppedId = stoppedTaskId(pairedUse, block, text);
+      if (stoppedId) {
+        openTasks.delete(stoppedId);
       }
-      const bgMatch = text.match(BG_BASH_RE);
-      if (bgMatch?.[1]) {
-        const id = bgMatch[1].trim();
-        const outPath = singleLine(bgMatch[2].replace(/[.,;:)\]]+$/u, ""), MAX_PATH_CHARACTERS);
+
+      const agentId = launchedAgentId(record, text);
+      if (agentId) {
+        openTasks.delete(agentId);
+        openTasks.set(agentId, { id: agentId, outputPath: null, display: `agent:${agentId}` });
+      }
+      if (launch) {
+        const { id } = launch;
+        const outPath = singleLine(launch.outputPath.replace(/[.,;:)\]]+$/u, ""), MAX_PATH_CHARACTERS);
         if (outPath.length > 0) {
           bgOutputPaths.add(outPath);
         }
         openTasks.delete(id);
-        openTasks.set(id, { id, outputPath: outPath, display: `task:${id} (${outPath})` });
+        openTasks.set(id, { id, outputPath: outPath, display: outPath ? `task:${id} (${outPath})` : `task:${id}` });
       }
       const runMatch = text.match(RUNNING_RETRIEVAL_RE);
       if (runMatch?.[1]) {

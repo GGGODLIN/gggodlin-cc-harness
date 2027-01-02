@@ -72,7 +72,7 @@ VERDICT: VIOLATIONS: <R 編號逗號列表>
 
 分兩份交付：完整報告進副檔，聊天只給短答。
 
-**聊天短答**（verify 後的回合最終訊息，650 字內，不用六個小標題）依序講：建議哪一擇與一句理由；它是什麼，附一個生活比喻；在使用者這裡對應哪個現有工具、多或少什麼；最大的代價或風險；下一步；**收尾問句**。收尾問句逐條對 Step 4：條件成立的每條各問一句，已經存在 memory 的改寫一句「已在 memory」，不能整段省略。末尾放副檔 `file://` 連結與 self-verify 一行。短答裡的每個判斷都要在副檔找得到依據，副檔標「未驗證」的，短答也照標。
+**聊天短答**（verify 後的回合最終訊息，650 字內，不用六個小標題）依序講：建議哪一擇與一句理由；它是什麼，附一個生活比喻；在使用者這裡對應哪個現有工具、多或少什麼；最大的代價或風險；下一步；**收尾問句**。收尾問句逐條對 Step 4：條件成立的每條各問一句，已經存在 memory 的改寫一句「已在 memory」，不能整段省略。末尾放副檔 `file://` 連結。短答裡的每個判斷都要在副檔找得到依據，副檔標「未驗證」的，短答也照標。
 
 **副檔** `~/Desktop/projects/.scratch/github-repo-research-<owner>-<repo>-<YYYY-MM-DD>.md`（session scratchpad 會被清掉，重評時就沒有證據可對照）依序用下列六個小標題，先講對使用者的意義再講技術，術語首次出現附白話：
 
@@ -85,12 +85,12 @@ VERDICT: VIOLATIONS: <R 編號逗號列表>
 
 六段之後接完整狀態表、查證指令、issue 清單、衝突細節、thesis 展開與 self-verify 逐條。
 
-**本回合這個 skill 只有一次 auditor 額度**：不得重派，也不得用 SendMessage 續問同一個 auditor。末尾狀態四選一：
+**本回合這個 skill 只有一次 auditor 額度**：不得重派，也不得用 SendMessage 續問同一個 auditor。等它回件、改完報告才輸出短答，等待期間不先貼草稿；更正直接改進內文，不另發補充。下列狀態行寫在**副檔**末尾，聊天不寫狀態代碼、規則編號或 `self-verify`：
 - 全 PASS → `🔎 self-verify: COMPLIANT (4/4)`
 - NEEDS_HUMAN_REVIEW（全在白名單）→ 照發並標 `🔎 self-verify: COMPLIANT — NEEDS_HUMAN_REVIEW R#（白名單第 N 項：<一句話>）`，禁止為消掉此項而硬掰取不到的內容。
 - 任一 FAIL 且已修正 → 先修報告再發，不重驗，標 `🔎 self-verify: FIXED_AFTER_AUDIT — R#（…）` 並明寫「未經第二次獨立稽查」。
-- 任一 FAIL 且修不掉 → 標 `🔎 self-verify: FAILED — R#（缺口）`，並將受影響的建議從三擇整段移除或收窄為「證據不足、不建議下判斷」。
-- auditor 失敗（timeout／空輸出／格式錯／error）→ 照發並標 `🔎 self-verify: SKIPPED (agent error)`，不靜默省略。
+- 任一 FAIL 且修不掉 → 標 `🔎 self-verify: FAILED — R#（缺口）`，並將受影響的建議從三擇整段移除或收窄為「證據不足、不建議下判斷」；聊天用一句白話說哪一點沒查到。
+- auditor 失敗（timeout／空輸出／格式錯／error）→ 照發並標 `🔎 self-verify: SKIPPED (agent error)`；聊天結尾一句「這份沒經過第二次檢查」，不靜默省略。
 
 ## 追問回合規則
 

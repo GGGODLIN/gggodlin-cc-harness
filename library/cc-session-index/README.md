@@ -52,6 +52,7 @@ Putting `ccsi` on `PATH` is not enough on its own; the model will not call it un
 ```sh
 ccsi index                                          # Build or incrementally update index (all vendors)
 ccsi index --vendor codex                           # Index only a specific vendor (cc / codex / pi)
+ccsi ls --refresh --vendor cc                       # Refresh CC and list its indexed paths
 
 ccsi search "query string" -k 10                    # Full-text search (top 10 hits, 64-trigram snippet)
 ccsi search "Herdr 左下角 狀態" -C 2                 # Show up to 2 messages on each side of the hit from the same file
@@ -84,7 +85,16 @@ After every successful search, `ccsi search` prints one note to stderr: its hits
   - Linux / other: `${XDG_CACHE_HOME:-~/.cache}/cc-session-index/index.sqlite` (absolute `XDG_CACHE_HOME` only)
   - Override: set `CCSI_DB_DIR=/custom/path`
 - Extra roots: list more transcript folders in `${XDG_CONFIG_HOME:-~/.config}/cc-session-index/extra-roots`, one `<vendor> <absolute path>` per line (`#` starts a comment), for example `cc /Volumes/Archive/claude-projects` for old transcripts moved to removable storage. A file moved from a default root into an extra root is re-indexed under its new path. If an extra root is missing at index time (disk unplugged), its entries stay in the index; because hits are read back from the source files, `search` cannot show them until the folder is back and says so on stderr.
-- `ccsi index` holds an exclusive `flock` on `<DB_DIR>/index.lock`. If the schema or text extractor version changes, run `ccsi index` without `--vendor` to rebuild from all configured sources. It builds the replacement in the same directory and atomically swaps it in under the lock. Searches can still use the old index during the rebuild.
+- `ccsi ls` lists indexed paths. Add `--refresh` to scan and update the selected sources before listing them. Each `index` or `ls --refresh` walks the tree independently, then takes `<DB_DIR>/index.lock` once. The default lock wait is 60 seconds. Set `CCSI_LOCK_TIMEOUT` to change it. Writers compare the walk with the latest index under the lock and recheck changed and missing files. Large updates can still delay other writers.
+- `events --session` reads live transcripts. It can reuse filename lists from `<DB_DIR>/names-v2/` for unchanged directories. This optional cache contains paths and directory metadata and is safe to delete. A cold lookup may take longer. Indexing still checks every file.
+
+### SQLite WAL and read-only copies
+
+Keep the index on a local filesystem. New and rebuilt indexes use SQLite write-ahead logging (WAL). On the next update, `ccsi` tries to switch an existing v3 index to WAL in place. If another connection prevents the switch, the update continues in the current mode and the next update tries again. The v3 schema stays compatible with older v3 clients that use the same lock. To upgrade a legacy schema or extractor, run `ccsi index` without `--vendor` and close active readers if prompted.
+
+A WAL reader keeps its snapshot until its transaction ends. After updating, `ccsi` requests a passive checkpoint that never waits for readers. A long transaction can prevent reuse of the log. **There is no fixed size limit on the WAL.** End long read transactions to let SQLite catch up. Leave `-wal`, `-shm` and `-journal` to SQLite. Copy a live index with SQLite's backup API or close all connections and verify that no sidecars remain before copying the main file.
+
+`search`, `query`, `schema` and plain `ls` first use SQLite's normal read-only mode. If SQLite cannot open a standalone database read-only, these commands can use `immutable=1` when there are no sidecars. Use this fallback only with a stable copy. It bypasses SQLite locking. The commands check the file identity, size, timestamps and sidecars before and after reading and report detected changes. Discard any output on error.
 
 ### Scheduled Background Refresh (Optional)
 

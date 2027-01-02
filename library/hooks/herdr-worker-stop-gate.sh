@@ -456,15 +456,20 @@ def load_ps_eww_map(pids: list[int]) -> dict[int, str]:
   else:
     if not pids:
       return {}
-    try:
-      pid_arg = ",".join(str(p) for p in sorted(set(pids)))
-      proc = subprocess.run(["ps", "eww", "-o", "pid=,command=", "-p", pid_arg], capture_output=True, text=True, timeout=2)
+    # 帶 -x：macOS 的 `ps eww -p` 慢約 17 倍，機器忙時會超過 2 秒，把有掛等待的席誤判成沒人等。
+    cmd = ["ps", "-xEww", "-o", "pid=,command=", "-p", ",".join(str(p) for p in sorted(set(pids)))]
+    text = ""
+    for _attempt in range(2):
+      try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1.5)
+      except subprocess.TimeoutExpired:
+        continue
+      except (OSError, subprocess.SubprocessError):
+        break
       DIAG["eww_ok"] = proc.returncode == 0
       text = proc.stdout if proc.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-      return {}
-    finally:
-      DIAG["eww_ms"] = elapsed_ms(t0)
+      break
+    DIAG["eww_ms"] = elapsed_ms(t0)
   out: dict[int, str] = {}
   for line in text.splitlines():
     parts = line.strip().split(None, 1)

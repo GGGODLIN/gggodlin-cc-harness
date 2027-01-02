@@ -13,7 +13,7 @@ import stat
 import sys
 import tempfile
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import date, datetime, time as datetime_time, timezone
 from pathlib import Path
 
@@ -235,7 +235,77 @@ def vendor_of(path):
   return source_for(path) or ("cc", ROOT)
 
 
-def iter_files(vendors, onerror=None, *, exclude_subagents=False):
+def directory_stamp(st):
+  # Skip coarse timestamps and the current filesystem clock tick.
+  if st.st_mtime_ns % 1_000_000 and st.st_ctime_ns % 1_000_000 and st.st_ctime_ns < time.time_ns() - 50_000_000:
+    return [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def live_names(fd):
+  children, files, reusable = [], [], True
+  with os.scandir(fd) as entries:
+    for entry in entries:
+      link = entry.is_symlink()
+      reusable &= not link  # Targets can change type without touching this directory.
+      try:
+        directory = entry.is_dir()
+      except OSError:
+        directory = reusable = False
+      if directory:
+        if not link:
+          children.append(entry.name)
+      elif entry.name.endswith(".jsonl"):
+        files.append(entry.name)
+  return children, files, reusable
+
+
+def matching_names(project, session, exclude_subagents):
+  import hashlib
+  import zlib
+  path = Path(DB_DIR) / "names-v2" / hashlib.sha256(os.fsencode(project)).hexdigest()
+  cache = {}
+  with suppress(OSError, ValueError, zlib.error, RecursionError):
+    loaded = json.loads(zlib.decompress(path.read_bytes()))
+    if isinstance(loaded, dict):
+      cache = {k: v for k, v in loaded.items() if isinstance(v, list) and len(v) == 3 and v[0]}
+  stack, matches, fresh = [project], [], {}
+  while stack:
+    directory = stack.pop()
+    try:
+      saved = cache.get(directory)
+      if saved and saved[0] == directory_stamp(os.stat(directory, follow_symlinks=False)):
+        fresh[directory] = saved
+        _, children, files = saved
+      else:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+          stamp = directory_stamp(os.fstat(fd))
+          children, files, reusable = live_names(fd)
+          if reusable and stamp and stamp == directory_stamp(os.fstat(fd)):
+            fresh[directory] = [stamp, children, files]
+        finally:
+          os.close(fd)
+    except OSError:
+      continue
+    prefix = directory + os.sep
+    matches.extend(prefix + name for name in files if session in name)
+    stack.extend(prefix + name for name in reversed(children) if not (exclude_subagents and name == "subagents"))
+  if exclude_subagents:
+    fresh = {**cache, **fresh}
+  if fresh != cache and os.path.isdir(DB_DIR):
+    with suppress(OSError):
+      path.parent.mkdir(mode=0o700, exist_ok=True)
+      f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+      try:
+        with f:
+          f.write(zlib.compress(json.dumps(fresh).encode(), 1))
+        os.replace(f.name, path)
+      finally:
+        Path(f.name).unlink(missing_ok=True)
+  return matches
+
+
+def iter_files(vendors, onerror=None, *, exclude_subagents=False, session=None):
   subagents_seg = os.sep + "subagents" + os.sep
   for vendor, root in ROOTS:
     if vendor not in vendors or not os.path.isdir(root):
@@ -250,14 +320,19 @@ def iter_files(vendors, onerror=None, *, exclude_subagents=False):
         dirs.remove("subagents")
       prefix = dirpath if dirpath.endswith(os.sep) else dirpath + os.sep
       for n in names:
-        if n.endswith(".jsonl"):
+        if n.endswith(".jsonl") and (not session or session in n):
           yield vendor, prefix + n
+      if session:
+        # os.walk has yielded the root. Keep its native subtree order.
+        def find(directory):
+          return matching_names(directory, session, exclude_subagents)
+        for group in fork_map([prefix + name for name in dirs], find, 6):
+          for path in group:
+            yield vendor, path
+        break
 
 
-_USE_DIR_FD = (os.stat in os.supports_dir_fd) and hasattr(os, "O_DIRECTORY")
-
-
-def iter_files_stat(vendors, onerror=None, onstat_error=None):
+def walk_index(roots, errors, *, top=False):
   _open = os.open
   _close = os.close
   _scandir = os.scandir
@@ -265,31 +340,17 @@ def iter_files_stat(vendors, onerror=None, onstat_error=None):
   _s_isdir = stat.S_ISDIR
   _sep = os.sep
   _o_dir = getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY
-  for vendor, root in ROOTS:
-    if vendor not in vendors or not os.path.isdir(root):
-      continue
-    prune_codex = vendor == "cc"
+  for vendor, root in roots:
+    prune_codex = top and vendor == "cc"
     stack = [root]
     while stack:
       dirpath = stack.pop()
       prefix = dirpath if dirpath.endswith(_sep) else dirpath + _sep
       is_root = prune_codex and dirpath == root
-      if _USE_DIR_FD:
+      try:
+        dfd = _open(dirpath, _o_dir)
         try:
-          dfd = _open(dirpath, _o_dir)
-        except OSError as exc:
-          if onerror is not None:
-            onerror(exc)
-          continue
-        try:
-          try:
-            it = _scandir(dfd)
-          except OSError as exc:
-            exc.filename = dirpath
-            if onerror is not None:
-              onerror(exc)
-            continue
-          with it:
+          with _scandir(dfd) as it:
             for entry in it:
               name = entry.name
               if name.endswith(".jsonl"):
@@ -306,12 +367,11 @@ def iter_files_stat(vendors, onerror=None, onstat_error=None):
                 except FileNotFoundError:
                   continue
                 except OSError as exc:
-                  if onstat_error is not None:
-                    onstat_error(exc, prefix + name)
+                  errors.append((False, exc.errno, exc.strerror, prefix + name))
                   continue
                 if _s_isdir(st.st_mode):
                   continue
-                yield vendor, prefix + name, st
+                yield prefix + name, vendor, (st.st_mtime, st.st_size, st.st_ino)
               else:
                 try:
                   is_d = entry.is_dir(follow_symlinks=False)
@@ -321,43 +381,12 @@ def iter_files_stat(vendors, onerror=None, onstat_error=None):
                   stack.append(prefix + name)
         finally:
           _close(dfd)
-      else:
-        try:
-          it = _scandir(dirpath)
-        except OSError as exc:
-          if onerror is not None:
-            onerror(exc)
-          continue
-        with it:
-          for entry in it:
-            name = entry.name
-            if name.endswith(".jsonl"):
-              try:
-                is_d = entry.is_dir(follow_symlinks=False)
-              except OSError:
-                is_d = False
-              if is_d:
-                if not (is_root and name == "codex"):
-                  stack.append(entry.path)
-                continue
-              try:
-                st = entry.stat(follow_symlinks=True)
-              except FileNotFoundError:
-                continue
-              except OSError as exc:
-                if onstat_error is not None:
-                  onstat_error(exc, entry.path)
-                continue
-              if _s_isdir(st.st_mode):
-                continue
-              yield vendor, entry.path, st
-            else:
-              try:
-                is_d = entry.is_dir(follow_symlinks=False)
-              except OSError:
-                continue
-              if is_d and not (is_root and name == "codex"):
-                stack.append(entry.path)
+      except OSError as exc:
+        errors.append((True, exc.errno, exc.strerror, dirpath))
+      if top:
+        for child in reversed(stack):
+          yield child + _sep, vendor, None
+        break
 
 
 def parse_json_object(text):
@@ -936,7 +965,7 @@ def delete_file_messages(db, path_id):
 
 def prune_deleted_files(db, vendors, unseen):
   root_prefixes = [(vendor, root, root.rstrip(os.sep) + os.sep)
-                   for vendor, root in ROOTS if vendor in vendors]
+                   for vendor, root in ROOTS if vendor in vendors and os.path.isdir(root)]
   for path in unseen:
     matching_roots = [(vendor, root) for vendor, root, pfx in root_prefixes
                       if path.startswith(pfx) and not (vendor == "cc" and path.startswith(pfx + "codex" + os.sep))]
@@ -993,212 +1022,22 @@ def verify_append_boundary(fd, start_offset, size, path, vendor, expected_last):
   return False
 
 
-def _scan_worker_chunk(chunk_items, lo_key, hi_key, root_prefixes, db_con):
-  if lo_key is None and hi_key is None:
-    cur = db_con.execute(
-      "SELECT p.path, f.mtime, f.size, f.ino FROM files f CROSS JOIN paths p ON p.path_id = f.path_id"
-    )
-  elif lo_key is None:
-    cur = db_con.execute(
-      "SELECT p.path, f.mtime, f.size, f.ino FROM paths p JOIN files f USING (path_id) WHERE p.path < ?",
-      (hi_key,),
-    )
-  elif hi_key is None:
-    cur = db_con.execute(
-      "SELECT p.path, f.mtime, f.size, f.ino FROM paths p JOIN files f USING (path_id) WHERE p.path >= ?",
-      (lo_key,),
-    )
-  else:
-    cur = db_con.execute(
-      "SELECT p.path, f.mtime, f.size, f.ino FROM paths p JOIN files f USING (path_id) WHERE p.path >= ? AND p.path < ?",
-      (lo_key, hi_key),
-    )
-  known = {path: (mtime, size, ino) for path, mtime, size, ino in cur}
-  known_pop = known.pop
-  _open = os.open
-  _close = os.close
-  _scandir = os.scandir
-  _stat = os.stat
-  _s_isdir = stat.S_ISDIR
-  _sep = os.sep
-  _o_dir = getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY
-
-  scanned = 0
-  changed = []
-  walk_errors = []
-  stat_errors = []
-
-  for key, is_dir, vendor, data in chunk_items:
-    if not is_dir:
-      mt, sz, ino = data
-      scanned += 1
-      prev = known_pop(key, None)
-      if prev is None or prev[0] != mt or prev[1] != sz or prev[2] != ino:
-        changed.append((vendor, key, mt, sz, ino, prev))
-      continue
-    stack = [data]
-    while stack:
-      dirpath = stack.pop()
-      prefix = dirpath if dirpath.endswith(_sep) else dirpath + _sep
-      try:
-        dfd = _open(dirpath, _o_dir)
-      except OSError as exc:
-        walk_errors.append((exc.errno, exc.strerror, dirpath))
-        continue
-      try:
-        try:
-          it = _scandir(dfd)
-        except OSError as exc:
-          walk_errors.append((exc.errno, exc.strerror, dirpath))
-          continue
-        with it:
-          for entry in it:
-            name = entry.name
-            if name.endswith(".jsonl"):
-              try:
-                is_d = entry.is_dir(follow_symlinks=False)
-              except OSError:
-                is_d = False
-              if is_d:
-                stack.append(prefix + name)
-                continue
-              try:
-                st = _stat(name, dir_fd=dfd)
-              except FileNotFoundError:
-                continue
-              except OSError as exc:
-                stat_errors.append((exc.errno, exc.strerror, prefix + name))
-                continue
-              if _s_isdir(st.st_mode):
-                continue
-              path = prefix + name
-              scanned += 1
-              prev = known_pop(path, None)
-              if prev is None or prev[0] != st.st_mtime or prev[1] != st.st_size or prev[2] != st.st_ino:
-                changed.append((vendor, path, st.st_mtime, st.st_size, st.st_ino, prev))
-            else:
-              try:
-                is_d = entry.is_dir(follow_symlinks=False)
-              except OSError:
-                continue
-              if is_d:
-                stack.append(prefix + name)
-      finally:
-        _close(dfd)
-
-  unseen = [p for p in known if any(p.startswith(pfx) for pfx in root_prefixes)]
-  return scanned, changed, unseen, walk_errors, stat_errors
-
-
-def _parallel_scan_diff(db, vendors, record_walk_error, record_read_error):
-  if not (_USE_DIR_FD and hasattr(os, "fork")) or db.in_transaction:
-    return None
-  db_list = db.execute("PRAGMA database_list").fetchone()
-  db_file = db_list[2] if db_list and len(db_list) >= 3 else ""
-  if not db_file or not os.path.isfile(db_file):
-    return None
-  max_pid = db.execute("SELECT max(path_id) FROM files").fetchone()[0]
-  if not max_pid or max_pid < 2000:
-    return None
-
-  _sep = os.sep
-  active_roots = [(vendor, root) for vendor, root in ROOTS if vendor in vendors and os.path.isdir(root)]
-  if not active_roots:
-    return None
-  root_prefixes = [root if root.endswith(_sep) else root + _sep for _, root in active_roots]
-  # Ensure roots do not nest/overlap so path range partitions are strictly disjoint.
-  for i, pfx_a in enumerate(root_prefixes):
-    for j, pfx_b in enumerate(root_prefixes):
-      if i != j and (pfx_a == pfx_b or pfx_a.startswith(pfx_b)):
-        return None
-
-  _open = os.open
-  _close = os.close
-  _scandir = os.scandir
-  _stat = os.stat
-  _s_isdir = stat.S_ISDIR
-  _o_dir = getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY
-
-  top_items = []
-  for vendor, root in active_roots:
-    prefix = root if root.endswith(_sep) else root + _sep
-    prune_codex = vendor == "cc"
-    try:
-      dfd = _open(root, _o_dir)
-    except OSError as exc:
-      record_walk_error(exc)
-      continue
-    try:
-      try:
-        it = _scandir(dfd)
-      except OSError as exc:
-        exc.filename = root
-        record_walk_error(exc)
-        continue
-      with it:
-        for entry in it:
-          name = entry.name
-          if name.endswith(".jsonl"):
-            try:
-              is_d = entry.is_dir(follow_symlinks=False)
-            except OSError:
-              is_d = False
-            if is_d:
-              if not (prune_codex and name == "codex"):
-                dpath = prefix + name
-                top_items.append((dpath + _sep, True, vendor, dpath))
-              continue
-            try:
-              st = _stat(name, dir_fd=dfd)
-            except FileNotFoundError:
-              continue
-            except OSError as exc:
-              record_read_error(exc, prefix + name)
-              continue
-            if _s_isdir(st.st_mode):
-              continue
-            fpath = prefix + name
-            top_items.append((fpath, False, vendor, (st.st_mtime, st.st_size, st.st_ino)))
-          else:
-            try:
-              is_d = entry.is_dir(follow_symlinks=False)
-            except OSError:
-              continue
-            if is_d and not (prune_codex and name == "codex"):
-              dpath = prefix + name
-              top_items.append((dpath + _sep, True, vendor, dpath))
-    finally:
-      _close(dfd)
-
-  n_workers = min(os.cpu_count() or 1, 4, len(top_items) // 4)
-  if n_workers < 2:
-    return None
-
-  top_items.sort(key=lambda x: x[0])
-  n = len(top_items)
-  chunks = []
-  bounds = []
-  for i in range(n_workers):
-    start = (i * n) // n_workers
-    end = ((i + 1) * n) // n_workers
-    chunks.append(top_items[start:end])
-    bounds.append(top_items[start][0])
-
+def fork_map(jobs, run, limit):
+  # Only fork before opening SQLite or index.lock. Spool large batches to anonymous files.
+  n_workers = min(os.cpu_count() or 1, limit, len(jobs) // 4)
+  if n_workers < 2 or not hasattr(os, "fork"):
+    return list(map(run, jobs))
   tmp_files = []
   pids = []
-  fork_failed = False
   for i in range(1, n_workers):
-    lo_k = bounds[i]
-    hi_k = bounds[i + 1] if i + 1 < n_workers else None
-    # Use an unlinked anonymous temp file instead of os.pipe() so large change/unseen batches
-    # (>64 KB) cannot deadlock a child waiting on the parent while parent scans chunk 0.
-    tf = tempfile.TemporaryFile()
-    w_fd = tf.fileno()
+    try:
+      tf = tempfile.TemporaryFile()
+    except OSError:
+      break
     try:
       pid = os.fork()
     except OSError:
       tf.close()
-      fork_failed = True
       break
     if pid == 0:
       for prev_tf in tmp_files:
@@ -1207,18 +1046,8 @@ def _parallel_scan_diff(db, vendors, record_walk_error, record_read_error):
         except OSError:
           pass
       try:
-        wdb = sqlite3.connect(db_file)
-        wdb.execute("PRAGMA query_only = ON")
-        try:
-          res = _scan_worker_chunk(chunks[i], lo_k, hi_k, root_prefixes, wdb)
-        finally:
-          wdb.close()
-        data = marshal.dumps(res)
-        mv = memoryview(data)
-        written = 0
-        total_len = len(mv)
-        while written < total_len:
-          written += os.write(w_fd, mv[written:])
+        data = marshal.dumps(list(map(run, jobs[i::n_workers])))
+        _write_all_fd(tf.fileno(), data)
       except BaseException:
         os._exit(1)
       os._exit(0)
@@ -1226,56 +1055,51 @@ def _parallel_scan_diff(db, vendors, record_walk_error, record_read_error):
       tmp_files.append(tf)
       pids.append(pid)
 
-  if fork_failed:
-    for pid in pids:
-      try:
-        os.waitpid(pid, 0)
-      except ChildProcessError:
-        pass
+  results = [None] * len(jobs)
+  try:
+    results[::n_workers] = list(map(run, jobs[::n_workers]))
+    for i in range(1, n_workers):
+      if i <= len(pids):
+        _, status = os.waitpid(pids[i - 1], 0)
+        pids[i - 1] = None
+        if status == 0:
+          tf = tmp_files[i - 1]
+          tf.seek(0)
+          results[i::n_workers] = marshal.loads(tf.read())
+          continue
+      results[i::n_workers] = list(map(run, jobs[i::n_workers]))
+    return results
+  finally:
+    _terminate_and_reap(pids)
     for tf in tmp_files:
       tf.close()
-    return None
-
-  # Parent runs chunk 0 concurrently with forked children
-  total_scanned, all_changed, all_unseen, all_walk_errs, all_stat_errs = _scan_worker_chunk(
-    chunks[0], None, bounds[1], root_prefixes, db
-  )
-
-  worker_failed = False
-  for pid in pids:
-    _, status = os.waitpid(pid, 0)
-    if status != 0:
-      worker_failed = True
-
-  for tf in tmp_files:
-    try:
-      if not worker_failed:
-        tf.seek(0)
-        raw = tf.read()
-        if raw:
-          w_sc, w_ch, w_un, w_we, w_se = marshal.loads(raw)
-          total_scanned += w_sc
-          all_changed.extend(w_ch)
-          all_unseen.extend(w_un)
-          all_walk_errs.extend(w_we)
-          all_stat_errs.extend(w_se)
-        else:
-          worker_failed = True
-    finally:
-      tf.close()
-
-  if worker_failed:
-    return None
-
-  for err_no, msg, dpath in all_walk_errs:
-    record_walk_error(OSError(err_no, msg, dpath))
-  for err_no, msg, fpath in all_stat_errs:
-    record_read_error(OSError(err_no, msg, fpath), fpath)
-
-  return total_scanned, all_changed, all_unseen
 
 
-def update_index(db, vendors, indexed_paths=frozenset()):
+def scan_index(vendors):
+  active_roots = [(vendor, root) for vendor, root in ROOTS if vendor in vendors and os.path.isdir(root)]
+  errors, files = [], {}
+  jobs = list(walk_index(active_roots, errors, top=True))
+
+  def walk(job):
+    key, vendor, meta = job
+    failures = []
+    entries = [job] if meta is not None else walk_index([(vendor, key[:-1])], failures)
+    return {path: (vendor, meta, key) for path, vendor, meta in entries}, failures
+
+  for group, failures in fork_map(jobs, walk, 8):
+    for path in group.keys() & files.keys():
+      if group[path][0] != files[path][0]:
+        sys.exit(f"ccsi: {path} belongs to two sources ({files[path][0]} and {group[path][0]}); check extra-roots")
+    files.update(group)
+    errors.extend(failures)
+  # Keep the baseline's native DFS order unless the locked index calls for sorted partitions.
+  prefixes = sorted(root.rstrip(os.sep) + os.sep for _, root in active_roots)
+  parallel = (len(jobs) >= 8 and (os.cpu_count() or 1) >= 2 and
+              not any(b.startswith(a) for a, b in zip(prefixes, prefixes[1:])))
+  return files, errors, parallel
+
+
+def update_index(db, vendors, indexed_paths=frozenset(), *, scan=None):
   for (vendor, alias), root in ROOT_ALIASES.items():
     if vendor not in vendors or not os.path.isdir(root):
       continue
@@ -1293,7 +1117,7 @@ def update_index(db, vendors, indexed_paths=frozenset()):
       db.execute("DELETE FROM paths WHERE path_id = ?", (pid,))
   next_mid = db.execute("SELECT coalesce(max(mid), 0) FROM message_refs").fetchone()[0]
   automerge_tuned = False
-  scanned = updated = failed = 0
+  updated = failed = 0
   pending_chars = 0
   pending_delete_pids = []
   pending_msgs = []
@@ -1307,35 +1131,29 @@ def update_index(db, vendors, indexed_paths=frozenset()):
     if path in indexed_paths:
       sys.exit("ccsi: rebuild could not read an indexed session; kept the existing index")
 
-  def record_walk_error(exc):
-    directory = exc.filename
-    if directory and any(path.startswith(directory + os.sep) for path in indexed_paths):
+  files, errors, parallel = scan if scan is not None else scan_index(vendors)
+  for directory, code, message, path in errors:
+    exc = OSError(code, message, path)
+    if directory and any(p.startswith(path + os.sep) for p in indexed_paths):
       print(f"skip unreadable source: {exc}", file=sys.stderr)
       sys.exit("ccsi: rebuild could not scan indexed sessions; kept the existing index")
-    record_read_error(exc, directory)
+    record_read_error(exc, path)
 
-  parallel_res = None if indexed_paths else _parallel_scan_diff(db, vendors, record_walk_error, record_read_error)
-  if parallel_res is not None:
-    scanned, changed_items, unseen_list = parallel_res
-    had_known = True
-    unseen_dict = {p: None for p in unseen_list}
-  else:
-    known = {
-      path: (mtime, size, ino)
-      for path, mtime, size, ino in db.execute(
-        "SELECT p.path, f.mtime, f.size, f.ino FROM files f CROSS JOIN paths p ON p.path_id = f.path_id"
-      )
-    }
-    had_known = bool(known)
-    known_pop = known.pop
-    changed_items = []
-    for vendor, path, st_pre in iter_files_stat(vendors, onerror=record_walk_error, onstat_error=record_read_error):
-      scanned += 1
-      prev_meta = known_pop(path, None)
-      if prev_meta is not None and prev_meta[0] == st_pre.st_mtime and prev_meta[1] == st_pre.st_size and prev_meta[2] == st_pre.st_ino:
-        continue
-      changed_items.append((vendor, path, st_pre.st_mtime, st_pre.st_size, st_pre.st_ino, prev_meta))
-    unseen_dict = known
+  scanned = len(files)
+  changed = files.copy()  # Preserve the walk for recovery from a corrupt v3 table.
+  previous, unseen_dict = {}, {}
+  max_id = db.execute("SELECT max(path_id) FROM files").fetchone()[0] or 0
+  had_known = bool(max_id)
+  for path, mtime, size, ino in db.execute(
+    "SELECT p.path, f.mtime, f.size, f.ino FROM files f CROSS JOIN paths p ON p.path_id = f.path_id"
+  ):
+    scanned_file = files.get(path)
+    if scanned_file is None:
+      unseen_dict[path] = None
+    elif scanned_file[1] == (mtime, size, ino):
+      del changed[path]
+    else:
+      previous[path] = mtime, size, ino
 
   def flush_pending():
     nonlocal automerge_tuned, pending_chars
@@ -1365,8 +1183,19 @@ def update_index(db, vendors, indexed_paths=frozenset()):
       pending_files.clear()
     pending_chars = 0
 
-  for vendor, path, pre_mtime, pre_size, pre_ino, prev_meta in changed_items:
+  order = changed
+  if parallel and max_id >= 2000 and not db.in_transaction:
+    order = sorted(changed, key=lambda p: changed[p][2])
+  for path in order:
+    vendor, meta, _ = changed[path]
+    prev_meta = previous.get(path)
     if prev_meta is not None:
+      # Another writer may already have indexed a later append.
+      with suppress(OSError):  # The open below handles errors and checks new files too.
+        st = os.stat(path)
+        meta = st.st_mtime, st.st_size, st.st_ino
+        if meta == prev_meta:
+          continue
       prev_extra = db.execute(
         "SELECT f.offset, f.rows, p.path_id, p.vendor FROM paths p JOIN files f USING (path_id) WHERE p.path = ?",
         (path,),
@@ -1374,6 +1203,7 @@ def update_index(db, vendors, indexed_paths=frozenset()):
       prev = (prev_meta[0], prev_meta[1], prev_extra[0], prev_meta[2], *prev_extra[1:]) if prev_extra else None
     else:
       prev = None
+    pre_mtime, pre_size, pre_ino = meta
     can_append = (
       prev is not None
       and prev[6] == vendor
@@ -1464,6 +1294,43 @@ def require_roots_for_rebuild(roots):
 
 def sqlite_sidecars(db_path):
   return (db_path.with_name(db_path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+
+
+def standalone_stamp(path):
+  # immutable bypasses SQLite locking. Never ignore a WAL or hot journal,
+  # even if another process creates one during the read.
+  try:
+    st = path.stat()
+    if st.st_nlink > 1:
+      raise sqlite3.OperationalError("cannot read standalone index with another hard link")
+    for sidecar in sqlite_sidecars(path):
+      with suppress(FileNotFoundError):
+        sidecar.lstat()
+        raise sqlite3.OperationalError("cannot read standalone index with SQLite sidecars")
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+  except OSError as exc:
+    raise sqlite3.OperationalError(str(exc)) from exc
+
+
+@contextmanager
+def readonly_index(timeout=5):
+  path = DB_PATH.resolve()
+  uri = path.as_uri() + "?mode=ro"
+  with ExitStack() as stack:
+    try:
+      db = stack.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=timeout)))
+      schema_version(db)  # Opening the WAL can be deferred until the first read.
+    except sqlite3.OperationalError as exc:
+      if not ("readonly" in str(exc) or "unable to open database file" in str(exc)):
+        raise
+      stack.close()
+      before = standalone_stamp(path)
+      with closing(sqlite3.connect(uri + "&immutable=1", uri=True)) as db:
+        yield db
+      if standalone_stamp(path) != before:
+        raise sqlite3.OperationalError("index changed during read, retry")
+    else:
+      yield db
 
 
 def remove_sqlite_sidecars(db_path):
@@ -1579,7 +1446,7 @@ def ensure_index_can_be_replaced():
     sys.exit("ccsi: kept the existing index; SQLite sidecars remain, close other connections and retry")
 
 
-def rebuild_index(vendors, indexed_paths):
+def rebuild_index(vendors, indexed_paths, scan):
   required_roots = []
   rebuild_paths = set(indexed_paths)
   for vendor, root in ROOTS:
@@ -1593,6 +1460,8 @@ def rebuild_index(vendors, indexed_paths):
     if mapped or any(path.startswith(prefix) for path in indexed_paths):
       required_roots.append(root)
       rebuild_paths.update(mapped)
+      if any(p.startswith(prefix) and p not in scan[0] and os.path.isfile(p) for p in rebuild_paths):
+        sys.exit("ccsi: rebuild missed a returning session; kept the existing index")
   require_roots_for_rebuild(required_roots)
   staging = DB_PATH.with_suffix(".sqlite.rebuild")
   remove_sqlite_sidecars(staging)
@@ -1602,7 +1471,8 @@ def rebuild_index(vendors, indexed_paths):
   try:
     with closing(sqlite3.connect(staging)) as db:
       initialize_index(db)
-      counts = update_index(db, vendors, rebuild_paths)
+      counts = update_index(db, vendors, rebuild_paths, scan=scan)
+      try_wal(db)
     require_roots_for_rebuild(required_roots)
     ensure_index_can_be_replaced()
     os.replace(staging, DB_PATH)
@@ -1619,7 +1489,15 @@ def index_lock(raw_timeout=None):
   return acquire_index_lock(os.path.join(DB_DIR, "index.lock"), lock_timeout)
 
 
-def index_locked(vendors, *, allow_upgrade, recover_corruption):
+def try_wal(db):
+  if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+    db.execute("PRAGMA busy_timeout=0")
+    with suppress(sqlite3.OperationalError):  # Rollback reader still active? Try next run.
+      db.execute("PRAGMA journal_mode=WAL").fetchone()
+    db.execute("PRAGMA busy_timeout=5000")
+
+
+def index_locked(vendors, scan, *, allow_upgrade, recover_corruption):
   indexed_paths = frozenset()
   if DB_PATH.is_file():
     set_private_mode(DB_PATH, 0o600)
@@ -1632,7 +1510,10 @@ def index_locked(vendors, *, allow_upgrade, recover_corruption):
           if not has_v3_tables(db):
             raise sqlite3.DatabaseError("incomplete v3 schema")
           if indexed_extractor_version(db) == EXTRACTOR_VERSION:
-            return update_index(db, vendors)
+            try_wal(db)
+            counts = update_index(db, vendors, scan=scan)
+            db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            return counts
         if not allow_upgrade:
           sys.exit("ccsi: rebuilding the index requires all sources. Run ccsi index without --vendor.")
         indexed_paths = previously_indexed_paths(db, version)
@@ -1641,11 +1522,13 @@ def index_locked(vendors, *, allow_upgrade, recover_corruption):
         if not recover_corruption:
           sys.exit(f"ccsi: index database is corrupted ({exc}); run ccsi index without --vendor to rebuild")
         print(f"ccsi: rebuilding corrupted index: {exc}", file=sys.stderr)
+        # Paths committed since our walk cannot be recovered from the damaged index.
+        scan = scan_index(vendors)
       elif isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc).lower() or "busy" in str(exc).lower()):
         sys.exit(f"ccsi: index database is busy: {exc}")
       else:
         raise
-  return rebuild_index(vendors, indexed_paths)
+  return rebuild_index(vendors, indexed_paths, scan)
 
 
 def index_summary(counts, t0):
@@ -1656,9 +1539,13 @@ def index_summary(counts, t0):
 def cmd_index(args):
   t0 = time.time()
   vendors = set(args.vendor or VENDORS)
-  with index_lock(getattr(args, "lock_timeout", None)):
-    counts = index_locked(vendors, allow_upgrade=not args.vendor, recover_corruption=not args.vendor)
-    print(index_summary(counts, t0))
+  try:
+    scan = scan_index(vendors)
+    with index_lock(getattr(args, "lock_timeout", None)):
+      counts = index_locked(vendors, scan, allow_upgrade=not args.vendor, recover_corruption=not args.vendor)
+  except (sqlite3.DatabaseError, OSError) as exc:
+    sys.exit(f"ccsi: could not update the index database ({exc})")
+  print(index_summary(counts, t0))
 
 
 FTS_SYNTAX_RE = re.compile(r'["*()^:]|\b(?:AND|OR|NOT|NEAR(?:/\d+)?)\b')
@@ -2752,7 +2639,7 @@ def cmd_search(args):
     print(search_note(0, args.k), file=sys.stderr)
     return
   try:
-    with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    with readonly_index() as db:
       db.execute("BEGIN")
       found = search_index(db, args, fts_query, short_tokens)
       missing_notes = unavailable_root_notes(db, args.vendor)
@@ -2780,7 +2667,7 @@ def parse_ls_since(value):
   raise argparse.ArgumentTypeError("expected an ISO date or a datetime with a timezone")
 
 
-def read_ls_index(args, vendors):
+def read_ls_index(args, vendors, lock):
   if not DB_PATH.is_file():
     sys.exit(f"ccsi: index database not found at {DB_PATH}; run ccsi index first")
 
@@ -2816,11 +2703,15 @@ def read_ls_index(args, vendors):
 
   paths = set()
   placeholders = ",".join("?" * len(vendors))
-  with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+  with closing(sqlite3.connect(DB_PATH)) if args.refresh else readonly_index() as db:
     rows = db.execute(
       "SELECT path, vendor, mtime FROM paths JOIN files USING (path_id) "
       f"WHERE vendor IN ({placeholders})", tuple(vendors),
     )
+    if args.refresh:
+      rows = rows.fetchall()
+      db.close()
+      lock.close()  # The listing snapshot is fixed. Filter and sort unlocked.
     for path, vendor, mtime in rows:
       can_list = False
       for root, available, prefixes in sources[vendor]:
@@ -2847,18 +2738,19 @@ def read_ls_index(args, vendors):
 def cmd_ls(args):
   vendors = set(args.vendor or VENDORS)
   try:
-    if args.refresh:
-      t0 = time.time()
-      with index_lock():
+    with ExitStack() as lock:
+      if args.refresh:
+        t0 = time.time()
+        scan = scan_index(vendors)
+        lock.enter_context(index_lock())
         # A zero-byte live index was truncated. New databases are installed after initialization.
         if DB_PATH.is_file() and DB_PATH.stat().st_size == 0:
           sys.exit("ccsi: index database is corrupted (empty file)")
-        counts = index_locked(vendors, allow_upgrade=vendors == set(VENDORS), recover_corruption=False)
+        counts = index_locked(vendors, scan, allow_upgrade=vendors == set(VENDORS), recover_corruption=False)
         if counts[2]:
           print(index_summary(counts, t0), file=sys.stderr)
-        paths = read_ls_index(args, vendors)
-    else:
-      paths = read_ls_index(args, vendors)
+        del scan
+      paths = read_ls_index(args, vendors, lock)
   except (sqlite3.DatabaseError, OSError) as exc:
     sys.exit(f"ccsi: could not read or update the index database ({exc})")
   for path in paths:
@@ -3042,10 +2934,8 @@ def cmd_events(args):
   files = []
   total_bytes = 0
   seen_rollouts = set()
-  for vendor, p in iter_files(set(args.vendor or VENDORS), exclude_subagents=exclude_subagents):
+  for vendor, p in iter_files(set(args.vendor or VENDORS), exclude_subagents=exclude_subagents, session=args.session):
     name = os.path.basename(p)
-    if args.session and args.session not in name:
-      continue
     # A mirror registered as an extra root holds the same rollouts; default roots come first.
     if vendor == "codex" and name in seen_rollouts:
       continue
@@ -3212,7 +3102,7 @@ def cmd_schema(args):
   ext_ver = None
   if exists:
     try:
-      with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+      with readonly_index() as db:
         db.execute("BEGIN")
         ver = schema_version(db)
         try:
@@ -3315,10 +3205,7 @@ def _drain_query_rows(cur, cols, fmt, limit, max_bytes, emit):
   return truncated_note
 
 
-def _open_readonly_query_db(deadline, check_deadline):
-  remaining = max(0.001, deadline - time.monotonic())
-  db = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=remaining)
-  db.execute(f"PRAGMA busy_timeout = {max(1, int(remaining * 1000))}")
+def _configure_query_db(db, check_deadline):
   db.execute("PRAGMA query_only = ON")
   db.execute("PRAGMA temp_store = MEMORY")
   if hasattr(db, "setlimit") and hasattr(sqlite3, "SQLITE_LIMIT_LENGTH"):
@@ -3326,7 +3213,6 @@ def _open_readonly_query_db(deadline, check_deadline):
   db.execute("BEGIN")
   db.set_authorizer(_readonly_authorizer)
   db.set_progress_handler(check_deadline, 10000)
-  return db
 
 
 def _parse_query_sql(args):
@@ -3376,7 +3262,8 @@ def cmd_query(args):
   chunks = []
   emit = chunks.append if buffered else _write_stdout_bytes
   try:
-    with closing(_open_readonly_query_db(deadline, _check_deadline)) as db:
+    with readonly_index(max(0.001, deadline - time.monotonic())) as db:
+      _configure_query_db(db, _check_deadline)
       cur = db.execute(sql)
       if cur.description is None:
         sys.exit("query error: statement produced no result columns")

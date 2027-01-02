@@ -13,6 +13,20 @@ input=$(cat)
 file_path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
 session_id=$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 
+# 同一 (session_id, file_path) 只提示一次，避免多次 Edit 連續注入 6–20 次；沒有 session_id 就照常提示。
+exit_if_already_nudged() {
+  [ -n "$session_id" ] || return 0
+  local seen_dir seen_list
+  seen_dir="${REVIEW_SPEC_NUDGE_STATE_DIR:-/tmp/review-spec-tier1-nudge-seen}"
+  mkdir -p "$seen_dir" 2>/dev/null || true
+  # 路徑記在檔案內文：當檔名會撞名，也會超過檔名長度上限。
+  seen_list="$seen_dir/$(printf '%s' "$session_id" | tr -c 'A-Za-z0-9_.-' '_').list"
+  if [ -f "$seen_list" ] && grep -Fxq -- "$file_path" "$seen_list" 2>/dev/null; then
+    exit 0
+  fi
+  printf '%s\n' "$file_path" >> "$seen_list" 2>/dev/null || true
+}
+
 case "$file_path" in
   *openspec/changes/*/design.md|*/.scratch/*/spec.md)
     spec_dir=$(dirname "$file_path")
@@ -20,17 +34,7 @@ case "$file_path" in
     if [ -d "$spec_dir" ] && find "$spec_dir" -maxdepth 1 -type f -name '*-review.md' 2>/dev/null | grep -q .; then
       exit 0
     fi
-    # 同一 (session_id, file_path) 只提示一次，避免多次 Edit 連續注入 6–20 次
-    if [ -n "$session_id" ]; then
-      seen_dir="${REVIEW_SPEC_NUDGE_STATE_DIR:-/tmp/review-spec-tier1-nudge-seen}"
-      mkdir -p "$seen_dir" 2>/dev/null || true
-      seen_key=$(printf '%s__%s' "$session_id" "$file_path" | tr -c 'A-Za-z0-9_.-' '_')
-      seen_marker="$seen_dir/$seen_key"
-      if [ -f "$seen_marker" ]; then
-        exit 0
-      fi
-      : > "$seen_marker" 2>/dev/null || true
-    fi
+    exit_if_already_nudged
     cat <<'JSON'
 {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"⚠️ design/spec doc 落檔。進 to-tickets 前先在 response 列文字選單（a) T1 自審 b) T2 單 critic c) T3 雙跑，選後回傳 `/review-spec 3 <本次 file_path 的絕對路徑>` 只有使用者真正送出 command 才執行 d) T4 跨模型 e) 跳過 review、直接進 to-tickets、不再重問 f) YAGNI 軸，模型代寫 spec 建議至少先跑，與 T1–T4 分開執行；選單最後一行固定放 `<review-spec-entry-menu:v1>`）等使用者回覆，詳見 ~/.claude/commands/review-spec.md。"}}
 JSON
@@ -43,6 +47,7 @@ JSON
     if printf '%s' "$edited_content" | grep -qi 'best-of-n'; then
       exit 0
     fi
+    exit_if_already_nudged
     cat <<'JSON'
 {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"plan/tasks 落檔 → best-of-N 候選拍板：挑「解空間寬／碰核心模組／難回滾」task 列文字選單（建議 N 與成本）等拍板；點頭才加 best-of-n 標記，零候選不出聲。"}}
 JSON

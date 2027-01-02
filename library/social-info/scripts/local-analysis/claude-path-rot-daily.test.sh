@@ -135,5 +135,27 @@ touch "$TMP/.orca/agent-hooks/antigravity-hook.sh" "$TMP/.petdex/bin/petdex.js" 
 out=$(run)
 [ "$out" = "__SILENT__" ] && ok "補齊跨 agent 檔案後 → __SILENT__" || ng "補齊跨 agent 檔案後未 __SILENT__（得到: ${out}）"
 
+# 算力清單：過期卻仍寫使用中才報，到期當天、沒日期、已收回、沒有「到期」欄的表都不報
+mkdir -p "$ROOT/references"
+cat > "$ROOT/references/compute-resources.md" <<'EOF'
+| 機器 | 用途 | 狀態 |
+|---|---|---|
+| Old Box | 2025-01-01 裝的 | 使用中 |
+
+| 通道 | 到期 | 額度 | 狀態 |
+|---|---|---|---|
+| Alpha Cloud | 2025-12-31 08:57+08（免費） | x | 使用中；待決定 |
+| Beta Cloud | 2026-01-01 | x | 使用中 |
+| Gamma Cloud | 每月重置 | x | 使用中 |
+| Delta Cloud | 2025-01-01 | x | 已收回 |
+EOF
+out=$(run)
+printf '%s' "$out" | grep -q 'compute-resources.md:7` → Alpha Cloud，2025-12-31' && ok "算力過期仍使用中被列出" || ng "算力過期未列出（得到: ${out}）"
+printf '%s' "$out" | grep -qE 'Old Box|Beta|Gamma|Delta' && ng "算力未過期或不適用被誤報" || ok "算力其他列未誤報"
+printf '%s' "$out" | grep -q '## 失效清單' && ng "沒有失效路徑卻印出空清單" || ok "只有過期時不印空的失效清單"
+printf '`~/.claude/scripts/missing.sh`\n' >> "$ROOT/CLAUDE.md"
+out=$(run)
+printf '%s' "$out" | grep -q 'Alpha Cloud' && printf '%s' "$out" | grep -q 'scripts/missing.sh' && ok "兩種問題同時列出" || ng "兩種問題沒有同時列出"
+
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

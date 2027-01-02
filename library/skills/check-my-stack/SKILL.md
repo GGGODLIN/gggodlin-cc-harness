@@ -153,19 +153,19 @@ VERDICT: VIOLATIONS: <R 編號逗號列表>
 
 **Verify 結果處理**：退役／缺口盤點路徑的 self-verify 狀態只寫進證據副檔。**必須先取得該 `skill-verify-auditor` 的真實完成結果（前景 tool result 或系統送達的背景完成通知），或確認失敗走 `SKIPPED` 後，才可輸出 Step 8 正式報告；嚴禁在等待背景 auditor 期間先把未審報告貼給使用者當預覽，或自行捏造完成通知／預填 `COMPLIANT`。**
 
-**本回合這個 skill 只有一次 auditor 額度**：不重派，不得用 SendMessage 續問同一個 auditor。末尾狀態四選一：
+**本回合這個 skill 只有一次 auditor 額度**：不重派，不得用 SendMessage 續問同一個 auditor。下列狀態行寫在**證據副檔**末尾，聊天不寫狀態代碼、規則編號或 `self-verify`；更正直接改進報告，不另發補充：
 - 全 PASS → 進 Step 8，末尾附 `🔎 self-verify: COMPLIANT (5/5)`
 - NEEDS_HUMAN_REVIEW（全非 PASS 皆在白名單）→ 照發報告，末尾標 `🔎 self-verify: COMPLIANT — NEEDS_HUMAN_REVIEW R#（白名單第 N 項：<一句話>）`（不補編取不到的證據）
 - 任一 FAIL 且已修正 → 先同步修正報告與所有含相同主張的副檔／快照／帳本列再進 Step 8，不重驗，末尾標 `🔎 self-verify: FIXED_AFTER_AUDIT — R#（…）` 並明寫「未經第二次獨立稽查」
-- 任一 FAIL 且修不掉 → 末尾標 `🔎 self-verify: FAILED — R#（缺口）`，並把該條支撐的判斷從 Verdict 刪除或收窄成「證據不足、無法判定」
-- auditor 失敗（timeout／空輸出／格式錯／error）→ 進 Step 8，末尾標 `🔎 self-verify: SKIPPED (agent error)`
+- 任一 FAIL 且修不掉 → 末尾標 `🔎 self-verify: FAILED — R#（缺口）`，並把該條支撐的判斷從 Verdict 刪除或收窄成「證據不足、無法判定」；聊天用一句白話說哪一點沒查到
+- auditor 失敗（timeout／空輸出／格式錯／error）→ 進 Step 8，末尾標 `🔎 self-verify: SKIPPED (agent error)`；聊天結尾一句「這份沒經過第二次檢查」
 - 政策禁派 Agent → 由 main 依同一 rubric inline 逐條判並加註「inline 執行」，副檔記降級原因，不降標準、不改標 SKIPPED
 
 完成後 → Step 8。
 
 ### Step 8 — 呈現報告
 
-預設路徑聊天只輸出白話主報告與證據副檔連結：先依 output-template「先用白話回答」段的六項依序作答（結論直接回答使用者原問句），再補答六項未涵蓋的原問句，末行 Verdict；完整 Blocks 1–4 與 Gate Ledger 寫入證據副檔，不貼回聊天。白話主報告禁出現 `extract／frame／Gate Ledger／商數／maturity／reconcile` 等內部術語，末尾附 Step 7 的 self-verify 狀態行。若使用者請求符合上方退役／缺口盤點路徑，聊天只輸出 `缺什麼／哪些已對應／退役前做哪三件` 與證據副檔連結，不把完整 blocks 或 self-verify 行貼回聊天。Write-back 已於 Step 6.6 完成，此處不再動 ledger。
+預設路徑聊天只輸出白話主報告與證據副檔連結：先依 output-template「先用白話回答」段的六項依序作答（結論直接回答使用者原問句），再補答六項未涵蓋的原問句，末行 Verdict；完整 Blocks 1–4 與 Gate Ledger 寫入證據副檔，不貼回聊天。白話主報告禁出現 `extract／frame／Gate Ledger／商數／maturity／reconcile` 等內部術語，也不附 Step 7 的狀態行。若使用者請求符合上方退役／缺口盤點路徑，聊天只輸出 `缺什麼／哪些已對應／退役前做哪三件` 與證據副檔連結，不把完整 blocks 或 self-verify 行貼回聊天。Write-back 已於 Step 6.6 完成，此處不再動 ledger。
 
 ## Output contract
 

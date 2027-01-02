@@ -263,3 +263,50 @@ test("a completion that arrives while the agent is busy closes the background ta
   assert.match(anchor, new RegExp(running, "u"));
   assert.match(anchor, new RegExp(typed, "u"), "text the user pasted is not a completion notice");
 });
+
+test("a background task the agent stopped itself is no longer open", () => {
+  const launch = (id, taskId) => [
+    toolUse(id, "Bash", { command: `sleep ${id.length}`, run_in_background: true }),
+    toolResult(id, `Command running in background with ID: ${taskId}. Output is being written to: /tmp/tasks/${taskId}.output.`)
+  ];
+  const stop = (id, taskId, text, isError) => [toolUse(id, "TaskStop", { task_id: taskId }), toolResult(id, text, isError)];
+  const anchor = extractMicroAnchorFromRecords([
+    ...launch("l1", "bstopped1"), ...launch("l2", "bfinished"), ...launch("l3", "brefused1"),
+    ...stop("s1", "bstopped1", '{"message":"Successfully stopped task: bstopped1 (sleep 2)","task_id":"bstopped1"}'),
+    ...stop("s2", "bfinished", "<tool_use_error>Task bfinished is not running (status: completed)</tool_use_error>", true),
+    ...stop("s3", "brefused1", "The user declined this action", true)
+  ]);
+  assert.doesNotMatch(anchor, /bstopped1|bfinished/u);
+  assert.match(anchor, /brefused1/u, "a stop that did not go through leaves the task open");
+});
+
+test("only a launch Claude Code itself recorded opens a background task", () => {
+  const moved = "Command was moved to the background (ID: bmoved111) so that a message that arrived while it was running could be delivered. Output is being written to: /tmp/tasks/bmoved111.output.";
+  const quotedBash = "Command running in background with ID: bquoted11. Output is being written to: /tmp/tasks/bquoted11.output.";
+  const quotedAgent = "Async agent launched successfully.\nagentId: aaaaaaaaaaaaaaaa1";
+  const anchor = extractMicroAnchorFromRecords([
+    toolUse("t1", "Bash", { command: "npm run build" }),
+    { ...toolResult("t1", moved), toolUseResult: { stdout: "", backgroundTaskId: "bmoved111", backgroundOutputPath: "/tmp/tasks/bmoved111.output" } },
+    toolUse("t2", "Bash", { command: "cat old.jsonl" }),
+    { ...toolResult("t2", `${quotedBash}\n${quotedAgent}`), toolUseResult: { stdout: "…" } },
+    toolUse("t4", "Agent", { prompt: "look" }),
+    { ...toolResult("t4", "Async agent launched successfully.\nagentId: abbbbbbbbbbbbbbbb"), toolUseResult: { isAsync: true, status: "async_launched", agentId: "abbbbbbbbbbbbbbbb" } }
+  ]);
+  assert.match(anchor, /task:bmoved111 \(\/tmp\/tasks\/bmoved111\.output\)/u);
+  assert.match(anchor, /agent:abbbbbbbbbbbbbbbb/u);
+  assert.doesNotMatch(anchor, /bquoted11|aaaaaaaaaaaaaaaa1/u);
+});
+
+test("one notice that names several tasks closes all of them", () => {
+  const launch = (id, taskId) => [
+    toolUse(id, "Bash", { command: "npm run dev", run_in_background: true }),
+    { ...toolResult(id, "started"), toolUseResult: { backgroundTaskId: taskId, backgroundOutputPath: `/tmp/tasks/${taskId}.output` } }
+  ];
+  const notice = "<task-notification>\n<task-id>blost1111</task-id>\n<task-id>blost2222</task-id>\n<status>stopped</status>\n</task-notification>";
+  const anchor = extractMicroAnchorFromRecords([
+    ...launch("l1", "blost1111"), ...launch("l2", "blost2222"), ...launch("l3", "balive333"),
+    { type: "user", promptSource: "system", message: { role: "user", content: notice } }
+  ]);
+  assert.doesNotMatch(anchor, /blost/u);
+  assert.match(anchor, /balive333/u);
+});

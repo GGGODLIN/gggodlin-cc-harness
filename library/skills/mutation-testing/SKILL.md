@@ -106,7 +106,7 @@ yarn jest <target-test-path>
 
 ### Step 3. 跑 Stryker（Python 改跑 mutmut）
 
-如果工作樹中的 socket 令本機執行 Stryker 失敗，請改在隔離環境或雲端沙盒執行。
+如果工作樹中的 socket 令本機執行 Stryker 失敗，就依讀者的環境政策與資源限制，改在獲准的隔離環境或雲端沙盒執行；未經授權不外送資料，條件不足就停下說明缺口。
 
 取回原始報告與補測 diff（如有）後，接回下方 Step 4–5 與 Self-Verify 收尾。
 

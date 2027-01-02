@@ -68,11 +68,29 @@ Trial 與摩擦各自分成三組並列給使用者：本 session 可處理、�
    - `verified_facts:` 與固定證據行（receipt 五欄、`causal mode`、`earliest failed handoff`／摩擦 `history` 與 `provenance`／失敗模式批次的逐行證據核對與 5 單回放明細）
    - `draft_entry:`（預先寫好已通過「呈現前 preflight」四項檢查且符合 Step 1 allowlist 的 `現在：`、`影響：`、`決策：` 三行入口、證據要點與拍板表草稿）
    - `unresolved_decision: none (ready_for_user_verdict)` 與 `resume_from: Step 1 認領並輸出拍板主報告`
-3. **完成判準**：Step 0 可處理清單中的每一個預跑目標都在本輪證據副檔有對應 H2 且 `evidence_state=checkpoint`、`preflight_ready=true`、`source_identity` 與 `draft_entry` 非空；`active.md` 與各 `friction-log.md` 在本步結束時零新增時間鎖；`failure-mode-taxonomy.md` 僅具專屬證據之合格行帶有 `mode=auto-verified|auto-accepted` 尾碼，缺專屬斷言或未修項保持未歸檔（若剩餘未審例外行為 0 且當輪前 3 名累犯升級候選為 0，該批次免進 Step 1 人工拍板，但只要本輪預跑有寫入任何自動歸檔尾碼，收尾仍必須將該批自動歸檔行納入 Step 3 R6 合規驗證並輸出 Step 4 總結與 `company-summary`）。完成後數尚待人工拍板的題數（一個 trial、一個摩擦檔、一批失敗模式各算 1 題）：超過 10 題接 Step 0c；10 題以下接 Step 1，從第一個尚待人工拍板的可處理項開始認領（進入 Step 1 後仍嚴格維持逐題一題一題請使用者 a/b/c 拍板，Step 0c 已獲同意照推薦處理的題除外）。
+3. **完成判準**：Step 0 可處理清單中的每一個預跑目標都在本輪證據副檔有對應 H2 且 `evidence_state=checkpoint`、`preflight_ready=true`、`source_identity` 與 `draft_entry` 非空；`active.md` 與各 `friction-log.md` 在本步結束時零新增時間鎖；`failure-mode-taxonomy.md` 僅具專屬證據之合格行帶有 `mode=auto-verified|auto-accepted` 尾碼，缺專屬斷言或未修項保持未歸檔（若剩餘未審例外行為 0 且當輪前 3 名累犯升級候選為 0，該批次免進 Step 1 人工拍板，但只要本輪預跑有寫入任何自動歸檔尾碼，收尾仍必須將該批自動歸檔行納入 Step 3 R6 合規驗證並輸出 Step 4 總結與 `company-summary`）。接著先走 Step 0b-2 把不用問的試用辦掉，再數尚待人工拍板的題數（一個 trial、一個摩擦檔、一批失敗模式各算 1 題）：0 題直接接 Step 4 總結；超過 3 題接 Step 0c；3 題以下接 Step 1，從第一個尚待人工拍板的可處理項開始認領（進入 Step 1 後仍嚴格維持逐題一題一題請使用者 a/b/c 拍板，Step 0c 已獲同意照推薦處理的題除外）。
 
-## Step 0c: 分流提議（預跑後待拍板超過 10 題才走）
+## Step 0b-2: 先辦不用問的試用
 
-題目多時使用者只想看真的需要他決定的題。所以先分好兩批，只拿需要他決定的題來問。
+**預設關閉，要你自己同意一次才啟用。** 先讀 `trials/active.md` 檔頭有沒有 `自辦授權：` 這一行。寫「開啟」才走本步。寫「關閉」就跳過，每題照舊問。沒有這一行就先問讀者一次，說明下面兩類試用會直接辦、辦完才列表告知，再把答案寫成 `自辦授權：開啟（YYYY-MM-DD）` 或 `自辦授權：關閉（YYYY-MM-DD）`；未答或答得不明確就當作關閉，不寫入，也不辦。讀者隨時可以說要關，或自己改掉這一行。啟用後，下面兩類試用直接辦，辦完列表告訴讀者，不出題，也不算進待拍板題數。沒走預跑時，Step 1 查完證據、要列選項之前也照這裡判一次。只限 trial，摩擦與失敗模式照原規則。
+
+- **延期**：推薦只有延期，不必同時改任何東西。照明細約定的間隔延，沒寫就 7 天。連兩輪（含這一輪）都是「沒出題」，改成事件驅動，最晚 30 天後回看；只有一輪沒出題就照一般延期。延期只改日期與紀錄：下次看什麼、怎樣算過，照現行標準（明細原文；使用者上一輪在 `review-log` 改過的，以改過的為準），寫「判定條件不變」並指出寫在哪就好，不加嚴、不放寬、不另訂門檻。這輪看到的數字可以記成事實。覺得標準該換，就不是單純延期，照舊問。
+- **原樣留用結案**：明細當初寫的判定條件逐條達到，每條都有這輪的證據，而且結案不改任何程式、規則或設定。
+
+只要命中下面任何一條就照舊問，拿不準也問：
+
+- Step 0c 第 2 點「留給使用者」的任何一條。延過很多次、期間沒出事、使用者以前多半照推薦選，都不能當成條件達到。
+- 推薦會拆掉、修改、花錢、對外，或牽涉公司的事。
+- 明細或上一輪 `review-log` 寫了要先問使用者、要本人試用，或寫了「沒達到就還原」這類約定而現在沒達到。
+- 要留用，但明細沒寫判定條件。
+
+上一輪寫了這輪要做的檢查，就先做完再判。每題照 Step 1 第 0 點認領與快照、Step 2 寫回，一題辦完再辦下一題；證據副檔與 `review-log` 四欄寫：原話照抄讀者啟用自辦授權時的回答與日期、選中條件「延期」或「條件達到的原樣留用」、我自決（這題的處置與日期）、事後追認「—」。
+
+接下來第一則給使用者的訊息要有「已直接辦」表：白話名稱、做了什麼、為什麼、怎麼改回來。超過 8 題時，表放證據副檔，聊天寫各類幾題並附連結。使用者說某題要改，就照他的決定重辦。完成後接 Step 0b 第 3 點的題數分流；沒走預跑就接下一題。
+
+## Step 0c: 分流提議（預跑後待拍板超過 3 題才走）
+
+題目多時使用者只想看真的需要他決定的題。所以先分好兩批，只拿需要他決定的題來問。門檻原本 10 題，2026-12-28 降為 3 題。
 
 1. **補查會改變分流的題**：預跑推薦寫「等資料」的，重看那份資料現在出來了沒；推薦依據是某份報告的 FAIL 或分數的，抽一筆對回原始紀錄。有變動就更新證據副檔同一個 H2。
 2. **分兩批**。命中任一條就留給使用者，拿不準也留：
@@ -81,7 +99,7 @@ Trial 與摩擦各自分成三組並列給使用者：本 session 可處理、�
    - 原判定條件沒達到，保留或延期等於放寬門檻；或要放寬檢查 agent 自己的規則。
    - 會改變範圍、權威、對外行為或安全邊界，或答案只有本人知道（例如平常有沒有在用）。
    - 證據互相矛盾，或推薦沒把握。
-   其餘列為「照推薦處理」。摩擦檔照推薦折入時，把 Step 2 第 0 點的顧問停點編成留給使用者的其中一題。
+   其餘列為「照推薦處理」。摩擦檔照推薦折入時，如果過了 Step 2 第 0 點的顧問停點門檻，就把它編成留給使用者的其中一題。
 3. **送出第一則訊息，直接問第 1 題，結束回合**：首行 `這則要你做的事：1 件｜訪談第 1／n 題（今日共 k 題）`，n 是留給使用者的問數加最後一題。先用一句話交代照推薦處理的那批（延期幾題、結案幾題、折入幾筆）會在最後一題一起確認，附證據副檔連結。接著只問第 1 題，不列其餘題目：白話標題、來龍去脈、一個實際例子或前後差異、`a/b/c` 選項，推薦放第一；答案只有本人知道的題不給推薦。同性質的題可併成一問，寫明含幾題。這時不取任何時間鎖。使用者說「一次列完」，才改成整批編號列出。先列整批容易讓人一次看太多題，所以預設逐題問。
 4. **逐題記錄，最後一起落地**：每收到一題回答，先在證據副檔分四欄記原話、選中條件、我自決、事後追認，再問下一題；題間不動手，也不認領。最後一題固定問照推薦處理的那批：簡表列出每題的處置與日期，選項是 `a. 照推薦處理（推薦）／b. 逐題給我看`。使用者選 a 才能自決那一批；中途停下或只回答了其他題、沒提到這一批，就再問一次，不當成同意。選 b 就把那一批全部接 Step 1 逐題。
 5. **落地**：全部答完後，獲同意的題逐題走 Step 1 第 0 點認領、快照與重驗，再接 Step 2–4，只省掉聊天的拍板主報告。處理中若來源變動讓推薦改變，該題改回留給使用者。
@@ -145,7 +163,7 @@ Trial entry 若有 `review-handoff`，完成認領後接 Step 0「續接 handoff
      - 造題四判準（源自 UditAkhourii/adhd `bench/problems.json` 的出題設計，2026-07-30 抽入）：(1) 開放式——資深工程師會給出多個都說得通的答案，不是只有一個標準解；(2) 那個顯而易見的答案要可信但普通；(3) 帶一個具體限制，逼出非顯而易見的解；(4) 與該 trial 既有樣本的類別不重複。
      - 結果怎麼用：跑得好 → KILL 提案改寫成「有價值但沒接上」，附接線成本估計讓使用者在 KILL 與接線之間選；跑不好 → 照樣提 KILL，但 verdict 段的死因從「沒出題」改寫成「測出沒用」，這次有證據。
      - 邊界：只跑一次，不為了救一個 trial 反覆造題；合成結果效度不明，不足以單獨支撐 KEEP。
-4. **拍板選項**：response 文字列 a/b/c（推薦放第一），結束回合等使用者回覆。
+4. **拍板選項**：先照 Step 0b-2 判這題要不要問，不用問就直接接 Step 2。要問才用 response 文字列 a/b/c（推薦放第一），結束回合等使用者回覆。
 
 ### 摩擦四件套
 
@@ -164,7 +182,7 @@ Trial entry 若有 `review-handoff`，完成認領後接 Step 0「續接 handoff
 
    選 `c. 休眠` 時同列附一句 `wake-when`（無觀測入口或寫不出就填「需使用者主動重提」）。使用者表示只是這次沒空細看時不算休眠，該項留在待折段原地、不搬也不加狀態，下次仍在待審清單裡。結束回合等待使用者回覆。
 
-**完成判準**：trial 或摩擦群組有使用者明確拍板字句才算完成。未拍板不得自行結案，等待期間保留原時間鎖、不刷新。使用者明確取消本項 review → 精確移除自己的 marker 後停止。Trial「沒出題」型 KILL 的合成案例規則照上文執行。本題完成仍不等於獲准開始下一題。拍板完成後接 Step 2 第 0 點。
+**完成判準**：trial 或摩擦群組有使用者明確拍板字句，或 trial 符合 Step 0b-2 的常設授權，才算完成。未拍板不得自行結案，等待期間保留原時間鎖、不刷新。使用者明確取消本項 review → 精確移除自己的 marker 後停止。Trial「沒出題」型 KILL 的合成案例規則照上文執行。本題完成仍不等於獲准開始下一題。拍板完成後接 Step 2 第 0 點。
 
 ## Step 2: 結案執行
 
@@ -174,7 +192,7 @@ Trial entry 若有 `review-handoff`，完成認領後接 Step 0「續接 handoff
 - KEEP／KILL：追加前先比對完整結案 H3、決定及原試用紀錄。唯一相符就不重複追加；總表仍在才驗權後 `close`。總表已移除且封存相符，直接逐欄核對該筆索引，缺行才補，再跑 `reconcile`；不等 `[index-pending]` 才查。對帳通過前不搬資源、不報完成。
 - 延輪／改題：逐字比對本次已搬舊行與順序，並核對改題建議及理由；不按全檔同文去重。明細已存就不重寫。若總表已符合拍板日期、唯一新紀錄及釋鎖條件，核對明細和交接證據後續辦，不重跑 `extend`。
 
-0. **顧問停點（僅摩擦）**：如果本題是摩擦檔且使用者已回完拍板表，就在第 1 點所有權 gate 與任何來源修改前讀 `~/.claude/references/advisor-checkpoint.md`，照它算訊號並問一次；使用者回覆後接第 1 點。等待期間保留原時間鎖、不刷新。Trial 與失敗模式批次跳過本點，直接接第 1 點。
+0. **顧問停點（僅摩擦）**：如果本題是摩擦檔且使用者已回完拍板表，就在第 1 點所有權 gate 與任何來源修改前讀 `~/.claude/references/advisor-checkpoint.md`，照它算訊號，過門檻才問一次，使用者回覆後接第 1 點；沒過就直接接第 1 點。等待期間保留原時間鎖、不刷新。Trial 與失敗模式批次跳過本點，直接接第 1 點。
 1. **寫入前所有權 gate**：
    - Trial：拍板後、改明細或封存前，執行 `python3 hooks/trial-writeback.py validate --snapshot <Step 1 原快照>`，唯讀重驗原文、認領者與期限。快照缺失、內容有變或驗證失敗就停止寫入、回報並重新核對；不得另取現況套用原決定或手動覆蓋。先前已有寫入或結果不明時接「中斷對帳」。下列 `extend`／`close` 必須沿用這份快照，寫回時工具會再驗一次。
    - 摩擦：重新讀該檔第一個 `## 待折` 段的完整 marker。
@@ -197,17 +215,17 @@ Trial entry 若有 `review-handoff`，完成認領後接 Step 0「續接 handoff
    - 個人側 `approved`、`rejected` 與 `superseded` 的每個移動項目附同一行歸因紀錄：`proposal_source=<anchor:duplicate-2|trial-review:file-3|dormant-retriage|user>@<session-id>; user_decision=<approved|rejected|superseded>@<timestamp-or-message-id>; implementation=<commit|path:line|already-fixed:<ref>|retired:<ref>|duplicate-of:<ref>|N-A>`。`trial-review:file-3` 只在本次候選是由單檔門檻送進 `/trial-review` 時使用；提醒有顯示但本項由別的路徑提案，不得冒記。
    - 所有群組完成後由 helper `transform` 精確移除自己的 `friction-review-lock:v1` marker；即使仍有 pending 項也要釋放，等待未來再次達門檻或被點名。既有 `pending_implementation` 取得真實 implementation 要結案時，也必須先重新認領同一摩擦檔並通過完整所有權 gate，不得無鎖搬遷。
 
-**完成判準**：每個拍板項都能對出所有權 gate、使用者決定與落地證據；trial 延輪／改題後，總表恰有一行新 `- review-log:`，舊行與明細歷史段新增的行逐字相同、順序一致；trial 結案／延輪不殘留 trial marker，摩擦檔不殘留 friction marker；個人側 approved 有真實 implementation，公司側 approved 保持待折並明標等待落地，rejected 為 `N-A`，pending 未被搬動。無 silent skip。完成本步才接 Step 3 Self-Verify。
+**完成判準**：每個拍板項都能對出所有權 gate、使用者決定（自辦題是 Step 0b-2 的常設授權）與落地證據；trial 延輪／改題後，總表恰有一行新 `- review-log:`，舊行與明細歷史段新增的行逐字相同、順序一致；trial 結案／延輪不殘留 trial marker，摩擦檔不殘留 friction marker；個人側 approved 有真實 implementation，公司側 approved 保持待折並明標等待落地，rejected 為 `N-A`，pending 未被搬動。無 silent skip。完成本步才接 Step 3 Self-Verify。
 
 ## Step 3: Self-Verify（mandatory — 結案檔案落地後、總結呈報前）
 
-派一個 verify subagent 驗**檔案面**（對話面的四件套品質由使用者當場把關、不重驗）。
+派一個 verify subagent 驗**檔案面**（對話面的四件套品質由使用者當場把關、不重驗；自辦題使用者沒看過，由 R7 對判定條件）。
 
 Dispatch 規格：
 
 - `Agent` tool、`subagent_type: routed-judge`（需讀 active/archive 與任意 friction-log、重算段落狀態並判歸因證據，已超出 routed-mech 的完整輸入／固定輸出邊界）
 - description 固定含 marker 字串 `skill-verify:trial-review`（採用率統計 grep 用，不要改字）
-- prompt 給本次處理清單：trial 名＋拍板結果（KEEP/KILL/延輪）、摩擦檔路徑＋各群組結果（`approved`/`rejected`/`superseded`/`dormant`/`company-pending`/`pending`），以及失敗模式處理明細（含 Step 0b 預跑自動歸檔行、人工處置行與累犯決策列變動）+ 下方 template 全文
+- prompt 給本次處理清單：trial 名＋拍板結果（KEEP/KILL/延輪，自辦題標「自辦」）、摩擦檔路徑＋各群組結果（`approved`/`rejected`/`superseded`/`dormant`/`company-pending`/`pending`），以及失敗模式處理明細（含 Step 0b 預跑自動歸檔行、人工處置行與累犯決策列變動）+ 下方 template 全文
 
 Verify prompt template（原文嵌入、`{items}` 換成本次 trial 與摩擦處理清單）：
 
@@ -230,6 +248,8 @@ R4b【檔案級 ledger 乾淨】active.md 整檔不存在「已拍板結案但�
 R5【摩擦紀錄一致性與歸因】個人側 `approved`、`rejected` 與 `superseded` 的每筆原始項目全文是否位於第一個 `## 已折／已否決` 段，`dormant` 項目是否位於 `## 休眠` 段並具合法 `[dormant since=YYYY-MM-DD; wake-when=…]` 且未夾帶 `user_decision`／`proposal_source`／`implementation`，`pending` 與公司側 `[pending_implementation ...]` 是否仍在第一個 `## 待折` 段？個人側每個已移動項目，以及公司側每個待落地項目，是否都有 `proposal_source`、`user_decision`、`implementation` 三欄；個人側 `approved` 的 `implementation` 可定位真實改動、`rejected` 為 `N-A`、`superseded` 標明 `already-fixed:`／`retired:`／`duplicate-of:`；公司側 `approved` 是否為 `N-A（等待公司側落地）`、掃描不再計入且未被誤算折入？已折標題是否已正規化、檔案不得殘留 `friction-review-lock:v1`。本次無摩擦 → 回 N/A-PASS。
 R6【失敗模式消費一致性】本次處理的每一筆登記行（含 Step 0b 預跑自動歸檔行）是否恰好帶一個 `[reviewed YYYY-MM-DD <處置>]` 尾碼（預跑自動結清行須帶單一 `probe=<Fn.m|none>`、`mode=auto-verified|auto-accepted` 與具體斷言／驗證或既有風險接受指針，人工結清行不含 `mode=human`，`Failure-miss` 人工處置在「改問句／升格／不改」三者之一、`Acceptance-miss` 有一句具體處置）？若有拍板累犯升級候選或關聯 `open` trial 結案，「累犯決策紀錄」區是否已追加合法五欄決策列（`open` 列的 `ref` 不得為 `N-A`、結案已補 `closed`）？除非本次有使用者明確拍板核准的累犯改善案，否則探針表以外的檔案（to-tickets／implement／pr-review 流程檔）是否零改動？案例登記區與累犯決策紀錄區行數是否均只增不減？本次無失敗模式候選且預跑零自動歸檔 → 回 N/A-PASS。
 
+R7【自辦符合授權】每個標「自辦」的 trial：延期的，是否只改日期與紀錄，寫下的下輪標準是否跟現行標準一致（明細原文，使用者上一輪改過的以改過的為準；不符就寫 FAIL，並註明「只錯在標準文字」或還錯了什麼）；轉事件驅動的，歷史紀錄是否真的連兩輪沒出題；留用的，明細檔原本寫的判定條件是否逐條對得到證據副檔這輪的事實。明細有 `review-owner: human`、上一輪寫了要先問使用者、或條件沒達到卻留用，一律 FAIL。本次無自辦題 → 回 N/A-PASS。
+
 輸出格式（固定，最後一行必須是 verdict 行）：
 
 R1: PASS|FAIL|N/A-PASS — <一句證據>
@@ -239,10 +259,11 @@ R4a: PASS|FAIL|N/A-PASS — <一句證據>
 R4b: PASS|FAIL — <一句證據>
 R5: PASS|FAIL|N/A-PASS — <一句證據>
 R6: PASS|FAIL|N/A-PASS — <一句證據>
+R7: PASS|FAIL|N/A-PASS — <一句證據>
 VERDICT: COMPLIANT | VIOLATIONS: <R 編號逗號列表>
 ```
 
-結果處理：R1–R6 無 FAIL → 總結末尾附「🔎 self-verify: COMPLIANT (7/7)」；R4b 因他 session 殘段 FAIL → 不代修，總結附「🔎 self-verify: R4b 他 session 殘段 <段名>、未代修」並照常結案；其餘任一 FAIL → 先修再總結，總結只留一行「🔎 self-verify 抓到並已修正：Rn」，修正過程與技術解釋寫進證據副檔；agent error → 標「🔎 self-verify: SKIPPED (agent error)」不靜默省略；政策禁派 Agent（system prompt 出現 `Do not call the AgentTool unless the user requested it` 一類禁令）→ 改由 main 依同一份 rubric inline 逐條判，總結照常標 self-verify 行並加註「inline 執行」，降級原因與逐條判定寫進證據副檔。降級只換執行者、不換標準：R1–R6 每條仍要判、仍要附證據句，判不出來標 FAIL，不得整段省略或改標 SKIPPED。
+結果處理：R1–R7 無 FAIL → 總結末尾附「🔎 self-verify: COMPLIANT (8/8)」；R7 FAIL → 延期題而且只錯在標準文字（該延期、沒改到別的東西、也沒命中 Step 0b-2 的照舊問條件），就把那段改回現行標準，延期照算，不問使用者，「已直接辦」表註明改過；其餘一律把那題改回自辦前的狀態，留給使用者決定；R4b 因他 session 殘段 FAIL → 不代修，總結附「🔎 self-verify: R4b 他 session 殘段 <段名>、未代修」並照常結案；其餘任一 FAIL → 先修再總結，總結只留一行「🔎 self-verify 抓到並已修正：Rn」，修正過程與技術解釋寫進證據副檔；agent error → 標「🔎 self-verify: SKIPPED (agent error)」不靜默省略；政策禁派 Agent（system prompt 出現 `Do not call the AgentTool unless the user requested it` 一類禁令）→ 改由 main 依同一份 rubric inline 逐條判，總結照常標 self-verify 行並加註「inline 執行」，降級原因與逐條判定寫進證據副檔。降級只換執行者、不換標準：R1–R7 每條仍要判、仍要附證據句，判不出來標 FAIL，不得整段省略或改標 SKIPPED。
 
 ## Step 4: 總結
 
@@ -252,7 +273,7 @@ VERDICT: COMPLIANT | VIOLATIONS: <R 編號逗號列表>
 
 **使用者授權其餘自決時，「本人親看」的題照樣逐題拍板**：使用者在拍板點說「其他你自決」這類話，把題目分成照推薦自決與留給他兩批時，detail 檔頭 `review-owner: human` 的 trial 一律放進「留給使用者」，不併入自決。判斷只看這個欄位：不因證據齊全、可逆或影響小而例外，也不去解讀 `review-owner-quote` 的措辭夠不夠明確——原話只是點名紀錄，標記本身就是使用者的指示。分流結果列出時，這類題標「本人親看」。
 
-超過 10 題時另有 Step 0c 的分流提議。本題的停點包含強模型通知、每題的 a/b/c 拍板，以及摩擦題拍板後且整批 ≥2 群時的「顧問停點（動手前）」（見 Step 2 第 0 點）；除此之外不設例行選題或換題確認停點；等待任一回覆期間不預告下一題結論、不開始研究，也不取得下一題的時間鎖。收到拍板後照 Step 2、Step 3、Step 4 結完本題，若仍有候選，先檢查下一題的「強模型通知」，未觸發或使用者已回覆繼續才在同一回合直接回到 Step 1 第 0 點認領下一題，不另問是否進行下一題。沒有候選時直接收尾。
+不用問的試用照 Step 0b-2 直接辦。超過 3 題時另有 Step 0c 的分流提議。本題的停點包含強模型通知、每題的 a/b/c 拍板，以及摩擦題拍板後過門檻時的「顧問停點（動手前）」（見 Step 2 第 0 點）；除此之外不設例行選題或換題確認停點；等待任一回覆期間不預告下一題結論、不開始研究，也不取得下一題的時間鎖。收到拍板後照 Step 2、Step 3、Step 4 結完本題，若仍有候選，先檢查下一題的「強模型通知」，未觸發或使用者已回覆繼續才在同一回合直接回到 Step 1 第 0 點認領下一題，不另問是否進行下一題。沒有候選時直接收尾。
 
 ## 踩過的坑
 

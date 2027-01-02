@@ -20,10 +20,10 @@ log() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
 
 log "═══ claude path rot check ($DATE) root=$CLAUDE_ROOT agent_home=$AGENT_HOME ═══"
 
-RESULT=$(python3 - "$CLAUDE_ROOT" "$WHITELIST" "$AGENT_HOME" <<'PY'
+RESULT=$(python3 - "$CLAUDE_ROOT" "$WHITELIST" "$AGENT_HOME" "$DATE" <<'PY'
 import os, re, sys, glob, json
 
-root, whitelist_path, agent_home = sys.argv[1], sys.argv[2], sys.argv[3]
+root, whitelist_path, agent_home, today = sys.argv[1:5]
 home = os.path.expanduser("~")
 agent_home_prefix = agent_home.rstrip("/")
 
@@ -324,7 +324,26 @@ if is_safe_agent_file(hermes_cfg):
             if not os.path.exists(abs_plugin):
                 broken.append(("~/.hermes/config.yaml", lineno, tilde_plugin))
 
-print(json.dumps({"files": len(scan_files) + scanned_agent_files, "checked": checked, "broken": broken}, ensure_ascii=False))
+# 算力清單的到期日過了卻仍標「使用中」。只看有「到期」欄的表；寫「每月重置」「?」這類沒有日期的列不判斷。
+expired = []
+resources = os.path.join(root, "references", "compute-resources.md")
+if os.path.isfile(resources):
+    due_column = None
+    for lineno, line in enumerate(open(resources, encoding="utf-8", errors="replace").read().split("\n"), 1):
+        if not line.startswith("|"):
+            due_column = None
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if due_column is None:
+            due_column = cells.index("到期") if "到期" in cells else -1
+            continue
+        if due_column < 0 or len(cells) <= due_column or "使用中" not in cells[-1]:
+            continue
+        due = re.search(r"\d{4}-\d{2}-\d{2}", cells[due_column])
+        if due and due.group(0) < today:
+            expired.append((f"references/compute-resources.md:{lineno}", cells[0], due.group(0)))
+
+print(json.dumps({"files": len(scan_files) + scanned_agent_files, "checked": checked, "broken": broken, "expired": expired}, ensure_ascii=False))
 PY
 )
 
@@ -332,9 +351,11 @@ FILES=$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys
 CHECKED=$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["checked"])')
 BROKEN_COUNT=$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["broken"]))')
 
-if [ "$BROKEN_COUNT" -eq 0 ]; then
+EXPIRED_COUNT=$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["expired"]))')
+
+if [ "$BROKEN_COUNT" -eq 0 ] && [ "$EXPIRED_COUNT" -eq 0 ]; then
   printf '__SILENT__' > "$OUT"
-  log "done. files=$FILES checked=$CHECKED broken=0 → __SILENT__"
+  log "done. files=$FILES checked=$CHECKED broken=0 expired=0 → __SILENT__"
   exit 0
 fi
 
@@ -348,15 +369,29 @@ fi
   echo "- 掃描檔案：${FILES}"
   echo "- 檢查路徑（去重）：${CHECKED}"
   echo "- 失效：**${BROKEN_COUNT}**"
-  echo ""
-  echo "## 失效清單（file:line → 路徑）"
-  echo ""
-  printf '%s' "$RESULT" | python3 -c '
+  echo "- 算力清單過期卻仍寫使用中：**${EXPIRED_COUNT}**"
+  if [ "$EXPIRED_COUNT" -gt 0 ]; then
+    echo ""
+    echo "## 算力清單過期（file:line → 項目，到期日）"
+    echo ""
+    printf '%s' "$RESULT" | python3 -c '
+import json, sys
+for loc, name, due in json.load(sys.stdin)["expired"]:
+    print(f"- `{loc}` → {name}，{due}")'
+    echo ""
+    echo "處置：先查現況（對應的到期試用、供應商後台），續用就改到期日，沒續就移到「已收回」。查不到就問使用者，不直接當成不能用。"
+  fi
+  if [ "$BROKEN_COUNT" -gt 0 ]; then
+    echo ""
+    echo "## 失效清單（file:line → 路徑）"
+    echo ""
+    printf '%s' "$RESULT" | python3 -c '
 import json, sys
 for f, ln, p in json.load(sys.stdin)["broken"]:
     print(f"- `{f}:{ln}` → `{p}`")'
-  echo ""
-  echo "處置：改名／搬移就更新引用；刻意保留的範例路徑加進白名單（一行一路徑，原文形式）。"
+    echo ""
+    echo "處置：改名／搬移就更新引用；刻意保留的範例路徑加進白名單（一行一路徑，原文形式）。"
+  fi
 } > "$OUT"
 
-log "done. files=$FILES checked=$CHECKED broken=$BROKEN_COUNT report=$OUT"
+log "done. files=$FILES checked=$CHECKED broken=$BROKEN_COUNT expired=$EXPIRED_COUNT report=$OUT"

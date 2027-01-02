@@ -17,7 +17,7 @@ desc_raw=$(awk '
   /^---[[:space:]]*$/ { fm++; if (fm==2) exit; next }
   fm==1 {
     if (cap==1) {
-      if ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*:[[:space:]]*/) { cap=0 }
+      if ($0 ~ /^[A-Za-z_][A-Za-z0-9_-]*:[[:space:]]*/) { cap=0 }
       else { s=$0; sub(/^[[:space:]]+/,"",s); acc=acc " " s; next }
     }
     if (cap==0 && $0 ~ /^description:[[:space:]]*/) {

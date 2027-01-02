@@ -3,7 +3,7 @@ description: Configurable multi-axis PR review with a recommendation matrix for 
 argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <owner/repo>=<SHA> ...] | --closeout <target>"
 ---
 
-<!-- 本檔在契約測試底下：cd ~/.claude/commands/tests && python3 test_pr_review_modular_structure_contract.py && python3 test_pr_review_c4_dispatch_contract.py && python3 test_pr_review_followup_continuity_contract.py && python3 test_pr_review_report_projection_contract.py && python3 test_pr_review_self_verify_contract.py && python3 test_pr_review_spec_transport_contract.py && python3 test_pr_review_repo_profile_contract.py && python3 test_pr_review_targets_contract.py && python3 test_pr_review_group_report_contract.py && python3 test_pr_review_channels_contract.py && python3 test_pr_review_cc_group_contract.py && python3 test_pr_review_codex_group_contract.py && python3 test_pr_review_merged_range_contract.py && python3 test_pr_review_diff_lint_contract.py && bash ~/.claude/commands/tests/failure-mode-loop-contract.test.sh；python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py -->
+<!-- 本檔在契約測試底下：cd ~/.claude/commands/tests && python3 test_pr_review_modular_structure_contract.py && python3 test_pr_review_c4_dispatch_contract.py && python3 test_pr_review_followup_continuity_contract.py && python3 test_pr_review_report_projection_contract.py && python3 test_pr_review_self_verify_contract.py && python3 test_pr_review_spec_transport_contract.py && python3 test_pr_review_repo_profile_contract.py && python3 test_pr_review_targets_contract.py && python3 test_pr_review_group_report_contract.py && python3 test_pr_review_channels_contract.py && python3 test_pr_review_cc_group_contract.py && python3 test_pr_review_codex_group_contract.py && python3 test_pr_review_merged_range_contract.py && bash ~/.claude/commands/tests/failure-mode-loop-contract.test.sh；python3 ~/.claude/commands/tests/test_skill_verify_one_shot_callers.py -->
 
 <!-- 本檔在契約測試底下：python3 ~/.claude/commands/tests/test_verification_recipe_grafts.py -->
 
@@ -23,7 +23,6 @@ argument-hint: "<target-1> [<target-2> ...] | --merged <PR URL...> [--since <own
 > `python3 ~/.claude/commands/tests/test_pr_review_cc_group_contract.py`
 > `python3 ~/.claude/commands/tests/test_pr_review_codex_group_contract.py`
 > `python3 ~/.claude/commands/tests/test_pr_review_merged_range_contract.py`
-> `python3 ~/.claude/commands/tests/test_pr_review_diff_lint_contract.py`
 
 Orchestrate a PR review by showing existing execution paths, recommending task-fit angles, dispatching only seats the user explicitly selects (Claude-side seats included), and producing a Traditional Chinese comparison report.
 
@@ -308,12 +307,11 @@ Build `ANGLE_ELIGIBILITY` before recommending (no dispatch; `eligible` ≠ `sele
 - `security-reviewer`: high-risk dirs, sensitive env vars, new request／cookie／file upload handling, session／JWT, or permission／RBAC changes.
 - `spec-compliance-reviewer`: selectable only when Formal spec gate 的 `gate=ELIGIBLE` 與 evidence requirements 都成立 (canonical quote, hunk provenance, `tools: []`, single dispatch, C4 receipt, reducer validation); else mark `needs-material` or `unavailable`.
 - `React-doctor`: applicable only when F contains `.jsx`／`.tsx` (deterministic mechanical check, not a reviewer seat; else `not-applicable`).
-- `Type-aware diff-lint`（Step 2.975）: applicable only to a single PR whose F contains `.ts`／`.tsx`／`.mts`／`.cts` other than `.d.ts` (deterministic mechanical check, not a reviewer seat; else `not-applicable`).
 - `sem Blast Radius`: CC context only, not a reviewer seat.
 
 ## Step 2.97: React Mechanical Axis (react-doctor, deterministic, run once)
 
-**Trigger**: F contains `.jsx`/`.tsx` (Otherwise continue to Step 2.975; report header `N-A（非 React PR）`). 範圍模式（`kind: range`）不跑 react-doctor，header 固定寫 `SKIPPED（範圍模式未接 react-doctor：--scope changed 以 merge-base 為基準，在已合併的 T 上會空掃）`，直接接 Step 2.975。
+**Trigger**: F contains `.jsx`/`.tsx` (Otherwise continue to Step 2.98; report header `N-A（非 React PR）`). 範圍模式（`kind: range`）不跑 react-doctor，header 固定寫 `SKIPPED（範圍模式未接 react-doctor：--scope changed 以 merge-base 為基準，在已合併的 T 上會空掃）`，直接接 Step 2.98。
 
 只用讀者已信任、已確認來源與版本的本機工具。先核對 `REACT_DOCTOR` 是該執行檔的絕對路徑。缺件時標 `SKIPPED（未掃描）`；下載前另取來源、版本與執行同意，不自行安裝。
 
@@ -321,26 +319,7 @@ Build `ANGLE_ELIGIBILITY` before recommending (no dispatch; `eligible` ≠ `sele
 PR_BASE=$(git -C "$REVIEW_ROOT" merge-base "origin/$BASE_BRANCH" HEAD) && (cd "$REVIEW_ROOT" && "$REACT_DOCTOR" . --offline --no-score --scope changed --base "$PR_BASE" --json > /tmp/rd-axis.json)
 ```
 
-Do NOT inject output into any model axis prompt (Main consumes at synthesis). Failure/empty → `SKIPPED (<reason>)`, never blocks. Classify hits against diff: **new** (`+` line →「React-doctor 機械掃描」section with calibrated 建議級別; corroborate overlapping model findings instead of double-listing) vs **pre-existing** (one-line count). 完成後接 Step 2.975。
-
-## Step 2.975: Type-aware Diff-lint Axis (deterministic, run once)
-
-**Trigger**: F (from Step 2.95) contains any `.ts` / `.tsx` / `.mts` / `.cts` file other than `.d.ts`. Otherwise continue to Step 2.98 (header line reads `N-A（無 TypeScript 檔）`).
-
-範圍模式（`kind: range`）與多目標不跑，也不寫這一行：群組與範圍報告的狀態行由 Step 4.8 的草稿器產生，沒有這一欄；直接接 Step 2.98。
-
-Catches three type-level rules the compiler accepts (`no-misused-promises`, `switch-exhaustiveness-check`, and `no-unsafe-assignment` on non-test files) using one pinned toolchain (`~/.claude/scripts/diff-lint/`, independent of repo lint config) on `git archive` snapshots of head vs base, subtracting base hits by diff line mapping + comment-free token fingerprint; files git marks `linguist-generated` are skipped. Only changed files are linted: a change in A that creates a violation in an untouched B is not reported, so the header says「改動檔內」and never claims the whole PR is clean. Every `node_modules` level is mirrored from `$REVIEW_ROOT` (Step 2.5.2), with workspace packages kept inside each snapshot. Use Step 2.5 verified SHAs (never moving `origin/$BASE_BRANCH`). When Step 2.55 marked TypeScript files `inherited` or `未知`, add `--files <authored TS files>` after `--head "$PR_HEAD"` and disclose the number of `未知` TypeScript files omitted. With zero authored TS files, skip the run and write header `SKIPPED (provenance unknown)` if any TypeScript file has unknown attribution, otherwise `N-A（無 authored TypeScript 檔）`. Run **once** with the Bash timeout set to 660000 ms (each side has a 5-minute deadline); the output goes to a per-PR file because synthesis comes much later:
-
-```bash
-if PR_BASE=$(git -C "$REVIEW_ROOT" merge-base "$PR_DESTINATION_SHA" "$PR_HEAD"); then node ~/.claude/scripts/diff-lint/diff-lint-new.mjs --repo "$REVIEW_ROOT" --base "$PR_BASE" --head "$PR_HEAD"; else echo 'DIFF_LINT_RESULT: skipped reason=merge-base-unavailable'; fi | tee "/tmp/diff-lint-axis-${PR_ID}.txt"
-```
-
-Same consumption rule as Step 2.97: deterministic output, Main alone consumes at synthesis (read back from `/tmp/diff-lint-axis-${PR_ID}.txt`), never injected into a model axis prompt. Read the last line `DIFF_LINT_RESULT:` (no such line → treat as `skipped reason=no-result`):
-- `clean` with `files=` above 0 → header `改動檔內未引入新問題`; `clean files=0` → header `SKIPPED (0 files checked)` plus the counts below, never「未引入新問題」. `skipped reason=<r>` / `error reason=<r>` → header `SKIPPED (<r>)`, never blocks the review (`no-node-modules`: no `node_modules` directory anywhere under the deps checkout, usually because 2.5.2 copied none for a PR that changed its lockfile; `timeout`: a side took over 5 minutes).
-- `new=N` → report「型別新增違規機械掃描」section with CC-assigned 建議級別 after reading the hit line in `$REVIEW_ROOT` (素材, not automatic Must Fix; corroborate overlapping model findings instead of double-listing). A `no-unsafe-assignment` hit whose value comes from a gitignored generated type (codegen output, `.next/types`) may be an artifact of the snapshot lacking that file; check the import before grading.
-- `skipped_files=K`, `unchecked_files=K`, `unbaselined_files=K`, `generated_files=K` or `unmatched_files=K` → append to header line so a partial scan never reads as full coverage; `unbaselined` lines are listed for human review but not counted as new.
-
-完成後接 Step 2.98。
+Do NOT inject output into any model axis prompt (Main consumes at synthesis). Failure/empty → `SKIPPED (<reason>)`, never blocks. Classify hits against diff: **new** (`+` line →「React-doctor 機械掃描」section with calibrated 建議級別; corroborate overlapping model findings instead of double-listing) vs **pre-existing** (one-line count). 完成後接 Step 2.98。
 
 ## Step 2.98: Review Selection Matrix
 
@@ -507,7 +486,7 @@ Main-only targeted recheck of Step 2.52 `PRIOR_REVIEW_FINDINGS`（不開新 revi
 - [ ] Consensus 條複查欄有 4.3a baseline verdict；lone finding 備註有 4.3b 解釋或降級理由；有 spec 時標 spec 作者同人（Step 2.6 item 6）。
 - [ ] 每個 `OPEN_QUESTION` 皆有去處；末段有「這次審查範圍」（底線完成與否、C4 整理、推薦但未選、派出後才到回覆；實際派出 Step 4.2 才列使用 Codex 額度，未派明列未複查，不寫外部成本為零）。
 - [ ] 每個 admitted finding 都經過 Step 4.9 失敗模式分類並記三個計數。
-- [ ] Header 含 Formal spec traceability（禁 `dispatch=PENDING`）、blast radius、React-doctor、Prior review continuity 狀態行；單一 PR 報告 header 含 Type-aware diff-lint 狀態行（新引入 N / 未引入 / SKIPPED+原因 / 無 TypeScript 檔 N-A，Step 2.975；有新引入命中時報告含「型別新增違規機械掃描」段）；C4 只取最後一次 reducer `human_projection`（`invalidated_ids ∩ report_finding_ids = ∅`、0 語意外洩、不增獨立軸欄）。
+- [ ] Header 含 Formal spec traceability（禁 `dispatch=PENDING`）、blast radius、React-doctor、Prior review continuity 狀態行；C4 只取最後一次 reducer `human_projection`（`invalidated_ids ∩ report_finding_ids = ∅`、0 語意外洩、不增獨立軸欄）。
 - [ ] 所有 Markdown 表格儲存格內直線字元跳脫為 `\|`。
 
 > **按需載入**：撰寫 Step 5 完整證據副檔（`audit.draft.md`）前 → `Read ~/.claude/references/pr-review/report-template.md`（含完整 Report Structure 範本、Action Items 分級與重要性上限、工具比較與 Report Generation Rules）。
@@ -546,7 +525,7 @@ Auditor 偏置找缺口：無法只從草稿確認即判 FAIL。逐條輸出 `PA
 - **R6 search-proof 與機制鏈**：每個 absence／runtime 斷言與因果鏈附查詢、工具、file:line、關鍵 predicate 語意與仍成立理由；不適用則 N-A。
 - **R7 severity／repro／scope**：hedge ≤ Should Fix；Must Fix 具 user-visible 重現與 release-blocking consequence；移除防護有 6c 查證；provenance 與作者 calibration 已套或 N-A。
 - **R8 修法假設與白話後果**：建議修法的 API／路徑／選項有一手驗證或保留未確認語式；每條有白話後果；無 finding 則 N-A。
-- **R9 條件式 N-A 與報告骨架**：React-doctor、Type-aware diff-lint（僅單一 PR 報告；範圍與群組報告不出現此行，不算缺項）、blast radius、optional axes、spec absence、prior review continuity 皆有 PASS／FAIL／N-A 與理由；草稿齊備 header、Spec 依據、變更概要、上一輪 findings 對帳、發現總覽、必要 inline blocks、Action Items、工具比較、沒做的部分與「這次審查範圍」。
+- **R9 條件式 N-A 與報告骨架**：React-doctor、blast radius、optional axes、spec absence、prior review continuity 皆有 PASS／FAIL／N-A 與理由；草稿齊備 header、Spec 依據、變更概要、上一輪 findings 對帳、發現總覽、必要 inline blocks、Action Items、工具比較、沒做的部分與「這次審查範圍」。
 - **R10 失敗軸、沒做的部分與零 finding**：工具失敗、失敗軸、缺證據、未驗證前提與 silent skip 集中揭露（無則寫「無」）；零 finding 仍證實輸入綁定、軸狀態、覆蓋、C4／spec 與條件關卡完成。
 
 Self-Verify 修正紀錄僅陳述實際抓到並已修的缺口，不得寫成再次 COMPLIANT 或宣稱第二次獨立稽查通過。

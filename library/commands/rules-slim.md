@@ -153,7 +153,7 @@ VERDICT: VIOLATIONS: <R 編號逗號列表>
 
 逐條編號並明寫改後狀態（刪掉／改路徑指標／搬去哪檔）與 bytes 影響；長段寫「原文首句 → 處置」，短段貼 diff。
 
-拍板後：**模式 A** 進 Step 6 前先讀 `~/.claude/references/advisor-checkpoint.md` 算訊號並問一次顧問停點，**等使用者回覆後才接 Step 6**；**模式 B** 已在 Step 7 第 3 步問過，直接接 Step 6。
+拍板後：**模式 A** 進 Step 6 前先讀 `~/.claude/references/advisor-checkpoint.md` 算訊號，過門檻才問一次顧問停點，**問了就等使用者回覆後才接 Step 6**，沒過門檻直接接；**模式 B** 已在 Step 7 第 3 步問過，直接接 Step 6。
 
 ## 6. 只有准的才寫回
 

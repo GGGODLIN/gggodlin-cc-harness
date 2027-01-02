@@ -77,7 +77,8 @@ main 與 `parallel-search` 受 `~/.claude/hooks/websearch-parallel-enforce.sh` �
 - **R3 查答一致**：僅核查決策級主張與實質事實是否對齊實查、未覆蓋區間不作推薦理由、跨來源合併身分須有共同 identifier。事實前提須有據，推薦推理與預期效果可自已驗證前提推估但須明標推估、不得冒充實測或拿未查證限制排除方案；單純交代本輪工作範圍、未承擔授權約定、驗收、正式狀態或無副作用保證的句子，不要求額外前後狀態快照（與材料矛盾仍判 FAIL）。機制／trial 判定對照 `observed metric → target outcome → attribution`（僅 proxy metric 寫「目前無法判定」）。nested agent 的「找不到／只適用 X」原樣保留進最終答案。
 - **R4 信心標記**：數字、倍數、比較語或是非判斷若僅來自第三方轉述、4xx／截斷、SERP、對象自稱無方法論，或官方頁未明示提問指定的地區／幣別適用範圍（例如問美國價卻僅顯示裸 `$`、未標地區或 `USD`）→ 當場前置 ⚠️ 並同行註「未經官方確認（來源：<可點 URL 或指令>）」（未明示地區／幣別一併點明，不靜默改寫成 `US$` 等確定值；第一手 CLI 輸出免補 ⚠️）。anchor：❌「（宣稱 60–80%）」／✅「（⚠️ 60–80%，未經官方確認，來源：README https://…）」。
 - **高危句行內抽驗（送出前精簡自檢）**：送出最終回覆前，額外把稿內兩類高危句逐句抽出對照本回合實際讀過的原件（`Read`／抓取檔／工具 schema）：(1) **排除理由句**（宣稱「不選 X／無法做 Y，因為需要某權限／綁定某條件／工具只支援 Z」），確認原件真有該限制，未把「保證錄取／支援」過度外推為「僅限／綁定」；(2) **具體數字與檔案行號句**（檔案 `:N`、條目 `#N`、金額／額度／覆蓋率），確認條目編號未混寫成行號且數字與原件一致。對不上的句子當場補查、收窄或刪掉，不得留作排除理由。
-- 任一條不過即補查／補指針／收斂宣稱，修不了明寫「未驗證」「低信心」。完成後接「抽樣 dispatch verify」。
+- 任一條不過即補查／補指針／收斂宣稱，修不了明寫「未驗證」「低信心」。
+- **寫給人看**：R2、R4 要的是使用者看得出「這點有根據」或「這點是對方自己說的」，固定字樣不是目的。同一來源在一段裡附一次連結就夠；廠商自稱可以寫成「官方自稱 5 分鐘開好」，不必每句掛 ⚠️。完成後接「抽樣 dispatch verify」。
 
 ### 抽樣 dispatch verify（決策級輸出才跑）
 
@@ -90,14 +91,25 @@ main 與 `parallel-search` 受 `~/.claude/hooks/websearch-parallel-enforce.sh` �
 
 按回覆內容判斷是否屬決策級 verdict：單純回報進度數據、確認是否續跑既定下一步或挑選下一道試題免派；若在過程中已建議採用／淘汰工具、改變選型或停止原路線，且命中任一高風險形狀，仍須派。
 
-成立 → 交付前派 `Agent(subagent_type: skill-verify-auditor)`（description 含 `skill-verify:research-before-answer`）：prompt 內嵌完整 draft＋逐字照抄當次讀取的 R1–R4 原文（禁自行縮寫遺漏例外或邊界），並確保草稿所引證據檔均列入允讀清單，CLI 證據必先落成副檔並附可 `Read` 的路徑，行號有就附、缺了不算違規（查證時 `tee` 落檔，事後才由 caller 投影該筆 `tool_result` 存檔；禁只貼自述摘要或只說「本場指令輸出」）；draft 過長改走快照檔（`chmod 400`＋三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`／`SNAPSHOT_PATH`／`SNAPSHOT_TOTAL_LINES`＋內嵌 R1–R4，收件核對 `READ_RANGE: 1..<N>`）。要求逐條 R1–R4 單行 PASS/FAIL＋引述，最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>`（任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理）。**本回合只有一次 auditor 額度**，不得重派，也不得用 SendMessage 續問同一個 auditor。四態收尾：
+成立 → 交付前派 `Agent(subagent_type: skill-verify-auditor)`（description 含 `skill-verify:research-before-answer`）：prompt 內嵌完整 draft＋逐字照抄當次讀取的 R1–R4 原文與下方「FAIL 門檻」（禁自行縮寫遺漏例外或邊界），並確保草稿所引證據檔均列入允讀清單，CLI 證據必先落成副檔並附可 `Read` 的路徑，行號有就附、缺了不算違規（查證時 `tee` 落檔，事後才由 caller 投影該筆 `tool_result` 存檔；禁只貼自述摘要或只說「本場指令輸出」）；draft 過長改走快照檔（`chmod 400`＋三行標頭 `AUDIT_INPUT_MODE: FILE_SNAPSHOT`／`SNAPSHOT_PATH`／`SNAPSHOT_TOTAL_LINES`＋內嵌 R1–R4，收件核對 `READ_RANGE: 1..<N>`）。要求逐條 R1–R4 單行 PASS/FAIL＋引述，最後一行只能是 `VERDICT: COMPLIANT` 或 `VERDICT: VIOLATIONS: <R 編號>`（任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理）。**本回合只有一次 auditor 額度**，不得重派，也不得用 SendMessage 續問同一個 auditor。四態收尾：
 
-- 全 PASS → 「🔎 self-verify: COMPLIANT」
-- 任一 FAIL 且已修 → 修 draft 後交付，標「🔎 self-verify: FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查」
-- 任一 FAIL 且修不掉 → 停止推薦，**把不實或佐證不足的主張從 draft 刪除或收窄**，僅交已驗證事實與「🔎 self-verify: FAILED（R#）」
-- auditor 錯誤／逾時／格式錯 → 照發、標「🔎 self-verify: SKIPPED (agent error)」
+- `COMPLIANT`：全 PASS → 直接交稿。
+- `FIXED_AFTER_AUDIT（R#）`：任一 FAIL 且已修 → 逐處對材料，成立的才改，把 draft 改好再交（auditor 指錯的不照改，也不為此加註解）；證據副檔有的話，在裡面記這個狀態並寫「未經第二次獨立稽查」。
+- `FAILED（R#）`：任一 FAIL 且修不掉 → 停止推薦，**把不實或佐證不足的主張從 draft 刪除或收窄**，僅交已驗證事實，並用一句白話說哪一點沒查到。
+- `SKIPPED (agent error)`：auditor 錯誤／逾時／格式錯 → 照發，結尾一句「這份沒經過第二次檢查」。
 
-audit 後不得新增或改寫推薦理由（可依 finding 刪除、收窄原理由或撤回推薦，禁止引入未審過的新理由維持原推薦）。未觸發則停在上段 inline 自查，沒派 auditor 禁寫 `🔎 self-verify` 行。
+**使用者只收一份改好的完整答案**：等 auditor 回件、改完 draft 才輸出，等待期間不先貼草稿、也不貼「稽核中」。更正直接改進內文，不另發補充或「之前說／現在說」（那是更正使用者已經看過的內容時才用）。聊天不寫狀態代碼、規則編號、`self-verify` 或「稽核後」；使用者看不懂，也不能拿它做什麼。
+
+**FAIL 門檻**（跟 R1–R4 一起逐字照抄給 auditor；兩者衝突時以這段為準）：
+> 只有會讓使用者相信錯的事、或做錯決定的，才判 FAIL：
+> (a) 跟來源矛盾：數字、對象、狀態、日期寫錯，或把來源沒有的寫成有。
+> (b) 說過頭：沒查過的當事實寫，漏掉關鍵限制或樣本範圍，因果或適用範圍外推，而結論或推薦用得到它。
+> (c) 推薦或排除所靠的事實，在允讀材料裡找不到支持。
+> 內容在材料裡有依據，只是缺連結、連結放得遠或指錯行、沒用 ⚠️ 或固定字樣、建議沒加「推估」二字 → 判 PASS，句尾寫「格式：…」，不列入 VIOLATIONS。
+> 拿不準時想一件事：使用者照這句話去做，會不會吃虧，或會不會記住一件錯的事？會就 FAIL。
+> **每一處都列出來**：先把草稿裡的數字（連同它在數什麼、樣本範圍）、「沒有／只有／全部／已經」這類斷言、因果句、推薦與排除理由逐句對材料，再下判定。同一條規則有多處就寫在同一行、用「；」隔開，不只挑一處，也不因為已經找到一處就停。
+
+audit 後不得新增或改寫推薦理由（可依 finding 刪除、收窄原理由或撤回推薦，禁止引入未審過的新理由維持原推薦）。未觸發則停在上段 inline 自查。
 
 ## 記憶升級與歷史參照
 

@@ -112,7 +112,10 @@ class PairedSearchTranscriptContractTest(unittest.TestCase):
     self.assertIsInstance(hook_output, dict)
     self.assertEqual(hook_output.get('hookEventName'), 'PreToolUse')
     self.assertEqual(hook_output.get('permissionDecision'), 'deny')
-    self.assertIn('[search-parallel]', hook_output.get('permissionDecisionReason', ''))
+    reason = hook_output.get('permissionDecisionReason', '')
+    self.assertIn('[search-parallel]', reason)
+    self.assertNotIn('例外條款', reason)
+    self.assertNotIn('只跑 WebSearch', reason)
 
   def test_successful_lcu_navigation_grants_ticket(self):
     query = 'LCU docs'
@@ -122,6 +125,63 @@ class PairedSearchTranscriptContractTest(unittest.TestCase):
       tool_result_for('tool-mcp__lcu__js', compact({'isError': False, 'content': [{'type': 'text', 'text': 'Google search results'}]})),
     ])
     self.assert_allowed(run_hook(self.transcript, query))
+
+  def lcu_tab_result(self, encoded_query, body=''):
+    header = f'Browser tab: 227245792, Title: "Search - Google Search", URL: "https://www.google.com/search?{encoded_query}".'
+    return [{'type': 'text', 'text': f'{header}\n{body}'}]
+
+  def test_lcu_built_url_grants_ticket_from_opened_tab_url(self):
+    code = 'let g = await cua.createBrowserTab("2", "https://www.google.com/search?hl=en&q=" + encodeURIComponent("Twilio \\"OTP Filtered\\" 額度"));'
+    result = self.lcu_tab_result('hl=en&q=Twilio%20%22OTP%20Filtered%22%20%E9%A1%8D%E5%BA%A6')
+    nav = [user(), tool('mcp__lcu__js', {'code': code}), tool_result_for('tool-mcp__lcu__js', result)]
+    write_transcript(self.transcript, nav)
+    self.assert_allowed(run_hook(self.transcript, 'Twilio "OTP Filtered" 額度'))
+    self.assert_blocked(run_hook(self.transcript, 'other query'))
+
+  def test_lcu_built_url_grants_ticket_when_result_was_truncated_to_file(self):
+    line = json.loads(tool_result_for('tool-mcp__lcu__js', '<persisted-output>\nOutput too large (55.7KB).\n</persisted-output>'))
+    line['toolUseResult'] = [{'type': 'text', 'text': '## Computer Use'}] + self.lcu_tab_result('q=LCU%20docs')
+    write_transcript(self.transcript, [
+      user(),
+      tool('mcp__lcu__js', {'code': 'await cua.createBrowserTab("chrome", "https://www.google.com/search?q=" + encodeURIComponent("LCU docs"));'}),
+      compact(line),
+    ])
+    self.assert_allowed(run_hook(self.transcript, 'LCU docs'))
+    self.assert_blocked(run_hook(self.transcript, 'other query'))
+
+  def test_lcu_built_url_failure_does_not_grant_ticket(self):
+    write_transcript(self.transcript, [
+      user(),
+      tool('mcp__lcu__js', {'code': 'await t.goto("https://www.google.com/search?q=" + encodeURIComponent("LCU docs"));'}),
+      tool_result_for('tool-mcp__lcu__js', self.lcu_tab_result('q=LCU%20docs'), is_error=True),
+    ])
+    self.assert_blocked(run_hook(self.transcript, 'LCU docs'))
+
+  def test_lcu_tab_url_without_navigation_does_not_grant_ticket(self):
+    write_transcript(self.transcript, [
+      user(),
+      tool('mcp__lcu__js', {'code': 'await tab.getAXState();'}),
+      tool_result_for('tool-mcp__lcu__js', self.lcu_tab_result('q=LCU%20docs')),
+    ])
+    self.assert_blocked(run_hook(self.transcript, 'LCU docs'))
+
+  def test_lcu_google_link_in_page_body_does_not_grant_ticket(self):
+    write_transcript(self.transcript, [
+      user(),
+      tool('mcp__lcu__js', {'code': 'await tab.goto("https://example.com/");'}),
+      tool_result_for('tool-mcp__lcu__js', [{'type': 'text', 'text': 'Browser tab: 1, Title: "Example", URL: "https://example.com/".\n1 link URL: "https://www.google.com/search?q=LCU%20docs"'}]),
+    ])
+    self.assert_blocked(run_hook(self.transcript, 'LCU docs'))
+
+  def test_lcu_literal_and_opened_tab_url_grant_only_one_ticket(self):
+    write_transcript(self.transcript, [
+      user(),
+      tool('mcp__lcu__js', {'code': 'await t.goto("https://www.google.com/search?q=LCU%20docs");'}),
+      tool_result_for('tool-mcp__lcu__js', self.lcu_tab_result('q=LCU%20docs')),
+      tool('WebSearch', {'query': 'LCU docs'}),
+      tool_result('results'),
+    ])
+    self.assert_blocked(run_hook(self.transcript, 'LCU docs'))
 
   def test_lcu_failed_or_unexecuted_navigation_does_not_grant_ticket(self):
     query = 'LCU docs'

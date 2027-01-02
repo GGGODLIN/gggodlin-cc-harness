@@ -2,8 +2,9 @@
 # 防漂移型 PreToolUse gate（lcu-browser-routing-gate）：
 # Threat model：
 # - 對誰有效：防誠實但手滑的模型在呼叫 `mcp__lcu__js` 時：(1) 呼叫本機政策禁用的 `.playwright.evaluate(`／`evaluate(` 與 `cua.getState(`（防傾印全機無關分頁），
-#   或寫出 LCU 不提供的方法（`cua.listTabs(`、`tab.getState(`、`tab.waitForEvent(`、`.page(`、`.waitForLoadState(`、`.setInputFiles(`、`.allInnerTexts(`；保留官方支援的
-#   `cua.createBrowserTab(browserName, url, ...)`、`cua.getTab({ url })`、`tab.playwright.waitForEvent("filechooser")` 與 `tab.playwright.locator(...).click()` 上傳入口）；(2) 在同一次 `mcp__lcu__js` 呼叫內對數字索引連續執行
+#   或寫出 LCU 不提供的方法（`tab.getState(`、`tab.waitForEvent(`、`tab.waitForLoadState(`、`.page(`、`.setInputFiles(`、`.allInnerTexts(`；保留官方支援的
+#   `cua.createBrowserTab(browserName, url, ...)`、`cua.getTab({ url })`、`tab.playwright.waitForEvent(...)`／`.waitForLoadState(...)`（含同段 `const pw = tab.playwright` 別名）與 `tab.playwright.locator(...).click()` 上傳入口）；
+#   `cua.listTabs(` 官方有提供，但會列出使用者的無關分頁，只放行帶 `emit: false` 且後面有 filter／find／some 的寫法，不保證篩選條件真的只留任務分頁；(2) 在同一次 `mcp__lcu__js` 呼叫內對數字索引連續執行
 #   2 次以上點擊（`.click(56)` 緊接 `.click(65)`），未先結束本次呼叫讀回新鮮 AX 狀態再選下一個索引；或 (3) 同一 session 首次呼叫 `requestUserTakeover(` 時先軟提醒一次（核對 `cua.listBrowsers()`、換試另一個 Chrome profile id、寫明確切登入帳號），重送即放行。
 # - 明文不保證：
 #   1. 字串比對型 gate 不承諾完整 JS AST 語意解析，只認常見方法呼叫形狀；認不出來或單純連續 `.setValue(`／`.paste(` 填表則放行。
@@ -36,10 +37,10 @@ UNSUPPORTED_PLAYWRIGHT_RE = re.compile(
   r'(?:\.\s*playwright\s*\.\s*evaluate\s*\('
   r'|\b(?<!playwright\.)evaluate\s*\('
   r'|\.\s*page\s*\(\s*\)'
-  r'|\.\s*waitForLoadState\s*\('
   r'|\.\s*setInputFiles\s*\('
   r'|\.\s*scrollIntoViewIfNeeded\s*\('
   r'|(?<!playwright)\.\s*waitForEvent\s*\('
+  r'|(?<!\.playwright)\.\s*waitForLoadState\s*\('
   r'|\.\s*inputValue\s*\('
   r'|\.\s*allInnerTexts\s*\('
   r'|(?:[A-Za-z_$][A-Za-z0-9_$]*\s*)?\.\s*getState\s*\('
@@ -47,6 +48,9 @@ UNSUPPORTED_PLAYWRIGHT_RE = re.compile(
   r'|\b(?!cua\b)[A-Za-z_$][A-Za-z0-9_$]*\s*\.\s*snapshot\s*\('
   r'|\b(?!cua\b|Promise\b)[A-Za-z_$][A-Za-z0-9_$]*\s*\.\s*wait\s*\()'
 )
+PLAYWRIGHT_ALIAS_RE = re.compile(r'\b([A-Za-z_$][\w$]*)\s*=\s*[\w$.]+\.playwright\s*(?=[;,\n]|$)')
+QUIET_LIST_TABS_RE = re.compile(r'cua\s*\.\s*listTabs\s*\(\s*\{[^{}]*\bemit\s*:\s*false\b[^{}]*\}\s*\)')
+NARROWING_RE = re.compile(r'\.\s*(?:filter|find|some)\s*\(')
 NUMERIC_CLICK_RE = re.compile(r'\.\s*(?:click|doubleClick|rightClick)\s*\(\s*(\d+)\b')
 BARE_NUMERIC_GET_TAB_RE = re.compile(r'\bcua\s*\.\s*getTab\s*\(\s*\d+\s*[),]')
 REQUEST_TAKEOVER_RE = re.compile(r'\.\s*requestUserTakeover\s*\(')
@@ -144,11 +148,31 @@ def append_audit(session_id, reason, detail):
     return
 
 
+def is_supported_call(cleaned, match):
+  token = match.group(0)
+  if 'waitFor' in token:
+    receiver = re.search(r'([A-Za-z_$][\w$]*)\s*$', cleaned[:match.start()])
+    return receiver is not None and receiver.group(1) in PLAYWRIGHT_ALIAS_RE.findall(cleaned)
+  if 'listTabs' in token:
+    quiet = QUIET_LIST_TABS_RE.match(cleaned, match.start())
+    return quiet is not None and NARROWING_RE.search(cleaned, quiet.end()) is not None
+  return False
+
+
 def inspect_lcu_code(code):
   cleaned = strip_comments(code)
-  bad_api = UNSUPPORTED_PLAYWRIGHT_RE.search(cleaned)
+  bad_api = next((m for m in UNSUPPORTED_PLAYWRIGHT_RE.finditer(cleaned) if not is_supported_call(cleaned, m)), None)
   if bad_api:
     token = bad_api.group(0).strip()
+    if 'listTabs' in token:
+      return (
+        'unfiltered-list-tabs',
+        token,
+        (
+          '`listTabs` 會列出使用者的無關分頁。查單一已知分頁請用 `cua.getTab({ url })`；'
+          '真的要比對多個分頁時，寫 `(await cua.listTabs({ browser: "<id>", emit: false })).filter(t => /<任務網域>/.test(t.url ?? ""))`，只輸出篩過的結果。'
+        ),
+      )
     return (
       'unsupported-playwright-api',
       token,
@@ -157,7 +181,7 @@ def inspect_lcu_code(code):
         + token
         + '`）。依 `browser-routing.md`，本機政策禁止呼叫 `.playwright.evaluate`／`evaluate` 與 `cua.getState()`'
         '（查單一已知分頁請用 `cua.getTab({ url })`，開新分頁請用 `cua.createBrowserTab("chrome", url, { sessionName })`），'
-        '且 LCU 不提供 `cua.listTabs()`、`.page()`、`waitForLoadState`、`setInputFiles` 或 `.allInnerTexts()`；'
+        '且 LCU 不提供 `.page()`、`setInputFiles` 或 `.allInnerTexts()`，`waitForLoadState`／`waitForEvent` 只在 `tab.playwright` 上（例如 `await tab.playwright.waitForLoadState({ state: "load" })`）；'
         '請改用 LCU 原生方法（如 `await tab.getAXState()`、`await tab.click(uid)`、`await tab.setValue(uid, text)`；'
         '僅無 AX input 的檔案上傳例外可用 `tab.playwright.locator(...).click()`）。'
       ),
@@ -171,8 +195,8 @@ def inspect_lcu_code(code):
       (
         '偵測到 `cua.getTab(...)` 傳入了裸數字 ID（`'
         + token
-        + '`）。`cua.getTab` 只接受物件參數（例如 `await cua.getTab({ url: "https://..." })`），'
-        '傳純數字會觸發 runtime TypeError（Cannot use \'in\' operator）；請改傳 `{ url }` 查詢物件。'
+        + '`）。純數字會觸發 runtime TypeError（Cannot use \'in\' operator）；'
+        '請改傳 `{ url }` 查詢物件（例如 `await cua.getTab({ url: "https://..." })`），或把 ID 寫成字串並帶上 browser（`await cua.getTab("227…", { browser: "<id>" })`）。'
       ),
     )
   clicks = [m.group(0).strip() for m in NUMERIC_CLICK_RE.finditer(cleaned)]

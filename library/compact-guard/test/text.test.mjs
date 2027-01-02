@@ -383,3 +383,14 @@ test("last 3 user turns and their short-reply assistant referents survive dense 
   assert.ok(ids.includes("u2"));
   assert.ok(ids.includes("a2"));
 });
+
+test("the same short answer to different questions is kept once per question", () => {
+  const ask = (index, topic) => message(`ask-${index}`, "assistant", index, `Question about ${topic}: a. yes, b. no`);
+  const reply = (index) => message(`reply-${index}`, "user", index, "a");
+  const talk = [ask(0, "storage"), reply(1), ask(2, "format"), reply(3), ask(4, "naming"), reply(5), ask(6, "colour"), reply(7)];
+  const evidence = selectEvidence(talk);
+  const ids = evidence.map(({ id }) => id);
+  assert.deepEqual(ids.filter((id) => id.startsWith("reply-")), ["reply-3", "reply-5", "reply-7"]);
+  const packet = renderRecoveryPacket({ evidence });
+  assert.equal(packet.match(/^> a$/gmu).length, 3);
+});

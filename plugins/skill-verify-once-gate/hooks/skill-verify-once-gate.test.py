@@ -186,6 +186,23 @@ class GateCase(unittest.TestCase):
     specific = body.get("hookSpecificOutput") or {}
     return specific.get("permissionDecision"), specific.get("permissionDecisionReason") or ""
 
+  def test_research_audits_are_moved_to_the_foreground(self):
+    for index, skill in enumerate(("research-before-answer", "github-repo-research", "check-my-stack")):
+      for given in ({}, {"run_in_background": True}):
+        with self.subTest(skill=skill, given=given):
+          tool_input = {**agent_input(skill=skill), **given}
+          out = self.run_gate("pre-agent", self.agent_payload(tool_input, session=f"{SESSION[:-2]}{index}{len(given)}"))
+          result = json.loads(out.stdout)["hookSpecificOutput"]
+          self.assertEqual(result["updatedInput"], {**tool_input, "run_in_background": False})
+          self.assertNotIn("permissionDecision", result, "改寫不得順便核可")
+
+  def test_foreground_rewrite_leaves_everything_else_alone(self):
+    already = {**agent_input(skill="check-my-stack"), "run_in_background": False}
+    for tool_input in (already, agent_input(skill="pr-review")):
+      with self.subTest(tool_input["description"]):
+        out = self.run_gate("pre-agent", self.agent_payload(tool_input))
+        self.assertNotIn("updatedInput", out.stdout)
+
   def agent_payload(
     self, tool_input=None, session=SESSION, transcript=None, tool_name="Agent", tool_use_id=None, agent_id=None, agent_type=None
   ):

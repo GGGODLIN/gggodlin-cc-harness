@@ -8,7 +8,11 @@
 #
 # 只對字面全文含小寫 commit 子串的命令用 Bash AST 區分入口與文字。
 # 不執行輸入，不追外部 script、Git alias 或任意變數求值；範圍內不明入口
-# 與解析失敗拒絕，不承諾完整 shell 語意或字面沒有 commit 的間接提交。
+# 或無法定位倉庫、cd/-C 目標、專案 --only 目錄時，僅在能辨識各位置、
+# 都在全域設定之外、沒有待提交的受保護變更且命令未提及受保護路徑時才例外放行並記錄。
+# 解析失敗、以變數或別名呼叫 Git 提交、先用 Git 匯入檔案再提交都不適用此例外。
+# 只看檢查當下的狀態，不預測 cp、重導向、分支切換等操作造成的變化。
+# 不承諾完整 shell 語意、外部程式的副作用、並行變更或無字面 commit 的間接提交。
 # 需要既有 Go 與已下載的釘版相依；hook 不下載套件，也不自行升級工具鏈。
 #
 # 另對字面全文含小寫 merge／pull／rebase 子串的命令做髒工作樹整合攔截：
@@ -58,7 +62,7 @@ set -o pipefail
 # Appended to every "cannot safely inspect" denial so the agent that hit the
 # wall sees the way through without having to find the memory note first
 # (2026-09-22: 324 such denials in 30 days, most from subagent workers).
-INSPECT_HINT='. Fix: in shared checkouts or repos with .claude/ contract changes run git add in a separate call before git commit; pass commit message as a literal -m string, -F <file>, or single-quoted -F - <<'\''EOF'\'' heredoc (no $(...) command substitution, no unquoted heredoc expansion, no eval), with at most one cd and one git -C target (no multi-repo git -C chaining).'
+INSPECT_HINT='. Fix: default to git commit --only -m "<msg>" -- <your-paths> as one Bash call with nothing chained before or after it (run git add --intent-to-add first for new files); only for locked surfaces, staged deletions, symlinks, or a repo with no HEAD run git add in a separate call, check in another call that git diff --cached --name-only lists only your own paths, then run git commit without pathspec as its own call; pass commit message as a literal -m string, -F <file>, or single-quoted -F - <<'\''EOF'\'' heredoc (no $(...) command substitution, no unquoted heredoc expansion, no eval), with at most one cd and one git -C target (no multi-repo git -C chaining).'
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 VALIDATOR=${AGENT_CONTRACT_GATE_VALIDATOR:-$SCRIPT_DIR/../scripts/agent-contract-validator.mjs}
@@ -66,15 +70,16 @@ SENTINEL=${AGENT_CONTRACT_GATE_SENTINEL:-$SCRIPT_DIR/.agent-contract-gate-disabl
 PERMIT_FILE=${AGENT_CONTRACT_GATE_PERMIT:-$SCRIPT_DIR/state/agent-contract-gate-permit}
 AUDIT_LOG=${AGENT_CONTRACT_GATE_AUDIT:-$SCRIPT_DIR/../logs/agent-contract-gate.jsonl}
 
+# Only an outside-guard exception depends on a successful append.
 audit() {
   local decision=$1
   local reason=$2
   local detail=${3:-}
   local dir
   dir=$(dirname "$AUDIT_LOG")
-  [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 0
+  [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 1
   printf '{"ts":"%s","decision":"%s","reason":"%s","detail":"%s"}\n' \
-    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$decision" "$reason" "$detail" >> "$AUDIT_LOG" 2>/dev/null || true
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$decision" "$reason" "$detail" >> "$AUDIT_LOG" 2>/dev/null
 }
 
 deny() {
@@ -1000,6 +1005,117 @@ if [ -n "$EVALUATOR_DIRTY" ] && [ "${AGENT_CONTRACT_GATE_REEXEC:-}" != 1 ]; then
   EVALUATOR_DIRTY_REASON="the running agent contract gate differs from HEAD ($EVALUATOR_DIRTY) and the committed copy cannot take over"
 fi
 
+# The same globs cover named paths, Git status and the normal project check.
+PROJECT_SURFACES=(
+  '.claude/agents/*' '.claude/skills/*' '.claude/commands/*'
+  '.claude/workflows/*' '.claude/references/subagent-routing.md' '.claude/settings*.json'
+  '.claude/hooks/T2-routing-gate*' '.claude/hooks/review-spec-yagni-permit.py' '.claude/hooks/review-spec-yagni-permit.test.py'
+  '.claude/scripts/agent-contract-validator.mjs' '.claude/scripts/agent-contract-command/*' '.claude/hooks/agent-contract-validator-gate.sh'
+  '.claude/hooks/agent-contract-validator-gate.test.sh' '.claude/hooks/agent-contract-gate-permit.sh'
+)
+
+# One shared budget for the fallback. Keep the original denial on any failure.
+outside_guard() {
+  local why=$1 start root=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  [ -z "$EVALUATOR_DIRTY_REASON" ] || return 1
+  start=$(json_value cwd 2>/dev/null) || return 1
+  [ -n "$start" ] || start=$(pwd)
+  [ "$start" != "$root" ] || return 1
+  GOTOOLCHAIN=local GOWORK=off GOFLAGS= GOPROXY=off GOSUMDB=off \
+    python3 -I - "$start" "$root" "$PARSER_DIR" "$TMP/parser-input.json" "$SECONDS" "${PROJECT_SURFACES[@]}" > "$TMP/scope" 2>> "$TMP/parser-error" <<'PY' || return 1
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+
+start, config, parser, source, elapsed, *patterns = sys.argv[1:]
+deadline = time.monotonic() + min(5, 13 - int(elapsed))
+def require(ok):
+  if not ok:
+    sys.exit(1)
+
+def run(*args, **kwargs):
+  r = subprocess.run(args, timeout=deadline-time.monotonic(), capture_output=True, check=True, **kwargs)
+  require(not r.stderr)
+  return r.stdout
+
+with open(source, 'rb') as f:
+  plan = json.loads(run('go', 'run', '-mod=readonly', 'main.go', '--scope', cwd=parser, stdin=f))
+places = plan['places']
+require(isinstance(places, list) and plan['text'] and os.path.isabs(start))
+# Include prose and heredocs as well as joined or expanded words from the AST.
+named = re.sub(r'/(?:\./|/)*', '/', plan['text'])
+for pattern in patterns:
+  glob = re.escape(pattern).replace(r'/\*', r'(?:/|$|[^\w.-])').replace(r'\*', r'[^/\n]*')
+  if not pattern.endswith('*'):
+    glob += r'(?![\w.-])'
+  require(not re.search(glob, named, re.I | re.M))
+places[:0] = [os.environ.pop(k) for k in ('GIT_DIR', 'GIT_WORK_TREE') if k in os.environ]
+os.environ.update(GIT_OPTIONAL_LOCKS='0', LC_ALL='C')
+
+# Retain both logical and physical paths across links, including missing leaves.
+bases = {Path(start), Path(start).resolve()}
+for arg in places:
+  require(isinstance(arg, str) and arg and '\0' not in arg)
+  for base in list(bases):
+    bases.update([Path(os.path.abspath(base/arg)), (base/arg).resolve()])
+    require(time.monotonic() < deadline)
+
+roots = {Path(config).resolve(strict=True)}
+hooks = Path(config)/'hooks'
+if hooks.exists() or hooks.is_symlink():
+  roots.add(hooks.resolve(strict=True).parent)
+# Include the whole registered tree even when a nested repository masks it.
+for root in list(roots):
+  if (root/'.git').exists() or (root/'.git').is_symlink():
+    listing = run('git', '-C', root, 'worktree', 'list', '--porcelain', '-z')
+    require(listing.startswith(b'worktree ') and listing.endswith(b'\0\0'))
+    roots.update(Path(os.fsdecode(f[9:])).resolve() for f in listing.split(b'\0') if f.startswith(b'worktree '))
+# Compare existing directories by device and inode, including case aliases.
+# Keep the spelling for a directory that does not exist yet.
+def identity(p):
+  try:
+    st = p.stat()
+    return st.st_dev, st.st_ino
+  except (FileNotFoundError, NotADirectoryError):
+    return p
+
+def ancestors(p):
+  for d in (p, *p.parents):
+    if d in ceilings:
+      break
+    yield d
+
+roots = {identity(r) for r in roots}
+checked = set()
+ceilings = {Path(p).resolve() for p in os.getenv('GIT_CEILING_DIRECTORIES','').split(':') if p}
+for base in bases:
+  p = base.resolve()
+  # A new link is invisible to realpath until the command runs.
+  chain = list(ancestors(p))
+  ids = {identity(a) for a in chain}
+  require(roots.isdisjoint(ids))
+  for src in plan.get('links', []):
+    require(roots.isdisjoint(identity(a) for a in ancestors((p/src).resolve())))
+  require(not any((p/name).exists() for name in plan.get('checkout', [])))
+  for d in chain:
+    if not (d/'.git').exists() and not (d/'.git').is_symlink():
+      continue
+    # Relative names from here can omit the guarded prefix. Check every cwd.
+    here = {identity(p)}
+    for g in patterns:
+      require(identity((d/g).parent) not in (ids if g.endswith('/*') else here))
+    if identity(d) in checked:
+      break
+    checked.add(identity(d))
+    require(identity((d/'.git').resolve().parent) not in roots)
+    require(not run('git', '-C', d, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', *patterns))
+    break
+require(time.monotonic() < deadline)
+print('complete')
+PY
+  [ "$(< "$TMP/scope")" = complete ] || return 1
+  audit allow outside-guard "$why" 2>/dev/null
+}
+
 # 判讀器只讀命令結構；相依缺失或壞回件不能冒充「沒有提交」。
 PARSER_DIR="$SCRIPT_DIR/../scripts/agent-contract-command"
 if ! node --input-type=module -e '
@@ -1040,6 +1156,7 @@ fi
   done
 } < "$TMP/parser-fields"
 if [ -n "$PARSER_DENIAL" ]; then
+  outside_guard "$PARSER_DENIAL" && exit 0
   if [ "$HAS_COMMIT" = true ]; then
     deny "agent contract commit gate cannot safely inspect $PARSER_DENIAL$INSPECT_HINT"
   else
@@ -1065,6 +1182,7 @@ if [ -n "$CD_TARGET" ]; then
     *) CD_TARGET="$CWD/$CD_TARGET" ;;
   esac
   if [ ! -d "$CD_TARGET" ]; then
+    outside_guard cd-target && exit 0
     deny "agent contract commit gate could not resolve cd target: $CD_TARGET"
     exit $?
   fi
@@ -1077,6 +1195,7 @@ if [ -n "$GIT_C_TARGET" ]; then
     *) GIT_C_TARGET="$CWD/$GIT_C_TARGET" ;;
   esac
   if [ ! -d "$GIT_C_TARGET" ]; then
+    outside_guard git-C-target && exit 0
     deny "agent contract commit gate could not resolve git -C target: $GIT_C_TARGET"
     exit $?
   fi
@@ -1084,6 +1203,7 @@ if [ -n "$GIT_C_TARGET" ]; then
 fi
 
 if ! REPO=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null); then
+  outside_guard no-repository && exit 0
   deny 'agent contract commit gate could not resolve the repository for git commit'
   exit $?
 fi
@@ -1149,11 +1269,11 @@ has_controlled_surface() {
         ;;
     esac
   fi
-  case "$1" in
-    .claude/agents/*|.claude/skills/*|.claude/commands/*|.claude/workflows/*|.claude/references/subagent-routing.md|.claude/settings*.json|.claude/hooks/T2-routing-gate*|.claude/hooks/review-spec-yagni-permit.py|.claude/hooks/review-spec-yagni-permit.test.py|.claude/scripts/agent-contract-validator.mjs|.claude/scripts/agent-contract-command/*|.claude/hooks/agent-contract-validator-gate.sh|.claude/hooks/agent-contract-validator-gate.test.sh|.claude/hooks/agent-contract-gate-permit.sh)
-      return 0
-      ;;
-  esac
+  [[ $1 == .claude/* ]] || return 1
+  local pattern
+  for pattern in "${PROJECT_SURFACES[@]}"; do
+    [[ $1 == $pattern ]] && return 0
+  done
   return 1
 }
 
@@ -1372,6 +1492,11 @@ sys.stdout.buffer.write(b"".join(p.encode("utf-8") + b"\0" for p in resolved))
 PY
   then
     ONLY_REASON=$(cat "$ONLY_ERR" 2>/dev/null || echo "unverifiable pathspec")
+    case "$ONLY_REASON" in
+      "directory pathspec not allowed in --only commit:"*|"HEAD directory pathspec not allowed in --only commit:"*)
+        if [ "$GLOBAL_REPO" -eq 0 ]; then outside_guard only-directory && exit 0; fi
+        ;;
+    esac
     audit deny only-pathspec "$ONLY_REASON"
     case "$ONLY_REASON" in
       "path already staged in shared index:"*)
@@ -1389,14 +1514,14 @@ PY
     ONLY_REL_PATHS+=("$ONLY_REL")
     if is_locked_surface "$ONLY_REL"; then
       audit deny pathspec "$ONLY_REL"
-      deny "agent contract commit gate does not allow --only pathspec commits for locked surface $ONLY_REL; stage it with git add, issue a permit, then run git commit without pathspec"
+      deny "agent contract commit gate does not allow --only pathspec commits for locked surface $ONLY_REL; stage it with git add, check in a separate call that git diff --cached --name-only lists only your own paths, have the user issue a permit, then run git commit without pathspec"
       exit $?
     fi
   done < "$TMP/only-paths"
 
   if ! git -C "$REPO_CANONICAL" rev-parse --verify HEAD >/dev/null 2>&1; then
     audit deny only-unborn "$REPO_CANONICAL"
-    deny 'agent contract commit gate cannot inspect --only commit on an unborn HEAD; stage with git add and run git commit without pathspec'
+    deny 'agent contract commit gate cannot inspect --only commit on an unborn HEAD; stage with git add, check in a separate call that git diff --cached --name-only lists only your own paths, then run git commit without pathspec'
     exit $?
   fi
 
@@ -1436,7 +1561,7 @@ PY
   while IFS= read -r -d '' ONLY_DIFF_PATH; do
     if is_locked_surface "$ONLY_DIFF_PATH"; then
       audit deny pathspec "$ONLY_DIFF_PATH"
-      deny "agent contract commit gate does not allow --only pathspec commits affecting locked surface $ONLY_DIFF_PATH; stage with git add, issue a permit, then run git commit without pathspec"
+      deny "agent contract commit gate does not allow --only pathspec commits affecting locked surface $ONLY_DIFF_PATH; stage with git add, check in a separate call that git diff --cached --name-only lists only your own paths, have the user issue a permit, then run git commit without pathspec"
       exit $?
     fi
     if has_controlled_surface "$ONLY_DIFF_PATH"; then
@@ -1583,7 +1708,7 @@ for PATHSPEC_TOKEN in ${PATHSPEC_TOKENS[@]+"${PATHSPEC_TOKENS[@]}"}; do
   PATHSPEC_REL=${PATHSPEC_REL#./}
   if has_controlled_surface "$PATHSPEC_REL"; then
     audit deny pathspec "$PATHSPEC_REL"
-    deny "agent contract commit gate cannot safely inspect a pathspec commit naming controlled path $PATHSPEC_REL; stage it with git add -- <path> in one call, check in a separate call that git diff --cached --name-only lists only your own paths, then run git commit without pathspec as its own call; if other sessions' files are staged, do NOT commit without pathspec and leave this path for a later commit"
+    deny "agent contract commit gate cannot safely inspect a pathspec commit naming controlled path $PATHSPEC_REL; run git commit --only -m '<msg>' -- <your-paths> as one Bash call with nothing chained before or after it; only for locked surfaces, staged deletions, symlinks, or a repo with no HEAD stage it with git add -- <path> in one call, check in a separate call that git diff --cached --name-only lists only your own paths, then run git commit without pathspec as its own call; if other sessions' files are staged, do NOT commit without pathspec and leave this path for a later commit"
     exit $?
   fi
 done
@@ -1660,7 +1785,7 @@ if [ -n "$LOCKED_PATH" ]; then
   fi
   if [ "$PERMIT_OK" -ne 1 ]; then
     audit deny locked-no-permit "$LOCKED_PATH"
-    deny "locked agent contract gate surface needs a permit to change: $LOCKED_PATH ($PERMIT_REASON). Ask the user to run: ! ~/.claude/hooks/agent-contract-gate-permit.sh issue -- then run git commit by itself (git add is a separate command; do not restage after the permit is issued). The permit is consumed only when the commit passes every check, so a failed validation keeps it for the retry"
+    deny "locked agent contract gate surface needs a permit to change: $LOCKED_PATH ($PERMIT_REASON). First check in a separate call that git diff --cached --name-only lists only your own paths. Then ask the user to run: ! ~/.claude/hooks/agent-contract-gate-permit.sh issue -- then run git commit by itself (git add is a separate command; do not restage after the permit is issued). The permit is consumed only when the commit passes every check, so a failed validation keeps it for the retry"
     exit $?
   fi
 fi

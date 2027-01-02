@@ -84,5 +84,19 @@ mkdir -p "$REVIEWED_DIR"
 REVIEWED_OUT=$(jq -nc --arg file_path "$REVIEWED_DIR/spec.md" --arg sid "sess-dedup-2" '{session_id:$sid,tool_input:{file_path:$file_path}}' | REVIEW_SPEC_NUDGE_STATE_DIR="$STATE_TMP/seen" "$HOOK")
 assert_silent 'sibling *-review.md silences nudge' "$REVIEWED_OUT"
 
+tasks_nudge() {
+  jq -nc --arg file_path "$1" --arg sid "$2" '{session_id:$sid,tool_input:{file_path:$file_path}}' | REVIEW_SPEC_NUDGE_STATE_DIR="$STATE_TMP/seen" "$HOOK"
+}
+TASKS_A="$STATE_TMP/openspec/changes/a/tasks.md"
+assert_contains 'tasks first edit fires' "$(tasks_nudge "$TASKS_A" sess-tasks-1)" 'best-of-N 候選拍板'
+assert_silent 'tasks second edit in the same session stays silent' "$(tasks_nudge "$TASKS_A" sess-tasks-1)"
+assert_contains 'another tasks file still fires' "$(tasks_nudge "$STATE_TMP/openspec/changes/b/tasks.md" sess-tasks-1)" 'best-of-N 候選拍板'
+assert_contains 'similar path a+b fires' "$(tasks_nudge "$STATE_TMP/openspec/changes/a+b/tasks.md" sess-tasks-1)" 'best-of-N 候選拍板'
+assert_contains 'similar path a_b fires separately' "$(tasks_nudge "$STATE_TMP/openspec/changes/a_b/tasks.md" sess-tasks-1)" 'best-of-N 候選拍板'
+LONG_TASKS="$STATE_TMP/$(printf 'a/%.0s' {1..140})openspec/changes/long/tasks.md"
+assert_contains 'very long path fires once' "$(tasks_nudge "$LONG_TASKS" sess-tasks-1)" 'best-of-N 候選拍板'
+assert_silent 'very long path is deduped' "$(tasks_nudge "$LONG_TASKS" sess-tasks-1)"
+assert_contains 'a new session still fires' "$(tasks_nudge "$TASKS_A" sess-tasks-2)" 'best-of-N 候選拍板'
+
 printf 'RESULT %d/%d\n' "$PASSES" "$((PASSES + FAILURES))"
 [ "$FAILURES" -eq 0 ]

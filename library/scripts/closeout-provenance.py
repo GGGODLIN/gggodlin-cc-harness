@@ -10,10 +10,12 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import closeout_cache
 from ccsi_transcripts import CcsiError, dedupe_codex_rollouts, list_transcripts
 
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -34,9 +36,16 @@ PYTHON_WRITE_PATTERNS = (
 )
 # 路徑在變數、迴圈或函式參數裡時，靠語法樹回推；只做常見寫法，讀 argv、設定檔或動態列目錄得來的路徑推不出來
 PYTHON_WRITE_HINTS = ("open(", "write_text", "write_bytes")
+PYTHON_WRITE_MODE_RE = re.compile(r"[wax+]")
 PYTHON_COPY_CALLS = frozenset({
   ("os", "replace"), ("os", "rename"), ("shutil", "move"), ("shutil", "copy"), ("shutil", "copy2"), ("shutil", "copyfile"),
 })
+# p.open(m) 的 m 可能是寫入模式；單一變數只在能排除方法呼叫的開頭或分隔符後放行。
+PYTHON_SIMPLE_READ_RE = re.compile(
+  r'''open\([ \t]*(?:(?:'r[bt]?'|"r[bt]?")[ \t]*)?\)'''
+  r'''|(?:\A|[=(,:;\[{]|\bwith[ \t])[ \t]*open\([ \t]*[A-Za-z_]\w*[ \t]*\)''',
+  re.ASCII,
+)
 MAX_PYTHON_SOURCE_CHARS = 200_000
 MAX_PYTHON_PATHS = 400
 MAX_PYTHON_STEPS = 20_000
@@ -699,12 +708,24 @@ def _heredoc_is_interpreter(cmd_line):
   return False
 
 
+def _needs_python_write_ast(text):
+  if len(text) > MAX_PYTHON_SOURCE_CHARS or not any(hint in text for hint in PYTHON_WRITE_HINTS):
+    return False
+  # 同段的其他呼叫也可能寫入；只要 _written 還能找到候選，就不能略過語法樹。
+  if any(word in text for word in ("write_text", "write_bytes", "replace", "rename", "move", "copy", "\x00")):
+    return True
+  # Python 會正規化識別字，例如 ｏpen。遇到文字會改變的來源，交回原解析器。
+  if not text.isascii() and not unicodedata.is_normalized("NFKC", text):
+    return True
+  return text.count("open") != sum(1 for _ in PYTHON_SIMPLE_READ_RE.finditer(text))
+
+
 def _extract_python_writes(text):
   targets = []
   for pattern in PYTHON_WRITE_PATTERNS:
     for match in pattern.finditer(text):
       targets.append(match.group(1))
-  if len(text) <= MAX_PYTHON_SOURCE_CHARS and any(hint in text for hint in PYTHON_WRITE_HINTS):
+  if _needs_python_write_ast(text):
     targets.extend(path for path in _PythonWritePaths(text).targets() if path not in targets)
   return targets
 
@@ -895,7 +916,7 @@ class _PythonWritePaths:
       return self._product([owner, node.args[0]], lambda left, right: os.path.join(os.path.dirname(left), right), depth)
     return []
 
-  def _written(self, call):
+  def _written(self, call, pending_modes):
     func = call.func
     keywords = {k.arg: k.value for k in call.keywords}
     module = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
@@ -904,8 +925,11 @@ class _PythonWritePaths:
       plain = isinstance(func, ast.Name) or module in ("io", "codecs")
       args = call.args if plain else [func.value, *call.args]
       mode = keywords.get("mode", args[1] if len(args) > 1 else None)
-      if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and any(flag in mode.value for flag in "wax+"):
-        return args[0] if args else keywords.get("file")
+      target = args[0] if args else keywords.get("file")
+      if isinstance(mode, ast.Name):
+        pending_modes.append((mode, target))
+      elif isinstance(mode, ast.Constant) and isinstance(mode.value, str) and PYTHON_WRITE_MODE_RE.search(mode.value):
+        return target
     elif name in ("write_text", "write_bytes") and isinstance(func, ast.Attribute):
       return func.value
     elif len(call.args) == 2 and (module, name) in PYTHON_COPY_CALLS:
@@ -916,12 +940,23 @@ class _PythonWritePaths:
 
   def targets(self):
     found = OrderedDict()
+    pending_modes = []
+
+    def add(target):
+      for path in self._strings(target):
+        if path and "\n" not in path and "\x00" not in path:
+          found[path] = None
+
     try:
       for node in self.nodes:
         if isinstance(node, ast.Call):
-          for path in self._strings(self._written(node)):
-            if path and "\n" not in path and "\x00" not in path:
-              found[path] = None
+          add(self._written(node, pending_modes))
+      # 模式變數只能用剩餘步數，避免大量讀檔耗盡額度而漏掉原本能辨認的寫入。
+      for mode, target in pending_modes:
+        if self.steps >= MAX_PYTHON_STEPS:
+          break
+        if any(PYTHON_WRITE_MODE_RE.search(value) for value in self._strings(mode)):
+          add(target)
     except RecursionError:
       pass
     return list(found)
@@ -1580,98 +1615,206 @@ def _classify_bash_command(command):
   return is_write, rm_ops, mv_ops
 
 
-def iter_events(jsonl_path, _bash_cache=None):
-  # 逐行流式掃描：本機真實對話檔單檔可達數百 MB，整檔讀入或拼接陣列會造成數 GB 記憶體峰值。
-  pending_git_ops = {}
+EVENT_CACHE_VERSION = 4  # 解析規則或儲存格式改變時一併更新
+
+
+def _cache_name(st):
+  return f"{st.st_dev}-{st.st_ino}.events"
+
+
+def _stamp(st):
+  return st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _event_cache(transcripts):
+  try:
+    base = Path.home() / "Library/Caches" if sys.platform == "darwin" else Path(
+      os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    root = base / "closeout-provenance"
+    if not base.is_absolute() or root.is_symlink() or repo_toplevel(root) is not None:
+      return None
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = root.stat()
+    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+      return None
+    live = {_cache_name(path.stat()) for path, _ in transcripts if not path.name.startswith("rollout-")}
+    for path in root.glob("*.events"):
+      if path.name not in live and re.fullmatch(r"\d+-\d+\.events", path.name):
+        path.unlink(missing_ok=True)
+    for path in root.glob(".writing-*"):
+      if path.lstat().st_ctime < time.time() - 86400:
+        path.unlink(missing_ok=True)
+    return root
+  except (OSError, ValueError, RuntimeError):
+    return None
+
+
+def _candidate_line(line, pending):
+  # Unicode escapes can spell any tool name; NUL preserves non-UTF-8 JSON encodings on the decoder path.
+  return (pending and b'"tool_result"' in line) or (
+    b'"tool_use"' in line and (_JSONL_WRITE_TOOL_RE.search(line) or b"\\u" in line or b"\x00" in line)
+  )
+
+
+def _load_events(path, key, st, handle):
+  try:
+    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+      saved_key, stamp, offset, events, pending, tail = closeout_cache.read(f)
+      if saved_key != key:
+        return
+      if stamp == _stamp(st):
+        return offset, events, pending, True
+      size, mtime, ctime = stamp
+      # 對話檔只會往後加。接續點前的原文相同才接著讀；中段等長改寫後又追加時偵測不到。
+      if (size < st.st_size and mtime < st.st_mtime_ns and ctime < st.st_ctime_ns
+          and os.pread(handle.fileno(), len(tail), offset - len(tail)) == tail):
+        return offset, events, pending, False
+  except (OSError, ValueError, TypeError, KeyError, RecursionError):
+    pass
+
+
+def _bash_event(command):
+  # 相對 cwd 保留到各 repo 套用時才決定基準目錄。
+  info = analyze_bash_command(command, initial_cwd=Path("."))
+  return command, info["write_targets"], info["cp_mv_ops"], info["out_ops"]
+
+
+def iter_events(jsonl_path, _bash_cache=None, *, cache=None):
+  # 一次只保留一份對話的有限事件。超出上限時繼續逐行處理，不存半份快取。
   bash_cache = _bash_cache if _bash_cache is not None else OrderedDict()
-  use_lru = isinstance(bash_cache, OrderedDict)
   try:
     handle = open(jsonl_path, "rb")
   except OSError:
     return
   with handle:
-    for raw_line in handle:
-      has_tr = bool(pending_git_ops) and b'"tool_result"' in raw_line
-      if not has_tr:
-        if b'"tool_use"' not in raw_line:
-          continue
-        # Unicode escapes can spell any tool name; NUL preserves non-UTF-8 JSON encodings on the decoder path.
-        if not (_JSONL_WRITE_TOOL_RE.search(raw_line) or b"\\u" in raw_line or b"\x00" in raw_line):
-          continue
-      obj = _loads_json_line(raw_line)
-      if type(obj) is not dict:
+    if cache is None:
+      yield from _parse_events(handle, bash_cache, {})
+      return
+    st = os.fstat(handle.fileno())
+    path = cache / _cache_name(st)
+    key = [EVENT_CACHE_VERSION, sys.implementation.cache_tag, str(Path.home()), str(jsonl_path), path.name]
+    saved = _load_events(path, key, st, handle)
+    if saved and _stamp(os.fstat(handle.fileno())) != _stamp(st):
+      saved = None
+    offset, events, pending, unchanged = saved or (0, [], {}, False)
+    handle.seek(offset)
+    yield from events
+    if unchanged:
+      yield from _parse_events(handle, bash_cache, pending)
+      return
+
+    def complete_lines():
+      for line in handle:
+        if not line.endswith(b"\n"):
+          handle.seek(-len(line), 1)
+          break
+        yield line
+
+    budget = closeout_cache.LIMIT
+    for event in _parse_events(complete_lines(), bash_cache, pending):
+      if events is not None:
+        ts, (kind, value) = event
+        if kind == "bash":
+          event = ts, (kind, _bash_event(value))
+        budget -= closeout_cache.event_size(event)
+        if budget < 0 or len(events) >= closeout_cache.MAX_EVENTS:
+          events = None
+        else:
+          events.append(event)
+      yield event
+    end = handle.tell()
+    try:
+      tail = os.pread(handle.fileno(), min(end, closeout_cache.TAIL), max(0, end - closeout_cache.TAIL))
+    except OSError:
+      events = None
+    # 先讀尾段再核對狀態，讀取期間被改寫就不存。
+    now = os.fstat(handle.fileno())
+    if events is not None and _stamp(st) == _stamp(now):
+      closeout_cache.save(path, key, _stamp(st), end, events, pending, tail)
+    # 無換行但已是合法 JSON 時，照原版列入本次報告，下一次仍從這行開頭讀。
+    if end < now.st_size:
+      yield from _parse_events(handle, bash_cache, pending)
+
+
+def _parse_events(lines, bash_cache, pending_git_ops):
+  use_lru = isinstance(bash_cache, OrderedDict)
+  for raw_line in lines:
+    if not _candidate_line(raw_line, pending_git_ops):
+      continue
+    obj = _loads_json_line(raw_line)
+    if type(obj) is not dict:
+      continue
+    message = obj.get("message")
+    if type(message) is not dict:
+      continue
+    content = message.get("content")
+    if type(content) is not list:
+      continue
+    ts = obj.get("timestamp")
+    for block in content:
+      if type(block) is not dict:
         continue
-      message = obj.get("message")
-      if type(message) is not dict:
+      btype = block.get("type")
+      if btype == "tool_result" and pending_git_ops:
+        tid = block.get("tool_use_id")
+        if type(tid) is str and tid in pending_git_ops:
+          use_ts, cmd, rm_ops, mv_ops = pending_git_ops.pop(tid)
+          if not block.get("is_error"):
+            text = extract_tool_result_text(block.get("content"))
+            if rm_ops:
+              removed = [
+                unescape_git_quoted_path(m.group(1))
+                for raw_ln in text.splitlines()
+                for m in (GIT_RM_RESULT_LINE_RE.match(raw_ln.strip()),)
+                if m
+              ]
+              if removed or any(op["quiet"] for op in rm_ops):
+                yield (ts or use_ts), ("git_rm", (cmd, rm_ops, removed))
+            if mv_ops:
+              yield (ts or use_ts), ("git_mv", (cmd, mv_ops))
         continue
-      content = message.get("content")
-      if type(content) is not list:
+      if btype != "tool_use":
         continue
-      ts = obj.get("timestamp")
-      for block in content:
-        if type(block) is not dict:
-          continue
-        btype = block.get("type")
-        if btype == "tool_result" and pending_git_ops:
-          tid = block.get("tool_use_id")
-          if type(tid) is str and tid in pending_git_ops:
-            use_ts, cmd, rm_ops, mv_ops = pending_git_ops.pop(tid)
-            if not block.get("is_error"):
-              text = extract_tool_result_text(block.get("content"))
-              if rm_ops:
-                removed = [
-                  unescape_git_quoted_path(m.group(1))
-                  for raw_ln in text.splitlines()
-                  for m in (GIT_RM_RESULT_LINE_RE.match(raw_ln.strip()),)
-                  if m
-                ]
-                if removed or any(op["quiet"] for op in rm_ops):
-                  yield (ts or use_ts), ("git_rm", (cmd, rm_ops, removed))
-              if mv_ops:
-                yield (ts or use_ts), ("git_mv", (cmd, mv_ops))
-          continue
-        if btype != "tool_use":
-          continue
-        bname = block.get("name")
-        if bname == "Bash":
-          payload = block.get("input")
-          if type(payload) is not dict:
-            continue
-          command = payload.get("command")
-          if type(command) is not str or not command:
-            continue
-          if len(command) <= MAX_BASH_CACHE_COMMAND_CHARS:
-            classified = bash_cache.get(command)
-            if classified is None:
-              classified = _classify_bash_command(command)
-              if len(bash_cache) >= MAX_BASH_CACHE_ENTRIES:
-                if use_lru:
-                  bash_cache.popitem(last=False)
-                else:
-                  bash_cache.clear()
-              bash_cache[command] = classified
-            elif use_lru:
-              bash_cache.move_to_end(command)
-          else:
-            classified = _classify_bash_command(command)
-          is_write, rm_ops, mv_ops = classified
-          if is_write:
-            yield ts, ("bash", command)
-          if rm_ops or mv_ops:
-            tid = block.get("id")
-            if type(tid) is str and tid:
-              pending_git_ops[tid] = (ts, command, rm_ops, mv_ops)
-          continue
-        if bname not in WRITE_TOOLS:
-          continue
+      bname = block.get("name")
+      if bname == "Bash":
         payload = block.get("input")
         if type(payload) is not dict:
           continue
-        file_path = payload.get("file_path")
-        if type(file_path) is not str or not file_path:
-          file_path = payload.get("notebook_path")
-        if type(file_path) is str and file_path and "\x00" not in file_path:
-          yield ts, ("tool", file_path)
+        command = payload.get("command")
+        if type(command) is not str or not command:
+          continue
+        if len(command) <= MAX_BASH_CACHE_COMMAND_CHARS:
+          classified = bash_cache.get(command)
+          if classified is None:
+            classified = _classify_bash_command(command)
+            if len(bash_cache) >= MAX_BASH_CACHE_ENTRIES:
+              if use_lru:
+                bash_cache.popitem(last=False)
+              else:
+                bash_cache.clear()
+            bash_cache[command] = classified
+          elif use_lru:
+            bash_cache.move_to_end(command)
+        else:
+          classified = _classify_bash_command(command)
+        is_write, rm_ops, mv_ops = classified
+        if is_write:
+          yield ts, ("bash", command)
+        if rm_ops or mv_ops:
+          tid = block.get("id")
+          if type(tid) is str and tid:
+            pending_git_ops[tid] = (ts, command, rm_ops, mv_ops)
+        continue
+      if bname not in WRITE_TOOLS:
+        continue
+      payload = block.get("input")
+      if type(payload) is not dict:
+        continue
+      file_path = payload.get("file_path")
+      if type(file_path) is not str or not file_path:
+        file_path = payload.get("notebook_path")
+      if type(file_path) is str and file_path and "\x00" not in file_path:
+        yield ts, ("tool", file_path)
 
 
 def parse_ts(ts):
@@ -1850,6 +1993,15 @@ def _could_match_target_name(raw_path, wanted_names):
 
 
 def collect_writers(targets, days, repo=None, status_by_key=None, only_session=None, active_out=None, *, transcripts=None):
+  def bash_path(path, cwd, initial_cwd):
+    if path.is_absolute():
+      return normalize_target_path(path)
+    if not os.path.isabs(cwd):
+      if initial_cwd is None:
+        return None
+      cwd = initial_cwd / cwd
+    return normalize_target_path(path, cwd)
+
   wanted = {str(p): p for p in targets}
   wanted_names = {p.name for p in targets}
   writers = {str(p): {} for p in targets}
@@ -1880,13 +2032,14 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
   bash_cache = OrderedDict()
   if transcripts is None:
     transcripts = recent_transcripts(days)
+  cache = _event_cache(transcripts)
   for session_id, project_name, jsonl in session_files(transcripts, only_session=only_session, active_out=active_out):
     repo_project_match = bool(
       encoded_repo and (project_name == encoded_repo or project_name.startswith(encoded_repo + "-"))
     )
     if not repo_project_match and not _file_contains_any_needle(jsonl, all_needles):
       continue
-    for ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache):
+    for ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache, cache=cache):
       hits = []
       if kind == "tool":
         if not _could_match_target_name(value, wanted_names):
@@ -1953,20 +2106,18 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
               hits.append((key, "git_rm"))
       else:
         initial_cwd = repo_root if (repo_root and repo_project_match) else None
-        info = analyze_bash_command(value, initial_cwd=initial_cwd)
+        _, writes, copies, outputs = _bash_event(value) if isinstance(value, str) else value
         dir_exact = set()
         dir_prefixes = []
         if repo_root:
-          for sources, dest, seg_cwd, is_recursive, is_target_dir_opt in info["cp_mv_ops"]:
+          for sources, dest, seg_cwd, is_recursive, is_target_dir_opt in copies:
             if "\x00" in dest:
               continue
             try:
               dest_path = Path(dest).expanduser()
             except (ValueError, OSError):
               continue
-            rp = normalize_target_path(dest_path) if dest_path.is_absolute() else (
-              normalize_target_path(dest_path, seg_cwd) if seg_cwd is not None else None
-            )
+            rp = bash_path(dest_path, seg_cwd, initial_cwd)
             if rp is not None and (rp == repo_root or rp.is_relative_to(repo_root)):
               ex, prefs = _resolve_move_dest_targets(
                 sources,
@@ -1979,16 +2130,14 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
               )
               dir_exact.update(ex)
               dir_prefixes.extend(prefs)
-          for out_raw, seg_cwd in info["out_ops"]:
+          for out_raw, seg_cwd in outputs:
             if "\x00" in out_raw:
               continue
             try:
               out_path = Path(out_raw).expanduser()
             except (ValueError, OSError):
               continue
-            rp = normalize_target_path(out_path) if out_path.is_absolute() else (
-              normalize_target_path(out_path, seg_cwd) if seg_cwd is not None else None
-            )
+            rp = bash_path(out_path, seg_cwd, initial_cwd)
             if rp is not None and rp != repo_root and rp.is_relative_to(repo_root):
               try:
                 is_dir = not rp.is_symlink() and rp.is_dir()
@@ -1997,16 +2146,14 @@ def collect_writers(targets, days, repo=None, status_by_key=None, only_session=N
               if is_dir or out_raw.endswith("/"):
                 dir_prefixes.append(str(rp) + "/")
         normalized_write_targets = set()
-        for target_str, seg_cwd in info["write_targets"]:
+        for target_str, seg_cwd in writes:
           if not target_str or "\x00" in target_str or not _could_match_target_name(target_str, wanted_names):
             continue
           try:
             tp = Path(target_str).expanduser()
           except (ValueError, OSError, RuntimeError):
             continue
-          norm = normalize_target_path(tp) if tp.is_absolute() else (
-            normalize_target_path(tp, seg_cwd) if seg_cwd is not None else None
-          )
+          norm = bash_path(tp, seg_cwd, initial_cwd)
           if norm is not None:
             normalized_write_targets.add(str(norm))
         dir_prefix_tuple = tuple(dir_prefixes)
@@ -2212,8 +2359,9 @@ def self_touched_repos(session_id, days):
   seen_candidates = OrderedDict()
   seen_bash = OrderedDict()
   bash_cache = OrderedDict()
+  cache = _event_cache(transcripts)
   for _sid, _project, jsonl in session_files(transcripts, only_session=session_id):
-    for _ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache):
+    for _ts, (kind, value) in iter_events(jsonl, _bash_cache=bash_cache, cache=cache):
       if kind == "tool":
         if "\x00" in value:
           candidates = []
@@ -2235,6 +2383,8 @@ def self_touched_repos(session_id, days):
           if op["base"] is not None:
             candidates.append(op["base"])
       else:
+        if not isinstance(value, str):
+          value = value[0]
         if len(value) <= MAX_BASH_CACHE_COMMAND_CHARS:
           if value in seen_bash:
             seen_bash.move_to_end(value)

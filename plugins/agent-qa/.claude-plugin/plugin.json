@@ -1,6 +1,6 @@
 {
   "name": "agent-qa",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Use when 使用者呼叫 /agent-qa、要求交付前由獨立 agent 探索式 QA、驗收某版前端、純後端或背景任務，或 implement 到達本批選定的獨立驗收時點。Do not use for 單獨點名 /multi-qa、只要求多裝置多角色掃畫面、開發自測、程式碼審查、常駐 E2E、純討論或未選定的例行交付。",
   "author": {
     "name": "Harness maintainers"

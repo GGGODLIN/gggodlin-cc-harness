@@ -33,6 +33,8 @@ check_absent() {
 }
 
 check "標示契約測試跑法" "self-closeout-contract.test.sh"
+check_absent "開頭不得寫無條件推送" "trunk 一律推"
+check "專案規則可擋下推送" "專案規則禁止或要先放行時照第 4 步不推"
 check "模型可自行呼叫（無 disable-model-invocation）" "argument-hint"
 if grep -qF -- "disable-model-invocation: true" "$COMMAND"; then
   FAIL=$((FAIL + 1)); printf '  FAIL 不得設 disable-model-invocation\n'
@@ -75,6 +77,10 @@ check "推送不 rebase 不 force" "不 rebase、不 force"
 check "push 與收 dirty 分開判" "push 與收 dirty 分開判"
 check "work scope 不寫入部署分支" "不在 \`stage\`／\`main\`／\`master\` 產生 commit"
 check "別人的 worktree 不碰" "別人的 worktree 不碰"
+check "沒編譯過就不掃硬碟" "本 session 沒編譯過就跳過，不掃硬碟"
+check "只刪指得出來的自建編譯檔" "指不出是自己哪個指令建的就不刪"
+check "編譯檔四項都成立才刪" "四項都成立才刪：對應的工作已送出、已結案或已放棄"
+check "主 checkout 與別人的編譯檔不刪" "不刪：主 checkout 平常用的"
 check "不發 SendMessage" "不對其他 session 發 SendMessage"
 check "DONE verdict" "Self closeout：<DONE 或 BLOCKED>"
 check "已推欄" "已推："
@@ -116,7 +122,7 @@ check "明示推送分支" 'git -C <repo> push origin HEAD:refs/heads/<trunk>'
 check "合併另確認" '另行同意合併（含快轉）'
 check "拒絕不續送" '如果 push 被拒，立即停止，不重試或合併'
 check "另獲授權才更新遠端狀態" '取得新授權才能重新單獨跑 `git -C <repo> fetch origin`'
-check_absent "不可預設推送" '個人 repo 的 trunk 一律推'
+check_absent "不可預設推送" '個人 repo 的 trunk 預設推'
 check "依兩邊 commit 計數決定分支" 'git -C <repo> rev-list --left-right --count <trunk>...origin/<trunk>'
 check "分岔先在臨時 worktree 合併 trunk" 'git -C <scratchpad>/closeout-wt-<repo名> merge --no-edit <trunk>'
 check "分岔推上 origin 並移除臨時 worktree 後，重新 fetch 再快轉" '移除後重新單獨跑 `git -C <repo> fetch origin`，再單獨跑 `git -C <repo> merge --ff-only --no-autostash --no-overwrite-ignore origin/<trunk>`'
@@ -133,26 +139,8 @@ check "公開 repo 的 .scratch 內部材料預設保留不推上線" "公開 re
 check "成果已在遠端但原地快轉受阻時標示本機未同步" '成果已推上 origin，本機未同步'
 check "成果已在遠端且僅原地快轉受阻時不標 BLOCKED" '單純原地快轉受阻但 `origin/<trunk>..<trunk>` 為空不算異常'
 check_absent "回報不列共用 checkpoint" '＋checkpoint M 檔'
-check "第 2 步接到型別自查" "完成後接第 2a 步"
-check "讀完第 2 步輸出才進型別自查" "讀回完整輸出才進第 2a 步"
-check "白名單 0 檔但稍早 commit 過 TS 仍跑型別自查" "本 session 稍早自己 commit 過 TS 檔時仍跑第 2a 步"
-check "型別自查是編號步驟" "2a. **新增型別違規自查（本 session 動過 TypeScript 檔才跑）**"
-check "型別自查跑共用腳本" "node ~/.claude/scripts/diff-lint/diff-lint-new.mjs --repo <repo> --base <依上表> --files <本 session 動過的 TS 檔>"
-check "基準用第一顆的上一版" "\`--base <第一顆 SHA>^\`"
-check "沒有可用上一版用 EMPTY" "\`--base EMPTY\`"
-check "指認不到基準就不掃" "回報「未掃（基準指認不到）」"
-check "不用 upstream 當基準" "不用 \`@{upstream}\`"
-check "Bash 逾時大於腳本期限" "Bash 逾時設 660000 毫秒"
-check "讀腳本結果行" "讀最後一行 \`DIFF_LINT_RESULT:\`（沒有這一行就當 \`skipped reason=no-result\`）"
-check "只修本 session 新寫的違規" "只修「違規寫法是本 session 新寫的」條目"
-check "不用行內停用躲檢查" "不加 \`eslint-disable\`"
-check "禁以 as 斷言敷衍 no-unsafe-assignment" "禁止以 \`as\` 型別斷言（或只補 \`: unknown\` 卻保留 \`as\` 斷言）敷衍 \`no-unsafe-assignment\`"
-check "只修一輪不擋收尾" "只修這一輪，重跑仍有就照常往下收尾"
-check "修過的檔重進白名單" "重跑第 2 步讓它進白名單，再進第 3 步"
-check "零檔受檢不寫 0" "回報寫「未掃（<原因>）」而不是 0"
-check "型別自查接回第 3 步" "完成後接第 3 步。"
-check "回報有型別新增欄" "型別新增：0／修 N／無 TS／未掃（<原因>）"
-check "剩餘型別違規是異常" "第 2a 步重跑後仍有本 session 寫的新增型別違規"
+check "讀完第 2 步輸出才往下判斷" "讀回完整輸出才進下列判斷"
+check "第 2 步接到第 3 步" "不受 \`staged_foreign\` 阻擋。完成後接第 3 步。"
 check "暫存區含白名單外路徑直接保留" "暫存區含本 session 成果白名單以外的路徑（包括別人暫存的共用帳本）"
 check "明列核對後至 commit 落地間競態窗口" "已知未解的並行競態窗口"
 

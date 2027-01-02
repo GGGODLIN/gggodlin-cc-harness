@@ -22,7 +22,7 @@ Decision:
 Explicitly not promised:
 - String matching on the Bash command recognises common entries only; it does not parse shell semantics.
   A segment that runs `git ... worktree remove` is checked even inside echo text; a quoted query that merely
-  mentions it without a git word is ignored.
+  mentions it without a git word, and any argument of grep, rg or awk (without system()), is ignored.
 - Not covered: `rm -rf` of a worktree directory, `git worktree prune`, removals inside heredoc scripts or other
   scripts, terminals outside Claude Code, and git-ignored files (build output, node_modules) inside the worktree.
 - Commits kept only by a branch are allowed through; deleting that branch later (`git branch -D`) is not checked here.
@@ -45,6 +45,8 @@ TRIGGER = re.compile(r'\bworktree\s+remove\b')
 UNRESOLVED = re.compile(r'[$`*?\[\]{}~]')
 GIT_TIMEOUT = 10
 MAX_LISTED = 20
+SEARCH_TOOLS = {'grep', 'egrep', 'fgrep', 'ggrep', 'rg', 'ugrep', 'awk', 'gawk'}
+SEARCH_PREFIXES = {'command', 'builtin', 'time', 'do', 'then', 'else', 'if', 'elif', 'while', 'until', '!', '{'}
 EXPLICIT = '請逐一用明確的絕對路徑執行 `git -C <repo> worktree remove <絕對路徑>`，讓 gate 能先核對內容。'
 
 
@@ -118,6 +120,21 @@ def segments(command):
   yield current
 
 
+def is_search(words):
+  """True when the segment runs a text search, whose quoted arguments are patterns rather than commands."""
+  rest = iter(words)
+  for word in rest:
+    # `n=$(LC_ALL=C grep ...` arrives as separate words; drop the assignment and the opening of the substitution.
+    word = re.sub(r'^(?:[A-Za-z_]\w*=)?["\']?\$?\(+', '', word)
+    if not word or word in SEARCH_PREFIXES or re.match(r'^[A-Za-z_]\w*=', word):
+      continue
+    if word == 'xargs':
+      word = next((w for w in rest if not w.startswith('-') and w != 'command'), '')
+    # awk can run commands through system(), so such a program keeps being parsed.
+    return os.path.basename(word) in SEARCH_TOOLS and not any('system(' in w for w in words)
+  return False
+
+
 def collect(command, cwd, variables, created, targets, problems, depth):
   try:
     parsed = list(segments(command))
@@ -131,8 +148,9 @@ def collect(command, cwd, variables, created, targets, problems, depth):
       saw_cd = True
     if not any(TRIGGER.search(word) for word in words) and 'remove' not in words:
       continue
-    # A quoted word that is itself a command (trap '...', bash -c '...') is parsed again; plain search text is ignored.
-    for word in words:
+    # A quoted word that is itself a command (trap '...', bash -c '...') is parsed again; a search tool's arguments
+    # are not: `grep 'a|git worktree remove|b'` read as a removal blocked twelve searches in 2026-12.
+    for word in () if is_search(words) else words:
       if depth < 2 and TRIGGER.search(word) and re.search(r'\bgit\b', word):
         collect(word, cwd, variables, created, targets, problems, depth + 1)
     # Only an actual `git ... worktree remove` invocation counts; a query string that mentions it is text.

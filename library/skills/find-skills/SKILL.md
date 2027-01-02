@@ -3,7 +3,7 @@ name: find-skills
 description: 'Use only when the user explicitly asks to find or install a new skill ("find a skill for X" / 裝個 skill 來做 X). Do not use for general technical questions or doing the task directly.'
 upstream: vercel-labs/skills
 upstream-path: skills/find-skills/SKILL.md
-upstream-pinned: fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75
+upstream-pinned: 69d73634c66af94d1a381dac31bc01a2908834da
 ---
 
 # Find Skills
@@ -20,8 +20,16 @@ The Skills CLI (`npx skills`) is the package manager for the open agent skills e
 
 - `npx skills find [query]` - Search for skills interactively or by keyword
 - `npx skills add <package>` - Install a skill from GitHub or other sources
-- `npx skills check` - Check for skill updates
-- `npx skills update` - Update all installed skills
+- `npx skills check` - List available updates without installing them. Only project skills are checked for local edits
+- `npx skills update <skill>` - Update the named skill in both scopes by default. Use `-p` for project skills only or `-g` for global skills only
+
+**Never update skills without explicit user confirmation.** When upstream changes, updating a skill replaces local edits:
+
+1. Run `npx skills check` with `-p` or `-g` and show the user which skills have updates.
+2. Let the user choose the skills and scope, and warn that local edits to those skills will be replaced.
+3. Update only the confirmed skills by name, in the confirmed scope.
+
+Do not run `npx skills update` without a name unless the user asks to update everything. In non-interactive shells, it updates all project skills, or all global skills if no project skills are detected.
 
 **Browse skills at:** https://skills.sh/
 

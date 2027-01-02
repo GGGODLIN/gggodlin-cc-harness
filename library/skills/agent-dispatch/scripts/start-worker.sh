@@ -705,14 +705,14 @@ if start < 0:
 dialog = bottom[start:]
 title = dialog.splitlines()[0].strip()
 if dialog.startswith(tuple(SHORT)):
-  # 短標題也可能出現在捲動歷史或其他程式。只認本席目錄、畫面底部的完整選項和明確游標。
-  # repository 框在 worktree 裡印的是主 repo 根目錄，所以多認那一個目錄；folder 框不放寬。
-  import os
+  # 短標題也可能出現在捲動歷史或其他程式。只認標題、本席目錄、畫面底部的完整選項和明確游標，其餘說明行不管，版面增減才不會卡住。
+  # repository 框在 worktree 裡第一個路徑是主 repo 根目錄，所以多認那一個；之後的路徑（如 Opened from）只能是本席目錄。folder 框不放寬。
+  import os, re
   lines = [line.strip() for line in dialog.splitlines()]
   yes_label = SHORT.get(title)
   allowed = {sys.argv[1]} | ({sys.argv[2]} if title == "Trust this repository?" and sys.argv[2] else set())
-  if (len(lines) != 6 or yes_label is None or os.path.expanduser(lines[1]) not in allowed
-      or not lines[2].startswith("Files here can run code without asking.")
+  paths = [os.path.expanduser(m[1]) for m in (re.search(r"(?:^|\s)((?:/|~).*)", line) for line in lines[1:-3]) if m]
+  if (yes_label is None or not paths or paths[0] not in allowed or any(path != sys.argv[1] for path in paths[1:])
       or lines[-1].lower() != "enter to confirm · esc to cancel"):
     sys.exit(0)
   no, yes = lines[-3:-1]

@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import fcntl
 import io
 import json
@@ -9,6 +10,8 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from contextlib import closing, redirect_stdout
 from importlib.machinery import SourceFileLoader
@@ -35,6 +38,7 @@ def ccsi_env(home, extra_env=None):
   for k in ("CCSI_DB_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "XDG_CACHE_HOME",
             "XDG_CONFIG_HOME"):
     env.pop(k, None)
+  env["CCSI_DB_DIR"] = str(db_path_for(home).parent)
   if extra_env:
     env.update(extra_env)
   return env
@@ -1566,6 +1570,10 @@ class HardeningChaosTest(unittest.TestCase):
       self.assertIn("rows=1 ", rebuilt.stdout)
       self.assertIn("recoverdbneedle", run_ccsi(home, "search", "recoverdbneedle").stdout)
 
+      # Close the WAL before truncating just the main file for the next fixture.
+      with closing(sqlite3.connect(db_path)) as db:
+        self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+      self.assertFalse(any(db_path.parent.glob("index.sqlite-*")))
       db_path.write_bytes(b"")
       empty_short = run_ccsi(home, "search", "--short-scan", "記憶", check=False)
       self.assertNotEqual(empty_short.returncode, 0)
@@ -1729,8 +1737,8 @@ class HardeningChaosTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       home = Path(tmp)
       projects = home / ".claude" / "projects"
-      # Create >2,000 files across 16 top-level project dirs so _parallel_scan_diff activates,
-      # with long paths so bulk deletion easily exceeds a 64 KB pipe buffer per worker.
+      # Create >2,000 files across 16 top-level project dirs so _parallel_scan activates.
+      # Long paths exercise the transfer of large batches from scan workers.
       payload = json.dumps({
         "type": "user",
         "timestamp": "2026-11-24T00:00:00Z",
@@ -1752,8 +1760,9 @@ class HardeningChaosTest(unittest.TestCase):
 
       init = run_ccsi(home, "index", timeout=30)
       self.assertIn("scanned=2240 ", init.stdout)
+      self.assertIn("updated=0 ", run_ccsi(home, "index", timeout=30).stdout)
 
-      # Delete 1,920 files (120 per dir) so each worker returns >64 KB of unseen paths
+      # Delete 1,920 files (120 per dir) and check all the unseen paths are pruned.
       for j, fpath in created:
         if j >= 20:
           fpath.unlink()
@@ -2321,6 +2330,8 @@ class SchemaAndQueryTest(unittest.TestCase):
       # Exclusive write lock respects --timeout instead of waiting default 5s
       database = db_path_for(home)
       with closing(sqlite3.connect(database)) as wdb:
+        # In WAL, BEGIN EXCLUSIVE would still let readers through.
+        self.assertEqual(wdb.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
         wdb.execute("BEGIN EXCLUSIVE")
         t_lock = time.monotonic()
         r_lock = run_ccsi(home, "query", "--timeout", "0.1", "SELECT count(*) FROM paths", check=False)
@@ -2340,6 +2351,534 @@ class SchemaAndQueryTest(unittest.TestCase):
       self.assertNotEqual(r_to.returncode, 0)
       self.assertIn("timed out", r_to.stderr)
       self.assertLess(elapsed, 5.0)
+
+
+class SessionDiscoveryTest(unittest.TestCase):
+  def test_cached_enumeration_matches_live_walk_after_changes(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      archive = home / "archive"
+      archive.mkdir()
+      original = cc_session(home, "match", "original")
+      projects = original.parent.parent
+      child = original.parent / "tree/subagents"
+      child.mkdir(parents=True)
+      sub = child / "agent-match.jsonl"
+      sub.write_bytes(original.read_bytes())
+      for i in range(12):
+        folder = projects / f"project-{i}"
+        folder.mkdir()
+        (folder / f"match-{i}.jsonl").write_bytes(original.read_bytes())
+      config = home / ".config/cc-session-index/extra-roots"
+      config.parent.mkdir(parents=True)
+      mirror = projects / "codex"
+      config.write_text(f"cc {archive}\ncodex {mirror}\n")
+      name = "rollout-match.jsonl"
+      roll = home / ".codex/sessions/dates" / name
+      write_codex_rollout(roll)
+      write_codex_rollout(mirror / name, user_text="should not duplicate")
+      env = {"CCSI_DB_DIR": str(db_path_for(home).parent)}
+      def events(*args):
+        result = run_ccsi(home, "events", "--session", "match", *args, extra_env=env)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+      def check():
+        for exclude in (True, False):
+          live = [(v, p) for v, p in mod.iter_files(set(mod.VENDORS), exclude_subagents=exclude)
+                  if "match" in os.path.basename(p)]
+          self.assertEqual(list(mod.iter_files(set(mod.VENDORS), session="match", exclude_subagents=exclude)), live)
+
+      with mock.patch.dict(os.environ, ccsi_env(home, env), clear=True):
+        mod = load_ccsi_module()
+        check()  # No database yet.
+        run_ccsi(home, "index", extra_env=env)
+        check()
+        self.assertTrue(list((mod.DB_PATH.parent / "names-v2").iterdir()))
+        before = child.stat()
+        cc_session(home, "match", "rewritten")
+        with original.open("ab") as out:
+          out.write(sub.read_bytes())
+        sub.write_bytes(b"")
+        (child / "second-match.jsonl").write_bytes(original.read_bytes())
+        os.utime(child, ns=(before.st_atime_ns, before.st_mtime_ns))
+        (original.parent / "unused").mkdir()
+        (original.parent / "unused" / "new-match.jsonl").write_bytes(original.read_bytes())
+        check()
+        rows = events()
+        self.assertEqual([r["text"] for r in rows if r["path"] == str(original)], ["rewritten", "original"])
+        self.assertEqual(sum(r["path"].endswith("second-match.jsonl") for r in rows), 2)
+        self.assertNotIn("should not duplicate", str(rows))
+        self.assertFalse(any("subagents/" in r["path"] for r in events("--exclude-subagents")))
+        original.rename(archive / "moved-match.jsonl")
+        sub.unlink()
+        roll.unlink()
+        check()
+        self.assertIn("should not duplicate", str(events("--vendor", "codex")))
+        offline = archive.rename(home / "offline")
+        check()
+        offline.rename(archive)
+        for hint in (mod.DB_PATH.parent / "names-v2").iterdir():
+          hint.write_bytes(b"partial")
+        check()
+        self.assertIn("moved-match.jsonl", str(events()))
+
+  def test_unchanged_listing_is_reused_but_contents_are_live(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      session = cc_session(home, "cached", "first")
+      env = {"CCSI_DB_DIR": str(db_path_for(home).parent)}
+      run_ccsi(home, "index", extra_env=env)
+      with mock.patch.dict(os.environ, ccsi_env(home, env), clear=True):
+        mod = load_ccsi_module()
+        stamp = mod.directory_stamp(session.parent.stat())
+        if stamp is not None:
+          mod.matching_names(str(session.parent), "cached", False)
+          with mock.patch.object(mod, "live_names", side_effect=AssertionError("walked unchanged project")):
+            self.assertEqual(mod.matching_names(str(session.parent), "cached", False), [str(session)])
+        session.write_bytes(b"")
+        self.assertEqual(run_ccsi(home, "events", "--session", "cached", extra_env=env).stdout, "")
+        with mock.patch.object(mod, "directory_stamp", return_value=None):
+          cc_session(home, "cached2", "second")
+          self.assertCountEqual(mod.matching_names(str(session.parent), "cached", False),
+                                [str(session), str(session.with_name("cached2.jsonl"))])
+
+
+
+  def test_directory_swap_cannot_cache_other_listing_under_original_stamp(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      original = cc_session(home, "needle", "still here")
+      project = original.parent
+      substitute = home / "substitute"
+      substitute.mkdir()
+      (substitute / "wrong.jsonl").touch()
+      db_path_for(home).parent.mkdir(parents=True)
+      with mock.patch.dict(os.environ, ccsi_env(home), clear=True):
+        mod = load_ccsi_module()
+        enumerate_names = mod.live_names
+        def swap(fd):
+          self.assertTrue(os.path.samestat(project.stat(), os.fstat(fd)))
+          away = project.rename(home / "away")
+          substitute.rename(project)
+          try:
+            return enumerate_names(fd)
+          finally:
+            project.rename(substitute)
+            away.rename(project)
+        with mock.patch.object(mod, "live_names", side_effect=swap) as listed:
+          self.assertEqual(mod.matching_names(str(project), "needle", False), [str(original)])
+          listed.assert_called_once()
+        self.assertEqual(mod.matching_names(str(project), "needle", False), [str(original)])
+
+  def test_changed_stamp_after_listing_prevents_cache_write(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      home = Path(tmp)
+      project = cc_session(home, "first", "first").parent
+      db_path_for(home).parent.mkdir(parents=True)
+      with mock.patch.dict(os.environ, ccsi_env(home), clear=True):
+        mod = load_ccsi_module()
+        with mock.patch.object(mod, "directory_stamp", side_effect=[[1], [2]]):
+          mod.matching_names(str(project), "first", False)
+        self.assertFalse((mod.DB_PATH.parent / "names-v2").exists())
+
+
+class DirectoryScanTest(unittest.TestCase):
+  def test_scan_order_metadata_and_symlinks(self):
+    mod = load_ccsi_module()
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      for i in range(1100):
+        path = root / f"中文-{i}-{'x' * 90}.jsonl"
+        path.write_bytes(b"data" * (i % 3))
+        os.utime(path, ns=(123456789, 1700000000123456789 + i))
+      (root / "nested.jsonl").mkdir()
+      errors = []
+      def scan():
+        records = mod.walk_index([("cc", str(root))], errors, top=True)
+        return [(Path(path).name, meta) for path, vendor, meta in records]
+      expected = []
+      with os.scandir(root) as entries:
+        for entry in entries:
+          st = entry.stat()
+          expected.append((entry.name, None if entry.is_dir() else (st.st_mtime, st.st_size, st.st_ino)))
+      self.assertEqual(scan(), [e for e in expected if e[1] is not None] +
+                       [e for e in reversed(expected) if e[1] is None])
+      # A symlink can change targets without changing this directory.
+      (root / "alias.jsonl").symlink_to(path)
+      (root / "broken.jsonl").symlink_to(root / "gone")
+      (root / "dir.jsonl").symlink_to(root / "nested.jsonl", target_is_directory=True)
+      entries = scan()
+      self.assertEqual(dict(entries)["alias.jsonl"], dict(expected)[path.name])
+      self.assertIn("alias.jsonl", dict(entries))
+      self.assertNotIn("broken.jsonl", dict(entries))
+      self.assertNotIn("dir.jsonl", dict(entries))
+      self.assertFalse(errors)
+
+
+class ConcurrentRefreshTest(unittest.TestCase):
+  def setUp(self):
+    temp = tempfile.TemporaryDirectory()
+    self.addCleanup(temp.cleanup)
+    self.home = Path(temp.name)
+    self.path = db_path_for(self.home)
+    self.env = {"CCSI_DB_DIR": str(self.path.parent)}
+    self.first = cc_session(self.home, "first", "firstneedle")
+    self.command("index")
+
+  def command(self, *args, **kw):
+    return run_ccsi(self.home, *args, extra_env=self.env, **kw)
+
+  def check_index(self, count):
+    with closing(sqlite3.connect(self.path)) as db:
+      self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+      self.assertEqual(db.execute("SELECT sum(rows) FROM files").fetchone(), (count,))
+      self.assertEqual(db.execute("SELECT count(*) FROM message_refs").fetchone(), (count,))
+      self.assertEqual(db.execute("SELECT count(*) FROM messages").fetchone(), (count,))
+      db.execute("INSERT INTO messages(messages) VALUES('integrity-check')")
+
+  def test_read_only_directory_needs_no_sidecars_and_noop_keeps_inode(self):
+    cc_session(self.home, "later", "laterneedle")
+    self.command("index")
+    identity = self.path.stat()
+    self.command("ls", "--refresh")
+    self.assertTrue(os.path.samestat(identity, self.path.stat()))
+    self.assertFalse(any(self.path.parent.glob("index.sqlite-*")))
+    self.path.chmod(0o400)
+    self.path.parent.chmod(0o500)
+    try:
+      self.assertEqual(self.command("query", "SELECT count(*) AS n FROM files").stdout, '{"n": 2}\n')
+      self.assertIn("paths", self.command("schema").stdout)
+      self.assertIn("laterneedle", self.command("search", "laterneedle").stdout)
+      self.assertIn("later.jsonl", self.command("ls").stdout)
+      self.assertIn("laterneedle", self.command("events", "--session", "later").stdout)
+    finally:
+      self.path.parent.chmod(0o700)
+      self.path.chmod(0o600)
+
+  def test_pinned_external_reader_sees_old_snapshot_across_both_commands(self):
+    with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as reader:
+      reader.execute("BEGIN")
+      sql = "SELECT path FROM paths JOIN files USING(path_id) JOIN message_refs USING(path_id)"
+      self.assertEqual(reader.execute(sql).fetchall(), [(str(self.first),)])
+      second = cc_session(self.home, "second", "secondneedle")
+      self.command("index")
+      self.assertIn(second.name, self.command("search", "secondneedle").stdout)
+      third = cc_session(self.home, "third", "thirdneedle")
+      self.assertEqual(self.command("ls", "--refresh").stdout.splitlines(),
+                       sorted(map(str, [self.first, second, third])))
+      self.assertEqual(reader.execute(sql).fetchall(), [(str(self.first),)])
+    self.check_index(3)
+    self.assertFalse(any(self.path.parent.glob("index.sqlite-*")))
+
+  def test_conversion_defers_for_rollback_reader_and_retries_in_place(self):
+    for args in (("index",), ("ls", "--refresh")):
+      identity = self.path.stat()
+      with closing(sqlite3.connect(self.path)) as reader:
+        self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+        self.assertEqual(reader.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM files").fetchall()
+        self.command(*args, timeout=4)
+        self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+      self.command(*args)
+      with closing(sqlite3.connect(self.path)) as db:
+        self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+      self.assertTrue(os.path.samestat(identity, self.path.stat()))
+
+  def test_immutable_fallback_rejects_new_sidecars_or_replacement(self):
+    mod = load_ccsi_module()
+    replacement = self.home / "replacement"
+    replacement.write_bytes(self.path.read_bytes())
+    with mock.patch.object(mod, "DB_PATH", self.path), mock.patch.object(
+        mod, "schema_version", side_effect=sqlite3.OperationalError("unable to open database file")):
+      for suffix in ("-journal", "-wal", "-shm"):
+        sidecar = self.path.with_name(self.path.name + suffix)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "sidecars"):
+          with mod.readonly_index() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone(), (1,))
+            sidecar.touch()
+        with self.assertRaisesRegex(sqlite3.OperationalError, "sidecars"):
+          with mod.readonly_index():
+            self.fail("ignored a sidecar")
+        sidecar.unlink()
+      with self.assertRaisesRegex(sqlite3.OperationalError, "changed"):
+        with mod.readonly_index():
+          replacement.replace(self.path)
+
+
+  def pause_writer(self):
+    # Hold a real write transaction open. Do not depend on sleeps to
+    # guess which side of the scan/commit boundary the child has reached.
+    (self.home / "sitecustomize.py").write_text("""
+import os, sqlite3, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+original = sqlite3.connect
+class Paused(sqlite3.Connection):
+  def commit(self):
+    if self.in_transaction and not (home / "resume").exists():
+      (home / "ready").touch()
+      while not (home / "resume").exists():
+        time.sleep(.01)
+    super().commit()
+sqlite3.connect = lambda *a, **kw: original(*a, **kw, factory=Paused)
+""")
+    proc = subprocess.Popen([sys.executable, str(SCRIPT), "index", "--vendor", "cc"],
+                            env=ccsi_env(self.home, {**self.env, "PYTHONPATH": str(self.home)}),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    self.addCleanup(proc.communicate, timeout=5)
+    self.addCleanup(proc.kill)
+    deadline = time.monotonic() + 10
+    while not (self.home / "ready").exists() and time.monotonic() < deadline and proc.poll() is None:
+      time.sleep(.01)
+    self.assertTrue((self.home / "ready").exists())
+    return proc
+
+  def test_readers_pass_paused_commit_and_refresh_waits_for_writer(self):
+    second = cc_session(self.home, "second", "secondneedle")
+    proc = self.pause_writer()
+    self.assertEqual(self.command("ls").stdout, f"{self.first}\n")
+    self.assertIn("firstneedle", self.command("search", "firstneedle").stdout)
+    self.assertIn("firstneedle", self.command("events", "--session", "first").stdout)
+    self.assertIn("paths", self.command("schema").stdout)
+    self.assertIn("first.jsonl", self.command("query", "SELECT path FROM paths").stdout)
+    second.unlink()
+    third = cc_session(self.home, "third", "thirdneedle")
+    roll = self.home / ".codex/sessions/new.jsonl"
+    write_codex_rollout(roll)
+
+    self.env["CCSI_LOCK_TIMEOUT"] = "0.1"
+    blocked = self.command("ls", "--refresh", check=False)
+    self.assertNotEqual(blocked.returncode, 0)
+    self.assertIn("waiting for index lock", blocked.stderr)
+    (self.home / "resume").touch()
+    out, err = proc.communicate(timeout=10)
+    self.assertEqual(proc.returncode, 0, (out, err))
+    self.assertEqual(self.command("ls", "--refresh").stdout.splitlines(), sorted(map(str, [self.first, third, roll])))
+    self.assertIn("codexneedle", self.command("search", "codexneedle").stdout)
+    self.assertIn("thirdneedle", self.command("search", "thirdneedle").stdout)
+
+  def test_five_refreshes_while_reader_pins_snapshot(self):
+    with closing(sqlite3.connect(self.path)) as reader:
+      reader.execute("BEGIN")
+      self.assertEqual(reader.execute("SELECT count(*) FROM files").fetchone(), (1,))
+      def refresh(i):
+        path = cc_session(self.home, f"new-{i}", f"needle{i}")
+        return path, self.command("ls", "--refresh").stdout.splitlines()
+      with ThreadPoolExecutor(max_workers=5) as pool:
+        for path, lines in pool.map(refresh, range(5)):
+          self.assertIn(str(path), lines)
+          self.assertIn(str(self.first), lines)
+      self.assertEqual(reader.execute("SELECT count(*) FROM files").fetchone(), (1,))
+      self.assertGreater(self.path.with_name("index.sqlite-wal").stat().st_size, 0)
+    self.check_index(6)
+
+  def test_kill_before_commit_and_failed_write_leave_resumable_index(self):
+    cc_session(self.home, "unpublished", "unpublishedneedle")
+    proc = self.pause_writer()
+    proc.kill()
+    proc.communicate(timeout=5)
+    self.check_index(1)
+    with mock.patch.dict(os.environ, ccsi_env(self.home, self.env), clear=True):
+      mod = load_ccsi_module()
+      with (mock.patch.object(mod, "read_jsonl_records", side_effect=sqlite3.OperationalError("disk full")),
+            self.assertRaisesRegex(SystemExit, "disk full")):
+        mod.cmd_index(argparse.Namespace(vendor=None))
+    self.check_index(1)
+    self.command("index")
+    self.check_index(2)
+    self.assertFalse(any(self.path.parent.glob(".ccsi-update-*")))
+
+  def test_killed_rollback_writer_leaves_inactive_journal(self):
+    with closing(sqlite3.connect(self.path)) as db:
+      self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+    writer = """
+from pathlib import Path
+import fcntl, os, sqlite3, sys, time
+path = Path(sys.argv[1])
+with path.with_name("index.lock").open("r+") as lock:
+  fcntl.flock(lock, fcntl.LOCK_EX)
+  db = sqlite3.connect(path)
+  db.execute("DELETE FROM files")
+  print("ready", flush=True)
+  time.sleep(30)
+"""
+    with subprocess.Popen([sys.executable, "-c", writer, str(self.path)], stdout=subprocess.PIPE,
+                          env=ccsi_env(self.home, self.env)) as proc:
+      try:
+        self.assertEqual(proc.stdout.readline(), b"ready\n")
+      finally:
+        proc.kill()
+        proc.communicate(timeout=5)
+    journal = self.path.with_name("index.sqlite-journal")
+    self.assertTrue(journal.is_file())
+    self.assertEqual(journal.read_bytes()[:8], bytes(8))
+    cc_session(self.home, "next", "newneedle")
+    self.command("index")
+    self.check_index(2)
+
+  def test_refresh_repairs_private_directory_before_opening_lock(self):
+    self.path.parent.chmod(0o500)
+    try:
+      self.assertIn(str(self.first), self.command("ls", "--refresh").stdout)
+      self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
+    finally:
+      self.path.parent.chmod(0o700)
+
+  def test_corruption_during_metadata_comparison_rebuilds_only_for_full_index(self):
+    with closing(sqlite3.connect(self.path)) as db:
+      page = db.execute("SELECT rootpage FROM sqlite_schema WHERE name='files'").fetchone()[0]
+      size = db.execute("PRAGMA page_size").fetchone()[0]
+    with self.path.open("r+b") as f:
+      f.seek((page - 1) * size)
+      f.write(b"\xff")
+    mod = load_ccsi_module()
+    with closing(sqlite3.connect(self.path)) as db:
+      self.assertTrue(mod.has_v3_tables(db))
+      with self.assertRaises(sqlite3.DatabaseError):
+        db.execute("SELECT mtime FROM files").fetchall()
+    for args in (("ls", "--refresh"), ("index", "--vendor", "cc")):
+      self.assertIn("corrupted", self.command(*args, check=False).stderr)
+    self.assertIn("rebuilding corrupted", self.command("index").stderr)
+    self.check_index(1)
+
+  def test_corruption_rebuild_walks_again_instead_of_using_an_older_scan(self):
+    with mock.patch.dict(os.environ, ccsi_env(self.home, self.env), clear=True):
+      mod = load_ccsi_module()
+      stale = mod.scan_index({"cc"})
+      cc_session(self.home, "second", "secondneedle")
+      self.command("index")
+      with closing(sqlite3.connect(self.path)) as db:
+        page = db.execute("SELECT rootpage FROM sqlite_schema WHERE name='files'").fetchone()[0]
+        size = db.execute("PRAGMA page_size").fetchone()[0]
+      with self.path.open("r+b") as f:
+        f.seek((page - 1) * size)
+        f.write(b"\xff")
+      with contextlib.redirect_stderr(io.StringIO()), mod.index_lock():
+        mod.index_locked(set(mod.VENDORS), stale, allow_upgrade=True, recover_corruption=True)
+    self.check_index(2)
+
+  def test_immutable_fallback_rejects_a_hard_linked_index(self):
+    # Another name may have a WAL that is invisible from this directory.
+    os.link(self.path, self.home / "other-name.sqlite")
+    mod = load_ccsi_module()
+    with mock.patch.object(mod, "DB_PATH", self.path), mock.patch.object(
+        mod, "schema_version", side_effect=sqlite3.OperationalError("unable to open database file")):
+      with self.assertRaisesRegex(sqlite3.OperationalError, "hard link"):
+        with mod.readonly_index():
+          self.fail("read a hard-linked index as standalone")
+
+  def test_source_listed_under_two_vendors_fails_and_keeps_messages(self):
+    config = self.home / ".config/cc-session-index/extra-roots"
+    config.parent.mkdir(parents=True)
+    config.write_text(f"codex {self.first.parent}\n")
+    with self.first.open("a") as f:
+      f.write(self.first.read_text())
+    result = self.command("ls", "--refresh", check=False)
+    self.assertEqual((result.returncode, result.stdout), (1, ""))
+    self.assertIn("two sources", result.stderr)
+    self.check_index(1)
+
+  def test_names_cache_with_valid_json_of_the_wrong_shape_is_ignored(self):
+    expected = self.command("events", "--session", "first").stdout
+    self.assertIn("firstneedle", expected)
+    cache, = (self.path.parent / "names-v2").iterdir()
+    for value in ([], {str(self.first.parent): 7}, {str(self.first.parent): [None, 1]}):
+      cache.write_bytes(zlib.compress(json.dumps(value).encode()))
+      self.assertEqual(self.command("events", "--session", "first").stdout, expected)
+
+  def test_one_lock_after_forks_and_no_unchanged_file_stats_under_lock(self):
+    for i in range(16):
+      project = self.first.parent.parent / f"d-{i}"
+      project.mkdir()
+      (project / "item.jsonl").write_bytes(self.first.read_bytes())
+    self.command("index")
+    with mock.patch.dict(os.environ, ccsi_env(self.home, self.env), clear=True):
+      mod = load_ccsi_module()
+      real_stat, real_fork = os.stat, os.fork
+      def probe_fork():
+        with self.path.with_name("index.lock").open("r+") as lock:
+          fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return real_fork()
+      def probe_stat(path, *args, **kw):
+        if str(path).endswith(".jsonl"):
+          with self.path.with_name("index.lock").open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return real_stat(path, *args, **kw)
+      with (mock.patch.object(os, "stat", side_effect=probe_stat),
+            mock.patch.object(os, "fork", side_effect=probe_fork) as fork,
+            mock.patch.object(os, "cpu_count", return_value=4),
+            mock.patch.object(mod, "acquire_index_lock", wraps=mod.acquire_index_lock) as acquire,
+            redirect_stdout(io.StringIO()) as output):
+        mod.cmd_index(argparse.Namespace(vendor=None, lock_timeout=0.25))
+      self.assertGreater(fork.call_count, 0)
+      acquire.assert_called_once_with(str(self.path.with_name("index.lock")), 0.25)
+      self.assertIn("scanned=17 updated=0 failed=0", output.getvalue())
+
+  def test_missing_at_walk_but_present_at_commit_is_not_pruned(self):
+    with mock.patch.dict(os.environ, ccsi_env(self.home, self.env), clear=True):
+      mod = load_ccsi_module()
+      scan = mod.scan_index
+      def interrupted(vendors):
+        moved = self.first.rename(self.home / "away")
+        result = scan(vendors)
+        moved.rename(self.first)
+        cc_session(self.home, "second", "secondneedle")
+        self.command("index")
+        return result
+      with (mock.patch.object(mod, "scan_index", side_effect=interrupted) as walk,
+            redirect_stdout(io.StringIO()) as output):
+        mod.cmd_ls(argparse.Namespace(vendor=["cc"], refresh=True, strict=True, since=None, subagents="include"))
+      self.assertEqual(walk.call_count, 1)
+      self.assertIn(str(self.first), output.getvalue())
+      self.assertIn("second.jsonl", output.getvalue())
+    self.check_index(2)
+
+  def test_rebuild_refuses_to_drop_a_returning_indexed_file(self):
+    with closing(sqlite3.connect(self.path)) as db:
+      db.execute("UPDATE metadata SET value=1 WHERE key='extractor_version'")
+      db.commit()
+    with mock.patch.dict(os.environ, ccsi_env(self.home, self.env), clear=True):
+      mod = load_ccsi_module()
+      moved = self.first.rename(self.home / "away")
+      scan = mod.scan_index({"cc"})
+      moved.rename(self.first)
+      with (mock.patch.object(mod, "scan_index", return_value=scan),
+            self.assertRaisesRegex(SystemExit, "kept the existing index")):
+        mod.cmd_index(argparse.Namespace(vendor=None))
+    self.check_index(1)
+    self.command("index")
+    self.check_index(1)
+
+  def test_refresh_recompares_unchanged_files_after_an_in_place_commit(self):
+    # A legacy writer temporarily sees one fewer file and a newer append.
+    # A diff containing only our changed paths would lose the first file.
+    other = cc_session(self.home, "other", "otherneedle")
+    self.command("index")
+    with mock.patch.dict(os.environ, ccsi_env(self.home, self.env), clear=True):
+      mod = load_ccsi_module()
+      scan = mod.scan_index
+
+      def overtake(*args, **kw):
+        files = scan(*args, **kw)
+        away = self.first.rename(self.home / "away")
+        with other.open("a") as stream:
+          stream.write(compact_cc_line("2026-10-19T00:00:07Z", "laterappendneedle"))
+        with mod.index_lock(), closing(sqlite3.connect(self.path)) as db:
+          with mock.patch.object(mod, "scan_index", scan):
+            mod.update_index(db, {"cc"})
+          self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone(), (1,))
+        away.rename(self.first)
+        return files
+
+      with (mock.patch.object(mod, "scan_index", side_effect=overtake) as walk,
+            mock.patch.object(mod, "read_jsonl_records", wraps=mod.read_jsonl_records) as read,
+            redirect_stdout(io.StringIO()) as output):
+        mod.cmd_ls(argparse.Namespace(vendor=["cc"], refresh=True, strict=True, since=None, subagents="include"))
+      self.assertEqual(walk.call_count, 1)
+      self.assertEqual([call.args[0] for call in read.call_args_list], [str(other), str(self.first)])
+      self.assertEqual(output.getvalue().splitlines(), sorted(map(str, [self.first, other])))
+    self.check_index(3)
 
 
 class ListTranscriptsTest(unittest.TestCase):
@@ -2663,6 +3202,8 @@ sqlite3.connect = connect_with_probe
       root.mkdir(parents=True, exist_ok=True)
     self.index()
     with closing(sqlite3.connect(db_path_for(self.home))) as db:
+      # In WAL, BEGIN EXCLUSIVE would still let readers through.
+      self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
       db.execute("BEGIN EXCLUSIVE")
       for missing, flags in self.refresh_cases():
         with self.subTest(missing=missing, flags=flags):
@@ -2714,7 +3255,11 @@ sqlite3.connect = connect_with_probe
     for legacy in (False, True):
       with self.subTest(legacy=legacy):
         if legacy:
-          database.unlink(missing_ok=True)
+          # Finish the previous WAL fixture before reusing the path for v2.
+          with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+          self.assertFalse(any(database.parent.glob("index.sqlite-*")))
+          database.unlink()
           self.index(script=LEGACY_SCRIPT)
         self.assert_general_failure(self.ls(), "index database")
         self.assertEqual(database.exists(), legacy)

@@ -12,7 +12,7 @@
 
 如果 main 有已驗證的 Herdr 身分（`HC_TERMINAL_ID`，或 `HERDR_PANE_ID` 與 `HERDR_WORKSPACE_ID` 齊全）且需要不同模型或 Codex／pi 外殼，就走 agent-dispatch 開 Herdr session；唯讀意見用它的唯讀單席模式，實作用它的實作 worker 模式，使用者不必點名 Herdr。同模型的搜尋或盤點照用 subagent；小改 main 自己做。只有 main 能開 Herdr session，subagent、workflow agent、受委派 worker 不開；workflow 例外與 pi-subtask 的現行路由保留。不要修改 ccp 或全域認證來湊模型。
 
-如果要選第二意見席位，就在開席前讀 `config/second-opinion-seats.json` 與 `skills/agent-dispatch/SKILL.md` 的「唯讀單席」；外部額度席未被使用者選定時不開。沒有 Herdr 身分或目錄沒有該席時回報不可用，不自行退回 headless 或換模型。顧問給的 `-p` 指令不照貼、不自寫啟動器，只有目錄明列的用途例外沿用原路。使用者當輪親口點名 headless 呼叫，或屬尚未遷移的呼叫端既有路徑時，照 `rules/common/terminal-backend-routing.md` 的例外處理。派出後仍核對 runtime 的實際模型與 effort；不符就如實標示，保留結果但不冒充原選席，也不重跑其他已成功席位。變更路由或回報跨模型執行／審查結果時，直接寫明實際執行的模型名稱與帳號／通道，不等使用者追問。同槽位換代與主模型／審查席不預設掛上一代舊模型作靜默降級備援（確需備援先問使用者；使用者已拍板的多級背景 fallback chain 如 `launcher_chain`、`mem-observer`、`audit-tail` 不在此限）。完成核對後再依下節選擇任務類型與 agent。
+如果要選第二意見席位，就在開席前讀 `config/second-opinion-seats.json` 與 `skills/agent-dispatch/SKILL.md` 的「唯讀單席」；外部額度席未被使用者選定時不開。沒有 Herdr 身分或目錄沒有該席時回報不可用，不自行退回 headless 或換模型。顧問給的 `-p` 指令不照貼、不自寫啟動器，只有目錄明列的用途例外沿用原路。使用者親口點名 headless 呼叫，或屬尚未遷移的呼叫端既有路徑時，照 `rules/common/terminal-backend-routing.md` 的例外處理。派出後仍核對 runtime 的實際模型與 effort；不符就如實標示，保留結果但不冒充原選席，也不重跑其他已成功席位。變更路由或回報跨模型執行／審查結果時，直接寫明實際執行的模型名稱與帳號／通道，不等使用者追問。同槽位換代與主模型／審查席不預設掛上一代舊模型作靜默降級備援（確需備援先問使用者；使用者已拍板的多級背景 fallback chain 如 `launcher_chain`、`mem-observer`、`audit-tail` 不在此限）。完成核對後再依下節選擇任務類型與 agent。
 
 ## 三分類定義
 

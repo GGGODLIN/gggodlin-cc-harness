@@ -118,7 +118,7 @@ printf '%s' "$FABLE_RECEIPT" | jq -e '
 
 ### Codex 顧問席
 
-- 選項 2：以席位 id `advisor-codex` 引用目錄，選定後接「目錄席位的唯讀單席入口」，以 `codex-read-only` 開席（不另組指令或走 `codex:rescue`）。模型 key 從 `config/gpt-models.env` 解析（讀不到拒絕開席）；無 Herdr 身分標「當下不可用（無 Herdr 身分）」，使用者當輪明指 headless 則依常駐規則照做並提醒映射。沙盒由 `-s read-only -a never` 機制層強制（對應 rollout 的 `model`、`effort`、`sandbox_policy`；不保證 MCP／網路無副作用），收件跑 `worker-turns.py --harness codex --session <session_id> --turn <turn>`，失敗／空白／缺「做完了」判失敗。
+- 選項 2：以席位 id `advisor-codex` 引用目錄，選定後接「目錄席位的唯讀單席入口」，以 `codex-read-only` 開席（不另組指令或走 `codex:rescue`）。模型 key 從 `config/gpt-models.env` 解析（讀不到拒絕開席）；無 Herdr 身分標「當下不可用（無 Herdr 身分）」，使用者明指 headless 則依常駐規則照做並提醒映射。沙盒由 `-s read-only -a never` 機制層強制（對應 rollout 的 `model`、`effort`、`sandbox_policy`；不保證 MCP／網路無副作用），收件跑 `worker-turns.py --harness codex --session <session_id> --turn <turn>`，失敗／空白／缺「做完了」判失敗。
 
 需要 GPT 視角時，推薦可讀本機的 `advisor-codex`。能自查之席位給 session jsonl 路徑。**同模型排除**：main 本身是 Fable 時不推選項 1，改推 `advisor-codex` 或明示為同模型複查。選項 1 的 `<fable-ok>` 必放 `description`（T2-routing-gate 只認 description）。
 

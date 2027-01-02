@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""讀 worker session 的 jsonl，把「人打的」與「main 轉達的」分開列出來。
+"""讀 worker session 的 jsonl，分列真人訊息、main 轉述和其他 agent 來訊。
 
 用法：worker-turns.py <worktree path 或 jsonl 路徑> [--session <id>] [--grep <關鍵詞>] [--last-assistant]
       worker-turns.py --harness codex|pi --session <id>
@@ -9,8 +9,9 @@ pi 的最後一則 assistant 訊息以 stopReason error／aborted 收場時，�
 「pi session <id> ended with <stop_reason>: <errorMessage 或 no message>」；錯誤之後有成功重試、最後一則正常收場則照常輸出。
 Codex 根目錄用 CODEX_HOME（預設 ~/.codex），pi 用 PI_CODING_AGENT_DIR（預設 ~/.pi/agent）。
 
-判定：type=user 且非 isSidechain 的文字訊息；先剝除開閉 id 一致的 pasted_content 外層，再判定直接或在 hc 包裝內以 [main] 開頭的是 main 送進去的，其餘算使用者本人在 pane 打的。
-輸出 JSON：session、human（人類 turn 清單）、main（main 轉達清單）、last_assistant（最後一則 assistant 文字，--last-assistant 才給）。
+CC 清單只讀非旁支的 user 文字。來源明示 peer、agent 或 subagent 時歸入 peer，優先於文字前綴。
+其餘剝除 pasted_content 和 hc 包裝後，以 [main] 開頭的歸 main，其他沿用 human。未標來源的舊紀錄無法據此證明本人輸入。
+輸出 JSON：session、jsonl、human、main，有其他 agent 來訊才列 peer，指定 --last-assistant 才列 last_assistant。
 """
 import argparse
 import json
@@ -572,7 +573,8 @@ def main() -> None:
   if not a.target:
     ap.error("the following arguments are required: target")
   f = pick_jsonl(a.target, a.session)
-  human, relayed, last_assistant = [], [], ""
+  human, relayed, peers = [], [], []
+  last_assistant = ""
   for line in read_lines(f):
     try:
       r = json.loads(line)
@@ -596,8 +598,17 @@ def main() -> None:
     if a.grep and a.grep not in t:
       continue
     entry = {"ts": r.get("timestamp"), "text": t[:400]}
-    (relayed if t.lstrip().startswith(MAIN_PREFIX) else human).append(entry)
+    origin = r.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else origin
+    if any(source in ("peer", "agent", "subagent") for source in (kind, r.get("turnOrigin"), r.get("promptSource"))):
+      peers.append(entry)
+    elif t.lstrip().startswith(MAIN_PREFIX):
+      relayed.append(entry)
+    else:
+      human.append(entry)
   out = {"session": f.stem, "jsonl": str(f), "human": human, "main": relayed}
+  if peers:
+    out["peer"] = peers
   if a.last_assistant:
     if a.full or len(last_assistant) <= 3000:
       out["last_assistant"] = last_assistant

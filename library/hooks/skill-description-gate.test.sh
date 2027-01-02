@@ -119,6 +119,20 @@ EOF
 )
 check "marker 只豁免明列 field：觸發場景照常報" "$PARTIAL" 2 "缺具體觸發場景" "缺反向排除"
 
+# 7. 多行 description 後接含連字號的鍵：不能把下一個鍵算進長度
+HYPHEN=$(mk hyphenkey <<'EOF'
+---
+name: hyphenkey
+description: |
+  Use when checking keys.
+allowed-tools: Read, Grep, Glob, Bash, Write, Edit
+---
+
+# HyphenKey
+EOF
+)
+check "含連字號的下一個鍵不算進 description 長度" "$HYPHEN" 2 "過短 (23 chars)" ""
+
 printf '\n%s\n' "----"
 if [ "$fail" -eq 0 ]; then printf '🎉 ALL PASS (%d)\n' "$pass"; exit 0; fi
 printf '💥 %d pass / %d fail\n' "$pass" "$fail"; exit 1

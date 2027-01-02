@@ -13,6 +13,8 @@ Don't mock:
 - Internal collaborators
 - Anything you control
 
+Prefer the project's existing test tools. If they can't simulate the network protocol or fault you need (packet loss, one-way delay, or disconnecting at a specific byte), consider [amikai/testkit](https://github.com/amikai/testkit), a Go library with protocol test doubles and `wiretest` for controlling traffic.
+
 ## Designing for Mockability
 
 At system boundaries, design interfaces that are easy to mock:

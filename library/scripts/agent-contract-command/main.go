@@ -10,6 +10,7 @@ import (
   "io"
   "os"
   "path"
+  "slices"
   "strings"
 
   "mvdan.cc/sh/v3/expand"
@@ -90,10 +91,11 @@ func hasUnquotedGlobMeta(wps []syntax.WordPart) bool {
   return false
 }
 
-// Eligibility is structural. Expansion receives only literals, with filesystem,
-// environment and execution callbacks unset. Brace/glob/parameter expansion is
-// never evaluated; tilde targets remain text for the caller's existing resolver.
-func literal(w *syntax.Word) (value string, quoted, ok bool) {
+// The normal classifier never expands variables or tildes. Only the separate
+// scope walk supplies known strings. Neither mode has shell or glob callbacks.
+func literal(w *syntax.Word) (string, bool, bool) { return simpleWord(w, nil) }
+
+func simpleWord(w *syntax.Word, vars map[string]string) (value string, quoted, ok bool) {
   if w == nil { return "", false, false }
   safe := !hasUnquotedGlobMeta(w.Parts)
   var parts func([]syntax.WordPart, bool)
@@ -101,7 +103,11 @@ func literal(w *syntax.Word) (value string, quoted, ok bool) {
     for _, p := range wps {
       switch p := p.(type) {
       case *syntax.Lit:
-        if !inQuotes && strings.HasPrefix(p.Value, "~") { safe = false }
+        if !inQuotes && strings.HasPrefix(p.Value, "~") &&
+          (vars == nil || p.Value != "~" && !strings.HasPrefix(p.Value, "~/")) { safe = false }
+      case *syntax.ParamExp:
+        if p.Param == nil || vars[p.Param.Value] == "" || p.Index != nil || p.Exp != nil || p.Slice != nil ||
+          p.Repl != nil || p.Excl || p.Length || p.Width || p.Names != 0 { safe = false }
       case *syntax.SglQuoted:
         quoted = true
       case *syntax.DblQuoted:
@@ -122,7 +128,9 @@ func literal(w *syntax.Word) (value string, quoted, ok bool) {
     })
   }
   if !safe { return "", quoted, false }
-  fields, err := expand.Fields(&expand.Config{}, w)
+  cfg := &expand.Config{}
+  if vars != nil { cfg.Env = expand.FuncEnviron(func(k string) string { return vars[k] }) }
+  fields, err := expand.Fields(cfg, w)
   if err != nil || len(fields) != 1 { return "", quoted, false }
   return fields[0], quoted, true
 }
@@ -794,10 +802,269 @@ func run(stdin io.Reader, stdout, stderr io.Writer) int {
   if !ok || len(raw) == 0 || raw[0] != '"' { return fail(fmt.Errorf("command must be a JSON string")) }
   var text string
   if err := json.Unmarshal(raw, &text); err != nil { return fail(err) }
+  if len(os.Args) == 2 && os.Args[1] == "--scope" {
+    plan, ok := scopePlan(text)
+    if !ok || json.NewEncoder(stdout).Encode(plan) != nil { return 1 }
+    return 0
+  }
   output, err := classify(text)
   if err != nil { return fail(err) }
   if err := json.NewEncoder(stdout).Encode(output); err != nil { return fail(err) }
   return 0
+}
+
+// An inspection denial needs all places, including those in non-commit calls.
+// Nothing here is evaluated by a shell. Unknown values matter only as targets.
+const unknown = "\x00"
+
+func scopeWord(w *syntax.Word, vars map[string]string) string {
+  if v, _, ok := simpleWord(w, vars); ok { return v }
+  // Keep attached selectors recognizable even when only their prefix is known.
+  if w == nil || len(w.Parts) == 0 { return unknown }
+  parts := w.Parts
+  if q, ok := parts[0].(*syntax.DblQuoted); ok && len(q.Parts) > 0 { parts = q.Parts }
+  if p, ok := parts[0].(*syntax.Lit); ok { return p.Value + unknown }
+  return unknown
+}
+
+type scope struct {
+  Places []string `json:"places"`
+  Text string `json:"text"`
+  Checkout []string `json:"checkout,omitempty"`
+  Links []string `json:"links,omitempty"`
+  inputs map[syntax.Command]string
+  commits int
+  ambiguous, selectors []string
+  pending bool
+}
+
+func scopePlan(text string) (scope, bool) {
+  s := scope{Places: []string{}, Text: text, inputs: make(map[syntax.Command]string)}
+  ok := s.scan(text, os.Getenv("HOME"), 0)
+  // Git interprets relative selectors after -C, even when written before it.
+  s.Places = append(s.Places, s.selectors...)
+  invalid := func(p string) bool { return p == "" || p == "-" || strings.Contains(p, unknown) }
+  return s, ok && !slices.ContainsFunc(s.Places, invalid)
+}
+
+func (s *scope) scan(text, home string, depth int) bool {
+  if depth > maxDepth || strings.Contains(text, "CDPATH") { return false }
+  tree, err := parse(text, syntax.LangBash)
+  if err != nil { return false }
+  vars := map[string]string{"HOME": home}
+  writes := map[string]int{}
+  for node := range syntax.Preorder(tree) {
+    switch n := node.(type) {
+    case *syntax.Assign:
+      if n.Name != nil { writes[n.Name.Value]++ }
+    case *syntax.WordIter: writes[n.Name.Value] += 2 // never bind a loop value
+    }
+  }
+  var deferred []string
+  var conditional, function, temporary uint
+  for node := range syntax.Preorder(tree) {
+    switch n := node.(type) {
+    case *syntax.BinaryCmd:
+      if n.Op != syntax.Pipe && n.Op != syntax.PipeAll { continue }
+      src, ok := n.X.Cmd.(*syntax.CallExpr)
+      if !ok || len(src.Args) == 0 { continue }
+      var words []string
+      for _, w := range src.Args[1:] { words = append(words, scopeWord(w, vars)) }
+      switch path.Base(src.Args[0].Lit()) {
+      case "cat":
+        if len(words) == 0 { s.redirect(n.Y.Cmd, n.X.Redirs, vars) }
+      case "echo":
+        if len(words) > 0 && words[0] == "-n" { words = words[1:] }
+        if len(words) == 0 || !strings.HasPrefix(words[0], "-") { s.inputs[n.Y.Cmd] = strings.Join(words, " ") }
+      case "printf":
+        if len(words) == 0 { continue }
+        if words[0] == `%s\n` {
+          s.inputs[n.Y.Cmd] = strings.Join(words[1:], "\n")
+        } else if value, used, err := expand.Format(nil, words[0], words[1:]); err == nil && used == len(words)-1 {
+          s.inputs[n.Y.Cmd] = value
+        }
+      }
+    case *syntax.Stmt:
+      s.redirect(n.Cmd, n.Redirs, vars)
+    case *syntax.FuncDecl: function = max(function, n.End().Offset())
+    case *syntax.IfClause, *syntax.CaseClause, *syntax.ForClause, *syntax.WhileClause:
+      conditional = max(conditional, n.End().Offset())
+    case *syntax.Word:
+      if v := scopeWord(n, vars); strings.Contains(v, ".claude") { s.Text += "\n" + v }
+    case *syntax.Assign:
+      if n.Name == nil { break }
+      name, v := n.Name.Value, scopeWord(n.Value, vars)
+      if name == "GIT_DIR" || name == "GIT_WORK_TREE" { s.selectors = append(s.selectors, v) }
+      if n.Pos().Offset() < temporary { continue }
+      if writes[name] != 1 || n.Pos().Offset() < conditional || n.Append { v = unknown }
+      vars[name] = v
+    case *syntax.CallExpr:
+      if len(n.Args) > 0 { temporary = n.Args[0].Pos().Offset() }
+      args := make([]string, len(n.Args))
+      for i, w := range n.Args { args[i] = scopeWord(w, vars) }
+      start := len(s.Places)
+      if !s.call(n, args, vars, depth) { return false }
+      // Try relative function targets again from places reached after definition.
+      if n.Pos().Offset() < function { deferred = append(deferred, s.Places[start:]...) }
+    }
+  }
+  for _, p := range deferred { if !path.IsAbs(p) { s.Places = append(s.Places, p) } }
+  return true
+}
+
+// An explicit stdin redirection overrides a pipeline. Never open input files.
+func (s *scope) redirect(cmd syntax.Command, redirs []*syntax.Redirect, vars map[string]string) {
+  for _, r := range redirs {
+    if r.N != nil && r.N.Value != "0" { continue }
+    switch r.Op {
+    case syntax.Hdoc, syntax.DashHdoc:
+      if r.Hdoc == nil { continue }
+      text := r.Hdoc.Lit()
+      if text == "" { text = scopeWord(r.Hdoc, vars) }
+      s.inputs[cmd] = text
+    case syntax.WordHdoc: s.inputs[cmd] = scopeWord(r.Word, vars)
+    case syntax.RdrIn, syntax.DplIn, syntax.RdrInOut: delete(s.inputs, cmd)
+    }
+  }
+}
+
+func (s *scope) call(call *syntax.CallExpr, args []string, vars map[string]string, depth int) bool {
+  home := vars["HOME"]
+  for _, a := range call.Assigns {
+    if a.Name != nil && a.Name.Value == "HOME" { home = scopeWord(a.Value, vars) }
+  }
+  for len(args) > 0 {
+    exe := path.Base(args[0])
+    args = args[1:]
+    switch exe {
+    case "find":
+      // Each action can run in a directory chosen by the traversal.
+      before := s.commits
+      for i, flag := range args {
+        if slices.Contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, flag) {
+          if depth >= maxDepth || !s.call(call, args[i+1:], vars, depth+1) { return false }
+        }
+      }
+      return s.commits == before
+    case "ln":
+      var files []string
+      for _, a := range args {
+        if !strings.HasPrefix(a, "-") { files = append(files, a) }
+      }
+      dir := ""
+      if len(files) > 1 {
+        dir, _ = path.Split(files[len(files)-1])
+        files = files[:len(files)-1]
+      }
+      for _, src := range files {
+        if strings.Contains(src, unknown) { continue }
+        if !path.IsAbs(src) { src = dir + src } // relative to the new link's parent
+        s.Links = append(s.Links, src)
+      }
+    case "eval": return s.scan(strings.Join(args, " "), home, depth+1)
+    case "read":
+      for _, name := range args { vars[name] = unknown }
+    case "alias":
+      for _, a := range args {
+        name, v, set := strings.Cut(a, "=")
+        if set && path.Base(strings.Split(v, " ")[0]) == "git" { vars["alias "+name] = "git" }
+      }
+    case "command", "builtin", "exec", "env", "nice", "nohup", "xargs":
+      for len(args) > 0 {
+        key, v, set := strings.Cut(args[0], "=")
+        if exe == "env" && (key == "--chdir" || strings.HasPrefix(key, "-C")) {
+          if strings.HasPrefix(key, "-C") && len(key) > 2 { v, set = args[0][2:], true }
+          if !set && len(args) < 2 { return false }
+          if !set { args = args[1:]; v = args[0] }
+          if strings.HasPrefix(v, "~/") { v = vars["HOME"] + v[1:] }
+          s.Places = append(s.Places, v)
+          args = args[1:]
+          continue
+        }
+        if exe == "xargs" && strings.HasPrefix(key, "-I") && len(args) > 1 {
+          token := key[2:]
+          if key == "-I" { token = args[1] }
+          for j := range args { args[j] = strings.ReplaceAll(args[j], token, unknown) }
+        }
+        if key == "GIT_DIR" || key == "GIT_WORK_TREE" { s.selectors = append(s.selectors, v) }
+        if key == "HOME" { home = v }
+        if key == "-i" || key == "--ignore-environment" { home = unknown }
+        if !set && !strings.HasPrefix(key, "-") { break }
+        args = args[1:]
+        if len(args) > 0 && (key == "-u" || key == "-n" || key == "-I") {
+          if args[0] == "HOME" { home = unknown }
+          args = args[1:]
+        }
+      }
+      continue
+    case "cd", "pushd":
+      for len(args) > 0 && slices.Contains([]string{"--", "-L", "-P", "-n"}, args[0]) { args = args[1:] }
+      if len(args) == 0 && exe == "cd" { args = []string{home} }
+      if len(args) != 1 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[0], "+") { return false }
+      s.Places = append(s.Places, args[0])
+    case "bash", "sh", "zsh":
+      script, stdin := false, false
+      for i := 0; i < len(args); i++ {
+        v := args[i]
+        if slices.Contains([]string{"-o", "-O", "+o", "+O"}, v) { i++; continue }
+        if v == "-" || v == "--" { script = i+1 < len(args); break }
+        if v == unknown { script = true; continue }
+        if !strings.HasPrefix(v, "-") { script = true; break }
+        if strings.HasPrefix(v, "--") { continue }
+        stdin = stdin || strings.Contains(v, "s")
+        if !strings.Contains(v, "c") { continue }
+        if i+1 < len(args) && args[i+1] == "--" { i++ }
+        return i+1 < len(args) && s.scan(args[i+1], home, depth+1)
+      }
+      if script && !stdin { return true }
+      text, visible := s.inputs[call]
+      return visible && s.scan(text, home, depth+1)
+    default:
+      if exe != "git" && !strings.Contains(exe, unknown) && vars["alias "+exe] == "" { return true }
+      _, _, direct := literal(call.Args[len(call.Args)-len(args)-1])
+      return s.git(args, direct && exe == "git")
+    }
+    break
+  }
+  return true
+}
+
+// Stop at the subcommand so e.g. commit -C <object> is never a directory.
+func (s *scope) git(args []string, direct bool) bool {
+  for i := 0; i < len(args); i++ {
+    a := args[i]
+    key, value, set := strings.Cut(a, "=")
+    switch {
+    case a == "-c" || a == "--config-env": i++
+    case strings.HasPrefix(a, "-C") && len(a) > 2: s.Places = append(s.Places, a[2:])
+    case a == "-C" || key == "--git-dir" || key == "--work-tree":
+      if !set && i+1 == len(args) { return false }
+      if !set { i++; value = args[i] }
+      if a == "-C" { s.Places = append(s.Places, value) } else { s.selectors = append(s.selectors, value) }
+    case !strings.HasPrefix(a, "-") && a != unknown:
+      rest := args[i+1:]
+      switch a {
+      case "commit":
+        s.commits++
+        s.Checkout = s.ambiguous
+        return direct && !s.pending
+      case "apply", "am", "cherry-pick", "restore": s.pending = true
+      case "stash": s.pending = s.pending || slices.Contains(rest, "apply") || slices.Contains(rest, "pop")
+      case "checkout":
+        // A lone operand can name a branch or an existing path.
+        var operand string
+        for _, opt := range rest {
+          if opt == "-b" || opt == "-B" || opt == "--orphan" { return true }
+          if opt != "--" && strings.HasPrefix(opt, "-") { continue }
+          if operand != "" || opt == "--" || opt == "." || opt == ".claude" { s.pending = true }
+          operand = opt
+        }
+        if operand != "" { s.ambiguous = append(s.ambiguous, operand) }
+      }
+      return true
+    }
+  }
+  return true
 }
 
 func main() { os.Exit(run(os.Stdin, os.Stdout, os.Stderr)) }

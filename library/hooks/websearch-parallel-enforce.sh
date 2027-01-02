@@ -101,7 +101,8 @@ fi
 CURRENT_WS_QUERY=$(echo "$INPUT" | jq -r '.tool_input.query // empty' 2>/dev/null)
 
 # Per-query ticket model (2026-05-11 redesign — see git blame for old count-based logic):
-# - Each nav to google.com/search?q=X grants one ticket for query X.
+# - Each nav to google.com/search?q=X grants one ticket for query X. X is read from
+#   the literal URL in the code or from the tab URL LCU reports after navigating.
 # - Each successful (non-blocked) WebSearch with query X consumes one X-ticket.
 # - Blocked WS (tool_result contains "[search-parallel]") does NOT consume a ticket — retry-friendly.
 # - Allow current WS only if remaining X-tickets >= 1.
@@ -136,6 +137,21 @@ def lcu_result_ok(block):
             return False
     return True
 
+GOOGLE_URL = r"https://(?:www\.)?google\.com/search\?[^\s\"\x27\\]+"
+
+def url_queries(urls):
+    found = (urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("q", [""])[0] for u in urls)
+    return [norm(q) for q in found if q]
+
+def opened_tab_queries(block, full_result):
+    # Only the tab header LCU prints itself counts; page text may contain any Google link.
+    # Oversized results (every first LCU call of a session) leave only a preview in content;
+    # toolUseResult on the same line keeps the full text.
+    content = full_result if isinstance(full_result, list) else block.get("content")
+    parts = [content] if isinstance(content, str) else [p.get("text", "") for p in content if isinstance(p, dict)]
+    header = r"^Browser tab: [^\n]*, URL: \"(" + GOOGLE_URL + r")\""
+    return url_queries(re.findall(header, "\n".join(parts), re.M))
+
 nav_queries = []
 lcu_pending_queries = {}
 ws_success_queries = []
@@ -152,15 +168,8 @@ for line in sys.stdin:
                 name = c["name"]
                 if name == "mcp__lcu__js":
                     code = c["input"].get("code", "")
-                    queries = []
-                    if re.search(r"(?:\.createBrowserTab|\.goto)\s*\(", code):
-                        urls = re.findall(r"https://(?:www\.)?google\.com/search\?[^\s\"\x27\\]+", code)
-                        for url in urls:
-                            parsed = urllib.parse.urlparse(url)
-                            q = urllib.parse.parse_qs(parsed.query).get("q", [""])[0]
-                            if q: queries.append(norm(q))
-                    if queries and c.get("id"):
-                        lcu_pending_queries[c["id"]] = queries
+                    if c.get("id") and re.search(r"(?:\.createBrowserTab|\.goto)\s*\(", code):
+                        lcu_pending_queries[c["id"]] = url_queries(re.findall(GOOGLE_URL, code))
                 elif name == "WebSearch":
                     ws_pending_q = norm(c["input"].get("query", ""))
                     ws_pending_id = c.get("id")
@@ -173,7 +182,11 @@ for line in sys.stdin:
                     tool_use_id = c.get("tool_use_id")
                     if tool_use_id in lcu_pending_queries:
                         if lcu_result_ok(c):
-                            nav_queries.extend(lcu_pending_queries[tool_use_id])
+                            literal = lcu_pending_queries[tool_use_id]
+                            # Built URLs (encodeURIComponent) are only visible in the result; the set
+                            # keeps one navigation from granting two tickets.
+                            nav_queries.extend(literal)
+                            nav_queries.extend(set(opened_tab_queries(c, d.get("toolUseResult"))) - set(literal))
                         del lcu_pending_queries[tool_use_id]
                     if ws_pending_q is not None and tool_use_id == ws_pending_id:
                         text = str(c.get("content", ""))
@@ -203,7 +216,7 @@ ENCODED=$(echo "$CURRENT_WS_QUERY" | python3 -c "import urllib.parse,sys; print(
 log "block" ",\"q_nav\":${Q_NAV:-0},\"q_ws_ok\":${Q_WS_OK:-0}"
 
 # Build JSON safely via jq to handle quotes/special chars in query.
-REASON="[search-parallel] 例外條款（先看這條）：使用者明確說「只跑 WebSearch」「不要開 browser」可只 call WebSearch，但需在 response 開頭明示原因。非例外情況：沒有可用的 SERP ticket 配對 query='${CURRENT_WS_QUERY}'（同 query nav=${Q_NAV:-0}, 已成功 WS=${Q_WS_OK:-0}）。先用正式 LCU MCP js 的 createBrowserTab／goto 實際導航並讀回 https://www.google.com/search?q=${ENCODED}，操作碼保留該完整 URL 字面值，取得非錯誤回件後再 call WebSearch。同 query 重複 WebSearch 請先補新 ticket；不要為補 ticket 啟動已退出預設路徑的 OBU／Agent Chrome。背景：reference_search_tool_comparison_2026_05_10.md"
+REASON="[search-parallel] 沒有可用的 SERP ticket 配對 query='${CURRENT_WS_QUERY}'（同 query nav=${Q_NAV:-0}, 已成功 WS=${Q_WS_OK:-0}）。先用正式 LCU MCP js 的 createBrowserTab／goto 實際導航並讀回 https://www.google.com/search?q=${ENCODED}，操作碼寫完整 URL 字面值，或讓回件印出該分頁的 Browser tab 網址列，取得非錯誤回件後再 call WebSearch。同 query 重複 WebSearch 請先補新 ticket；不要為補 ticket 啟動已退出預設路徑的 OBU／Agent Chrome。背景：reference_search_tool_comparison_2026_05_10.md"
 
 jq -nc --arg reason "$REASON" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
 exit 0

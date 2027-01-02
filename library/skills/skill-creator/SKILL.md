@@ -84,7 +84,7 @@ Text changes need behavior evidence because a static contract can confirm wordin
 
 Fix any failure and rerun all three. Done when all three pass with output recorded; no RED/GREEN/REFACTOR runner is dispatched.
 
-如果受測檔案屬於 session 開頭載入並快取的常駐設定（例如 `CLAUDE.md`、`rules/` 下的規則檔），同場派出的 `Agent` subagent 仍會繼承開場快照而看不到本場的刪除或修改；此時 RED、GREEN 與 REFACTOR 的正式重跑一律改開全新獨立工作階段（依終端機路由開 Herdr 唯讀席位，或僅在使用者當輪明確點名時跑 `claude -p`，不自行偷跑無頭指令、不拿同場 `Agent` subagent 代替），且必須確認受測版本已落在該工作階段實際讀取的常駐載入路徑上；若改動仍在隔離 worktree 尚未落到常駐載入路徑，同場指名讀檔的測試只能當過渡參考，等落到實際載入路徑後再補跑正式驗證。
+如果受測檔案屬於 session 開頭載入並快取的常駐設定（例如 `CLAUDE.md`、`rules/` 下的規則檔），同場派出的 `Agent` subagent 仍會繼承開場快照而看不到本場的刪除或修改；此時 RED、GREEN 與 REFACTOR 的正式重跑一律改開全新獨立工作階段（依終端機路由開 Herdr 唯讀席位，或僅在使用者已就這件工作明確點名時跑 `claude -p`，不自行偷跑無頭指令、不拿同場 `Agent` subagent 代替），且必須確認受測版本已落在該工作階段實際讀取的常駐載入路徑上；若改動仍在隔離 worktree 尚未落到常駐載入路徑，同場指名讀檔的測試只能當過渡參考，等落到實際載入路徑後再補跑正式驗證。
 
 **聚合入口免點名**：替聚合型 skill／command 新增或修改分流、子功能時，在母入口寫出適用條件，從這裡設計下方對照題。只給入口名稱、白話目標與當下可見的線索，不透露子功能名、旗標或選單答案，也不先要求那個子功能。別把「會照點名做」當成「能自己發現」。
 
@@ -124,6 +124,7 @@ Static validation (grep or contract test) does not replace behavioral evidence; 
      - `FIXED_AFTER_AUDIT` — 有 FAIL 且已修；同句明寫「未經第二次獨立稽查」
      - `FAILED` — 有 FAIL 且修不掉；**刪除或收窄**撐不住的主張，禁原樣交付
      - `SKIPPED (<reason>)` — timeout／空輸出／格式錯誤／agent error，如實揭露
+   - **token 寫進證據副檔，聊天只說人話**：給真人看的報告不出現 token、規則編號或 `self-verify`；修不掉的用一句白話說哪一點沒查到，稽核沒跑成就說「這份沒經過第二次檢查」。更正改進內文、只交一份；auditor 用 `run_in_background: false` 派，等回件才輸出。rubric 只對會誤導讀者的事判 FAIL，格式毛病不算，並要求逐處列全。
    - `deterministic test、lint、build 這類不是 auditor 的檢查不受此限`；此採用率結論不外推至 always-on 規則。
 8. **同步更新 `~/.claude/skills/INVENTORY.md` 與詳檔**（`INVENTORY.md` 為 SSOT）：
    - **薄主表＋詳檔雙層結構**：主表保留前 6 欄（Project 前 4 欄）原字串，備註欄限 ≤180 字元一句定位＋詳檔連結；完整改版史與驗證紀錄寫進 `~/.claude/skills/inventory/<cluster>.md` 對應 `### <skill>`（Project 進 `skills/inventory/projects.md`）。

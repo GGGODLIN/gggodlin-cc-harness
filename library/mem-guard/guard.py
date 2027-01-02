@@ -152,7 +152,8 @@ def write_json(path: Path, value) -> None:
 
 
 def mode() -> str:
-  value = read_json(STATE / "config.json", {}).get("mode")
+  config = read_json(STATE / "config.json", {})
+  value = config.get("mode") if isinstance(config, dict) else None
   return value if value in MODES else "observe"
 
 
@@ -174,7 +175,10 @@ def notice(name: str, found: list[dict], killed: bool, nth: int, known: bool, ac
            f"程式：{name}（PID {pids}），最大 {peak:.2f} GiB。這台有 {RAM / GB:.0f} GiB 記憶體。"]
   if not known:
     lines.append("查不到是哪個 session。不是你或你的 subagent 開的就忽略。")
-  lines.append(f"指令：{found[0]['command']}")
+  # 同名程序可能只有部分通過複查，也可能只有部分成功送出訊號。
+  outcome = "killed" if killed else "would_kill"
+  target = next((f for f in found if f[outcome]), found[0])
+  lines.append(f"指令：{target['command']}")
   if killed:
     lines.append("這是 mem-guard 送出的 SIGKILL，不是測試自己失敗。不要原樣重跑，先查原因並回報。")
     lines.append("需要重試時，依工作量設定 memcap 的記憶體與時間上限。")
@@ -190,7 +194,15 @@ def deliver(owner: Owner, text: str, ident: str) -> str:
   folder = STATE / "notices" / (owner.session or "any")
   if claude or owner.kind == "unknown-agent":
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{ident}.txt").write_text(text)
+    # hook 一看到 .txt 就會標成已讀，不能讓它取走尚未寫完的通知。
+    temp = folder / f"{ident}.tmp"
+    temp.touch(exist_ok=False)
+    try:
+      temp.write_text(text)
+      temp.replace(folder / f"{ident}.txt")
+    except (OSError, UnicodeError):
+      temp.unlink(missing_ok=True)
+      raise
   if not owner.terminal:
     return "hook" if claude else "broadcast" if owner.kind == "unknown-agent" else "nobody"
   send = channel("tell_terminal")
@@ -246,7 +258,8 @@ class Guard:
     self.samples: dict[tuple[int, float], tuple[int, ...]] = {}
     self.candidates: set[tuple[int, float]] = set()
     self.window: list[tuple[tuple[float, float], str]] = []
-    self.following: dict[tuple[int, float], tuple[str, int]] = {}
+    # 觀測峰值和已記錄峰值可能不同：寫入失敗後即使用量回落也要留下新高。
+    self.following: dict[tuple[int, float], tuple[str, int, int]] = {}
     self.last_miss: dict[str, int] = {}
     self.history: list[dict] = [r for r in read_json(STATE / "recent.json", []) if time.time() - r["at"] < DAY]
 
@@ -313,6 +326,7 @@ class Guard:
     sizes = {p.key: procs.footprint(p.pid) for p in rows.values()}
     self.told = {k: v for k, v in self.told.items() if k in sizes}
     groups: dict[tuple[Owner, str, bool], list[dict]] = {}
+    checked_peaks = {}
     misses = Counter()
     for p in rows.values():
       size = sizes[p.key]
@@ -345,6 +359,7 @@ class Guard:
               "sample_pressures": [level for _, level in window], "would_kill": False, "killed": False}
       if candidate:
         item["recheck"] = self.recheck(p, size, current, item)
+        checked_peaks[p.key] = max(size, int((item.get("checked_gib") or 0) * GB))
         item["would_kill"] = item["recheck"] == "eligible"
         if item["would_kill"]:
           self.candidates.add(p.key)
@@ -352,17 +367,23 @@ class Guard:
           misses[item["recheck"]] += 1
       groups.setdefault((owner, name, candidate), []).append(item)
 
+    # 先保留每一組量到的峰值，以免前一組的紀錄失敗讓後一組漏掉新高。
+    for key, (first, peak, saved) in self.following.items():
+      observed = checked_peaks.get(key, sizes.get(key, 0))
+      if observed > peak:
+        self.following[key] = first, observed, saved
+
     # Complete every check and save local evidence before calling a potentially blocking channel.
     pending = []
     for (owner, name, candidate), found in groups.items():
       ident = f"{time.time_ns()}-{found[0]['pid']}"
       notify = not candidate
+      tracks = {}
       for item in found:
         key = (item["pid"], item["started"])
         if candidate:
-          first, peak = self.following.get(key, (ident, 0))
-          peak = max(peak, sizes[key], (item.get("checked_gib") or 0) * GB)
-          self.following[key] = first, peak
+          first, peak, _ = self.following.get(key, (ident, checked_peaks[key], 0))
+          tracks[key] = first, peak, peak
           item.update(candidate_id=first, peak_gib=peak / GB, alive=True)
           if item["would_kill"] and (current == "kill" or key not in flagged or sizes[key] >= 2 * self.told.get(key, 0)):
             notify = True
@@ -372,10 +393,9 @@ class Guard:
              "candidate": candidate, "would_kill": any(f["would_kill"] for f in found), "found": found,
              "killed": bool(sent), "killed_pids": sent}
       log(row)
+      # 只有成功記錄的決策才能成為後續追蹤的起點。
+      self.following.update(tracks)
       if notify:
-        for f in found:
-          key = (f["pid"], f["started"])
-          self.told[key] = sizes[key]
         pending.append((owner, row))
     if pressure == "critical" and not self.candidates:
       reasons = dict(misses) or {"none_at_limit": 1}
@@ -386,24 +406,37 @@ class Guard:
     else:
       self.last_miss.clear()
     self.follow_up(sizes, at, pressure, flagged)
-    return [self.report(owner, row) for owner, row in pending]
+
+    # 排隊不算通知；一旦嘗試投遞，就不能因為收據寫入失敗而重送。
+    reports, errors = [], []
+    for owner, row in pending:
+      for item in row["found"]:
+        key = (item["pid"], item["started"])
+        self.told[key] = sizes[key]
+      reports.append(self.report(owner, row, errors))
+    # 次要紀錄失敗仍須中斷連續取樣，但不能擋住已記錄決策的其他通知。
+    if errors:
+      for error in errors[1:]:
+        logging.getLogger(__name__).error("Additional notification record failure: %s", type(error).__name__)
+      raise errors[0]
+    return reports
 
   def follow_up(self, sizes: dict, at: float, pressure: str, flagged: set) -> None:
-    for key, (ident, peak) in list(self.following.items()):
+    for key, (ident, peak, saved) in list(self.following.items()):
       if key in self.candidates:
         continue  # The decision already records this sample and its peak.
       alive = key in sizes
       size = sizes.get(key, 0)
-      if alive and key not in flagged and size <= peak and len(self.window) > 1 and self.window[-2][1] == pressure:
+      if alive and key not in flagged and peak == saved and len(self.window) > 1 and self.window[-2][1] == pressure:
         continue
       log({"kind": "followup", "at": at, "candidate_id": ident, "pid": key[0], "started": key[1],
-           "alive": alive, "gb": size / GB if size else None, "peak_gib": max(peak, size) / GB, "pressure": pressure})
+           "alive": alive, "gb": size / GB if size else None, "peak_gib": peak / GB, "pressure": pressure})
       if alive:
-        self.following[key] = ident, max(peak, size)
+        self.following[key] = ident, peak, peak
       else:
         del self.following[key]
 
-  def report(self, owner: Owner, row: dict) -> dict:
+  def report(self, owner: Owner, row: dict, errors: list[OSError]) -> dict:
     found, name, ident, nth = row["found"], row["name"], row["ident"], row["nth"]
     if not row["candidate"]:
       action = "🟡 記憶體高用量。請查看工作進度，不要只因用量高就終止。"
@@ -417,7 +450,10 @@ class Guard:
     told = notify(deliver, owner, text, ident) if owner.session or owner.kind else "nobody"
     if (owner.session or owner.terminal) and not row["candidate"]:
       self.history.append({"at": time.time(), "name": name, "who": owner.session or owner.terminal, "told": told, "ident": ident})
-      write_json(STATE / "recent.json", self.history)
+      try:
+        write_json(STATE / "recent.json", self.history)
+      except OSError as error:
+        errors.append(error)
     where = owner.terminal or owner.session[:8] or "查不到"
     pids = "、".join(str(f["pid"]) for f in found)
     known = {"terminal": "已直接告訴開它的 agent。", "hook": "開它的 agent 下次用工具時會收到通知。",
@@ -426,7 +462,10 @@ class Guard:
     if nth > 1:
       message += f"\n同名程式第 {nth} 次達到提醒門檻。"
     pushed = notify(tell_user, message)
-    log({"kind": "delivery", "ident": ident, "at": time.time(), "told": told, "user": pushed})
+    try:
+      log({"kind": "delivery", "ident": ident, "at": time.time(), "told": told, "user": pushed})
+    except OSError as error:
+      errors.append(error)
     return {**row, "told": told, "user": pushed}
 
   def tidy(self) -> None:

@@ -179,7 +179,7 @@ const questionAnsweredBy = (entries, reply) => {
   return previous?.role === "assistant" ? previous : null;
 };
 
-const prioritizeEvidence = (entries) => {
+const prioritizeEvidence = (entries, recentUsers) => {
   const candidates = [];
   for (const role of ["user", "assistant"]) {
     const latest = highestBy(
@@ -190,10 +190,6 @@ const prioritizeEvidence = (entries) => {
       candidates.push(latest);
     }
   }
-  const recentUsers = entries
-    .filter((entry) => entry.role === "user")
-    .toSorted((left, right) => right.index - left.index)
-    .slice(0, RECENT_USER_TURNS);
   for (const reply of recentUsers) {
     candidates.push(reply);
     const question = questionAnsweredBy(entries, reply);
@@ -208,15 +204,21 @@ const prioritizeEvidence = (entries) => {
 const fitEvidence = (entries, checkpoint, options) => {
   const limit = resolvePacketLimit(options);
   let renderedCharacters = renderPacketStart(checkpoint).length;
-  const seenText = new Set();
+  const recentUsers = entries
+    .filter((entry) => entry.role === "user")
+    .toSorted((left, right) => right.index - left.index)
+    .slice(0, RECENT_USER_TURNS);
+  const seen = new Set();
   const selected = [];
-  for (const entry of prioritizeEvidence(entries)) {
+  // 連續三題都回「a」是三個決定，不是重複；併成一個會讓前兩題看起來還沒答。
+  const shortReplies = new Set(recentUsers.filter((entry) => entry.text.trim().length <= SHORT_REPLY_CHARACTERS));
+  for (const entry of prioritizeEvidence(entries, recentUsers)) {
     const canonical = canonicalText(entry.text);
     const blockCharacters = renderEvidenceBlock(entry).length;
-    if (seenText.has(canonical) || renderedCharacters + blockCharacters > limit) {
+    if (seen.has(shortReplies.has(entry) ? entry : canonical) || renderedCharacters + blockCharacters > limit) {
       continue;
     }
-    seenText.add(canonical);
+    seen.add(entry).add(canonical);
     renderedCharacters += blockCharacters;
     selected.push(entry);
   }

@@ -45,7 +45,11 @@ def validate(source):
     ('malformed verdict override', r'任一 FAIL 時，即使最後一行誤寫 COMPLIANT 也按 VIOLATIONS 處理', dispatch),
     ('single attempt', r'只有一次 auditor 額度', dispatch),
     ('no auditor continuation', r'不得用 SendMessage 續問同一個 auditor', dispatch),
-    ('fixed discloses no second audit', r'FIXED_AFTER_AUDIT（R#）」並明寫「未經第二次獨立稽查', dispatch),
+    ('fixed discloses no second audit', r'^- `FIXED_AFTER_AUDIT（R#）`[^\n]*把 draft 改好再交[^\n]*未經第二次獨立稽查', dispatch),
+    ('one finished answer', r'使用者只收一份改好的完整答案[^\n]*等待期間不先貼草稿[^\n]*聊天不寫狀態代碼、規則編號', dispatch),
+    ('audit threshold copied', r'原文與下方「FAIL 門檻」[^\n]*', dispatch),
+    ('threshold keeps real errors', r'\(a\) 跟來源矛盾[\s\S]*\(b\) 說過頭[\s\S]*\(c\) 推薦或排除所靠的事實', dispatch),
+    ('threshold drops format', r'只是缺連結[^\n]*判 PASS[^\n]*不列入 VIOLATIONS', dispatch),
     ('failed narrows the claim', r'把不實或佐證不足的主張從 draft 刪除或收窄', dispatch),
     ('final binding', r'audit 後不得新增或改寫推薦理由（可依 finding 刪除、收窄原理由或撤回推薦，禁止引入未審過的新理由維持原推薦）', dispatch),
   ]

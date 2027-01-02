@@ -39,7 +39,7 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 
 | 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
 |---|---|---|---|---|
-| 防止 AI 刪掉尚有未提交或未進主線變更的 git worktree | [`worktree-remove-gate`](/plugins/worktree-remove-gate/README.md) | Hook | Git、Python 3 | `0.1.1` |
+| 防止 AI 刪掉尚有未提交或未進主線變更的 git worktree | [`worktree-remove-gate`](/plugins/worktree-remove-gate/README.md) | Hook | Git、Python 3 | `0.1.2` |
 | 攔截透過 Read 或 Bash 直接讀取 `.env` 等本機秘密檔 | [`dotenv-read-gate`](/plugins/dotenv-read-gate/README.md) | Hook | Python 3（`/usr/bin/python3`） | `0.1.1` |
 | 擋下在 `/`、`~`、`~/.claude` 等過大目錄跑無界 `grep`/`rg`/`find` 造成卡死 | [`code-search-root-gate`](/plugins/code-search-root-gate/README.md) | Hook | Python 3 | `0.1.1` |
 | 攔截會吃掉測試退出碼的管線寫法（`cmd | tail`）與 zsh 下誤用 `$PIPESTATUS` | [`pipestatus-zsh-gate`](/plugins/pipestatus-zsh-gate/README.md) | Hook | Python 3 | `0.1.2` |
@@ -57,8 +57,8 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 | 限制常駐規則檔（`CLAUDE.md` 與 `rules/`）的淨增體積，防 context 越長越肥 | [`always-on-size-gate`](/plugins/always-on-size-gate/README.md) | Hook | Python 3 | `0.1.1` |
 | 程式沒改又原樣重跑已成功的驗證時，提醒換角度驗證，不原地盲重跑 | [`repeat-verify-reminder`](/plugins/repeat-verify-reminder/README.md) | Hook | Bash、Python 3 | `0.1.2` |
 | 遇暫時性 API 錯誤中斷回合時自動觸發有限次數的安全續接 | [`api-error-auto-continue`](/plugins/api-error-auto-continue/README.md) | Hook | Python 3。只支援互動 session；須從 Herdr 終端啟動，並備妥新版 `hc` 或舊版 `herdr`。新版另需兩項接線：① `hc get "$HC_TERMINAL_ID"` 的 `status.app` 須為 `claude-code`；若無狀態，先取消 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 並重啟。② 自備終端與 session 的對照。在 `HERDR_APP_DATA_DIR`（預設 `~/.config/herdr-app/data`）下，讓 Claude Code 的 `statusLine` 將當前 `session_id` 以同名 JSON 欄位更新到 `cc-status/<終端識別>.json`，或沿用 `cc-controls/<終端識別>.json` 的 `sessionId`。終端識別取 `HC_TERMINAL_ID`，將 `/` 換成 `_`，不要寫死 session。一般終端、無頭呼叫、缺接線或身分衝突時不會自動續接，請自行確認中斷位置後決定是否繼續 | `0.1.1` |
-| 強制每個 skill 的 Self-Verify 稽查每回合只派一次、禁反覆重派洗到過關 | [`skill-verify-once-gate`](/plugins/skill-verify-once-gate/README.md) | Hook | Python 3。須另行設定 `skill-verify-auditor` 角色（可參考 `library/agents/skill-verify-auditor.md`），派工時在 `description` 放一個 `skill-verify:<skill>` 標記，將 `<skill>` 換成實際名稱。只裝此包不會啟動稽核，其他角色不受這項次數限制 | `0.1.2` |
-| 編輯 `SKILL.md` 後檢查 description 是否誤寫流程摘要或違反漸進揭露規則 | [`skill-description-gate`](/plugins/skill-description-gate/README.md) | Hook | Bash、jq。先執行 `jq --version`，若找不到指令請先安裝 jq 並確認 PATH，否則會略過檢查 | `0.1.1` |
+| 強制每個 skill 的 Self-Verify 稽查每回合只派一次、禁反覆重派洗到過關 | [`skill-verify-once-gate`](/plugins/skill-verify-once-gate/README.md) | Hook | Python 3。須另行設定 `skill-verify-auditor` 角色（可參考 `library/agents/skill-verify-auditor.md`），派工時在 `description` 放一個 `skill-verify:<skill>` 標記，將 `<skill>` 換成實際名稱。只裝此包不會啟動稽核，其他角色不受這項次數限制 | `0.1.3` |
+| 編輯 `SKILL.md` 後檢查 description 是否誤寫流程摘要或違反漸進揭露規則 | [`skill-description-gate`](/plugins/skill-description-gate/README.md) | Hook | Bash、jq。先執行 `jq --version`，若找不到指令請先安裝 jq 並確認 PATH，否則會略過檢查 | `0.1.2` |
 | 寫入實作計畫檔時提醒檢視跨檔影響半徑與高風險改動面 | [`sem-plan-blast-radius`](/plugins/sem-plan-blast-radius/README.md) | Hook | Bash、jq、Git、Python 3、sem（Ataraxy-Labs/sem）。先執行 `command -v jq git python3 sem` 確認四個路徑，缺少哪個就先安裝並確認 PATH，否則無法提供影響範圍提醒 | `0.1.1` |
 | Session 開場注入先收斂再動手、不無止盡發散的工作提醒 | [`gpt-convergence-reminder`](/plugins/gpt-convergence-reminder/README.md) | Hook | Bash、jq。先執行 `jq --version`，若找不到指令請先安裝 jq 並確認 PATH，否則 session 仍能啟動，但不會顯示提醒。只處理 GPT 主對話。若啟動事件沒有模型名，依序查對話紀錄、模型快取與 `CC_VENDOR`；請確認啟動器提供正確的後端名稱，辨識不到 GPT 就不提醒。非 Astra 的 GPT 還會讀 `~/.codex/AGENTS.md` 或 `GPT_CONVERGENCE_POLICY` 指定檔，啟用前請核對共用規則段落可交給模型 | `0.1.1` |
 
@@ -70,13 +70,13 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 |---|---|---|---|---|
 | 對尚未定形的方向做結構化探索與收斂，決定值不值得投入 | [`brainstorm`](/plugins/brainstorm/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 動手前先回讀原話並把推測與確認分開，避免誤解需求就開工 | [`align-intent`](/plugins/align-intent/README.md) | Skill | 無額外依賴 | `0.1.0` |
-| 先唯讀查第一手檔案與證據再回來對齊，把簡短需求加深而不改大 | [`sharpen`](/plugins/sharpen/README.md) | Skill | 無額外依賴 | `0.1.0` |
+| 先唯讀查第一手檔案與證據再回來對齊，把簡短需求加深而不改大 | [`sharpen`](/plugins/sharpen/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 說得出感覺、講不出行話時，補齊專業術語並把需求重寫成 agent 聽得準的說法 | [`reframe`](/plugins/reframe/README.md) | Skill | 可上網查證的工具 | `0.1.0` |
 | 逐分支壓力測試計畫或設計稿，把模糊決策在開工前一次問透 | [`grill-me`](/plugins/grill-me/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 把超大且跨多輪的迷霧需求畫成可逐一解決的決策地圖 | [`wayfinder`](/plugins/wayfinder/README.md) | Skill | Bash。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成 | `0.1.2` |
-| 釘定模糊的領域詞彙、狀態邊界與架構決策紀錄 | [`domain-modeling`](/plugins/domain-modeling/README.md) | Skill | 無額外依賴 | `0.1.1` |
+| 釘定模糊的領域詞彙、狀態邊界與架構決策紀錄 | [`domain-modeling`](/plugins/domain-modeling/README.md) | Skill | 無額外依賴 | `0.1.2` |
 | 設計未定前快速做可拋棄式 HTML 原型驗證互動與狀態模型 | [`prototype`](/plugins/prototype/README.md) | Skill | 無額外依賴 | `0.1.1` |
-| 把已收斂的討論整理成具備驗收條件與測試決策的正式規格書 | [`to-spec`](/plugins/to-spec/README.md) | Skill | 唯讀查核是選配，未安裝時無法直接呼叫；可另裝 `sharpen@claude-harness` 並重開 Claude Code，或拒絕查核繼續整理規格。需可用的 `routed-judge` 做規格矛盾快篩，若環境未配置請先設定該角色，否則標明快篩未完成。OpenSpec 專案須備妥 openspec 指令 | `0.1.2` |
+| 把已收斂的討論整理成具備驗收條件與測試決策的正式規格書 | [`to-spec`](/plugins/to-spec/README.md) | Skill | 唯讀查核是選配，未安裝時無法直接呼叫；可另裝 `sharpen@claude-harness` 並重開 Claude Code，或拒絕查核繼續整理規格。需可用的 `routed-judge` 做規格矛盾快篩，若環境未配置請先設定該角色，否則標明快篩未完成。OpenSpec 專案須備妥 openspec 指令 | `0.1.3` |
 
 ### 開發、除錯與審查交付（Skill）（8）
 
@@ -84,10 +84,10 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 
 | 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
 |---|---|---|---|---|
-| 遇 bug 或測試失敗時依四階段收斂根因、去框架假設驗證與補寫會紅測試 | [`debugging`](/plugins/debugging/README.md) | Skill | 無額外依賴 | `0.1.2` |
-| 在約定公開接縫上先寫會紅的測試再做最小實作，避開空殼斷言反模式 | [`tdd`](/plugins/tdd/README.md) | Skill | 無額外依賴 | `0.1.2` |
+| 遇 bug 或測試失敗時依四階段收斂根因、去框架假設驗證與補寫會紅測試 | [`debugging`](/plugins/debugging/README.md) | Skill | 無額外依賴 | `0.1.3` |
+| 在約定公開接縫上先寫會紅的測試再做最小實作，避開空殼斷言反模式 | [`tdd`](/plugins/tdd/README.md) | Skill | 無額外依賴 | `0.1.3` |
 | 收到 code review 回饋時逐條核對實碼、反駁誤報並依序修復，不盲從照改 | [`receiving-code-review`](/plugins/receiving-code-review/README.md) | Skill | 無額外依賴 | `0.1.0` |
-| 實作完成或合併前，列出 AI 在規格留白處替你拍板的全部自決帳本 | [`auto-choice`](/plugins/auto-choice/README.md) | Skill | 獨立判定須依包內第 2 節自備指定的模型接線；未接時依該節揭露限制，不能視為獨立同意。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成 | `0.1.1` |
+| 實作完成或合併前，列出 AI 在規格留白處替你拍板的全部自決帳本 | [`auto-choice`](/plugins/auto-choice/README.md) | Skill | 獨立判定須依包內第 2 節自備指定的模型接線；未接時依該節揭露限制，不能視為獨立同意。交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成 | `0.1.2` |
 | 實作收尾前審查範圍漂移與過度工程（Scope／YAGNI） | [`review-implement`](/plugins/review-implement/README.md) | Skill | Git、可用的 `routed-judge` 與審查模型額度。若未配置，請先依本市集 library/agents/routed-judge.md 設定角色，否則審查不能成立。回報前核對 Git 狀態，未查的前提列為未驗證，不能只憑有提交就判定工作樹乾淨 | `0.1.1` |
 | 把單一專案裡反覆出現的寫碼錯固化成結構約束或自動 lint 檢查 | [`repo-guard`](/plugins/repo-guard/README.md) | Skill | 無額外依賴 | `0.1.1` |
 | 處理進行中的 git merge／rebase 衝突，依兩邊意圖安全整合並驗證 | [`resolving-merge-conflicts`](/plugins/resolving-merge-conflicts/README.md) | Skill | Git、Python 3.11 以上。先執行 `python3 -c 'import tomllib'`，若缺少模組，請改用含 tomllib 的 Python 3.11 以上版本，否則無法建立合併複查材料 | `0.1.2` |
@@ -99,10 +99,10 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 
 | 想解決的問題 | Plugin | 類型 | 必要環境 | 版本 |
 |---|---|---|---|---|
-| 交付前按需啟動獨立探索式 QA，從真實使用角度驗收前端、後端或背景任務 | [`agent-qa`](/plugins/agent-qa/README.md) | Skill | 自備獨立驗收 agent 及授權的測試環境。畫面驗收另需 Node.js 20 以上、Playwright 與 `routed-judge`，缺少時請先備妥再驗，該部分列為未驗 | `0.1.2` |
+| 交付前按需啟動獨立探索式 QA，從真實使用角度驗收前端、後端或背景任務 | [`agent-qa`](/plugins/agent-qa/README.md) | Skill | 自備獨立驗收 agent 及授權的測試環境。畫面驗收另需 Node.js 20 以上、Playwright 與 `routed-judge`，缺少時請先備妥再驗，該部分列為未驗 | `0.1.3` |
 | 以行為契約形式管理與重跑既有 E2E 測試回歸，不綁死單一框架 | [`e2e-contract`](/plugins/e2e-contract/README.md) | Skill | 契約回歸需可測的應用程式。Playwright 路線需專案測試環境。TesterArmy 未接線時不可用，須自備服務與相容的 `e2e-tester-army` skill，不自動改選。依讀者的環境政策與資源限制選擇執行位置，實跑前確認測試目標、資料去向和操作授權。若有缺口，先說明補法並暫停，未經授權不外送資料 | `0.1.1` |
-| 對全 repo 做深度設計健檢、單模組隱含狀態機掃描與重複結構清查 | [`deep-check`](/plugins/deep-check/README.md) | Skill | 交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。突變測試另需專案適用的工具 | `0.1.2` |
-| 針對可量測單一指標（延遲、記憶體、準確率）跑多輪先預測再驗證的爬山調優 | [`hillclimb`](/plugins/hillclimb/README.md) | Skill | 無額外依賴 | `0.1.2` |
+| 對全 repo 做深度設計健檢、單模組隱含狀態機掃描與重複結構清查 | [`deep-check`](/plugins/deep-check/README.md) | Skill | 交付前的稽核需 `skill-verify-auditor`。若尚未配置，請參照本市集 library/agents/skill-verify-auditor.md 和所列 review-method 設定唯讀角色，缺少時稽核未完成。突變測試另需專案適用的工具 | `0.1.3` |
+| 針對可量測單一指標（延遲、記憶體、準確率）跑多輪先預測再驗證的爬山調優 | [`hillclimb`](/plugins/hillclimb/README.md) | Skill | 無額外依賴 | `0.1.3` |
 
 ### 推薦搭配指南（按情境自由組合）
 
@@ -249,5 +249,5 @@ claude plugin install worktree-remove-gate@claude-harness --scope user
 - [`README.md`](README.md)
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 - [`WIRING.md`](WIRING.md)
-- [`library/`](library/) — 881 個檔案；內含 `CLAUDE.md`、`agents/`、`cc-session-index/`、`cc-skill-doctor/`、`commands/`、`compact-guard/`、`config/`、`examples/`…（共 23 項）
+- [`library/`](library/) — 880 個檔案；內含 `CLAUDE.md`、`agents/`、`cc-session-index/`、`cc-skill-doctor/`、`commands/`、`compact-guard/`、`config/`、`examples/`…（共 23 項）
 - [`plugins/`](plugins/) — 264 個檔案；內含 `agent-qa/`、`align-intent/`、`always-on-size-gate/`、`api-error-auto-continue/`、`auto-choice/`、`brainstorm/`、`code-search-root-gate/`、`debugging/`…（共 36 項）

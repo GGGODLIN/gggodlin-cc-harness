@@ -205,7 +205,9 @@ class Watch(Base):
     self.hold(CLAUDE_CODE_SESSION_ID=self.session)
     row, = self.mine(g.scan())
     self.assertEqual(row["nth"], 2)
-    self.assertIn("第 2 次", self.hook(self.session))
+    text = self.hook(self.session)
+    self.assertIn("收到通知後同名程式再次達到提醒門檻", text)
+    self.assertIn("第 2 次", text)
 
   def test_second_runaway_before_the_notice_was_read_is_not_a_retry(self):
     """Two tests in one tool call: the agent has read nothing yet when the second one starts."""
@@ -215,7 +217,10 @@ class Watch(Base):
     self.hold(CLAUDE_CODE_SESSION_ID=self.session)
     row, = self.mine(g.scan())
     self.assertEqual(row["nth"], 1)
-    self.assertNotIn("又失控", self.hook(self.session))
+    text = self.hook(self.session)
+    self.assertIn(self.name, text)
+    self.assertNotIn("收到通知後同名程式再次達到提醒門檻", text)
+    self.assertNotIn("第 2 次", text)
 
   def test_three_at_once_are_one_notice_not_a_retry(self):
     for _ in range(3):
@@ -269,6 +274,18 @@ class Pressure(Base):
     self.table.return_value = rows
     self.pressure.return_value = pressure
     return self.guard.scan()
+
+  def test_bad_config_keeps_observing_consecutive_samples(self):
+    for raw in ("{", "[]", "null", '"kill"', "true", "42", '{"mode": ["kill"]}'):
+      with self.subTest(raw=raw):
+        self.guard = guard.Guard()
+        self.set_mode("observe")
+        self.scan(0)
+        (Path(_state) / "config.json").write_text(raw)
+        self.assertEqual(guard.mode(), "observe")
+        self.scan(1)
+        self.assertTrue(self.scan(2)[0]["would_kill"])
+        self.kill.assert_not_called()
 
   def test_escalation_does_not_wait_for_doubling_or_count_as_a_retry(self):
     first, = self.scan(0, "normal")
@@ -351,6 +368,52 @@ class Pressure(Base):
         self.kill.assert_called_once_with(self.p)
         self.kill.reset_mock()
 
+  def test_failed_group_decision_tracks_only_previously_recorded_candidates(self):
+    self.scan(0, "normal", sibling=-1)
+    self.scan(1, "normal", sibling=0)
+    first, = self.scan(2, sibling=1)
+    self.assertEqual([item["pid"] for item in first["found"]], [self.p.pid])
+    with patch.object(guard, "log", side_effect=OSError("decision")) as save, self.assertRaises(OSError):
+      self.scan(100, sibling=2)
+    failed = save.call_args.args[0]
+    self.assertEqual(failed["kind"], "decision")
+    self.assertEqual([item["pid"] for item in failed["found"]], [self.p.pid, self.sibling.pid])
+    self.table.return_value = {}
+    self.guard.scan()
+    self.assertEqual([(r["pid"], r["candidate_id"], r["alive"], r["peak_gib"]) for r in self.records("followup")],
+                     [(self.p.pid, first["ident"], False, (guard.LIMIT + 100) / guard.GB)])
+    self.kill.assert_not_called()
+
+  def test_unwritten_followup_peak_survives_a_drop_and_is_recorded_once(self):
+    self.scan(0, "normal")
+    self.scan(1, "normal")
+    first, = self.scan(2)
+    with patch.object(guard, "log", side_effect=OSError("followup")) as save, self.assertRaises(OSError):
+      self.scan(100, "normal")
+    self.assertEqual(save.call_args.args[0]["kind"], "followup")
+    self.scan(-1, "normal")
+    self.scan(-1, "normal")
+    self.table.return_value = {}
+    self.guard.scan()
+    self.assertEqual([(r["candidate_id"], r["alive"], r["peak_gib"]) for r in self.records("followup")],
+                     [(first["ident"], alive, (guard.LIMIT + 100) / guard.GB) for alive in (True, False)])
+    self.assertEqual(self.user.call_count, 2)
+
+  def test_another_groups_log_error_cannot_hide_a_rechecked_peak(self):
+    procs.args_env.side_effect = lambda pid: ([f"{pid}.py"], {"CLAUDE_CODE_SESSION_ID": self.session})
+    self.scan(-1, "normal", sibling=0)
+    self.scan(0, "normal", sibling=1)
+    first, = self.scan(1, sibling=2)
+    self.size.side_effect = [guard.LIMIT + n for n in (2, 3, 2, 100)]
+    with patch.object(guard, "log", side_effect=OSError("first decision")) as save, self.assertRaises(OSError):
+      self.guard.scan()
+    self.assertEqual(save.call_args.args[0]["name"], f"{self.p.pid}.py")
+    self.table.return_value = {}
+    self.guard.scan()
+    self.assertEqual([(r["pid"], r["candidate_id"], r["peak_gib"]) for r in self.records("followup")],
+                     [(self.sibling.pid, first["ident"], (guard.LIMIT + 100) / guard.GB)])
+    self.kill.assert_not_called()
+
   def test_candidate_followup_tracks_peak_below_threshold_and_pid_reuse(self):
     self.scan(0, "normal")
     self.scan(1, "warning")
@@ -395,6 +458,92 @@ class Pressure(Base):
     self.assertNotIn(f"SIGKILL：{self.sibling.pid}", text)
     self.assertIn("不要原樣重跑", text)
 
+  def grow_same_name_jobs(self):
+    jobs = {self.p.pid: "first", self.sibling.pid: "second"}
+    procs.args_env.side_effect = lambda pid: ([self.name, jobs[pid]], {"CLAUDE_CODE_SESSION_ID": self.session})
+    self.scan(0, sibling=0)
+    self.scan(1, sibling=1)
+    self.assertIn(f"指令：{self.name} first", self.hook(self.session))
+
+  def test_observation_shows_the_command_that_passed_recheck(self):
+    self.grow_same_name_jobs()
+    self.pressure.side_effect = ["critical", "normal", "critical"]
+    self.scan(2, sibling=2)
+    text = self.hook(self.session)
+    self.assertIn(f"候選 PID：{self.sibling.pid}。", text)
+    self.assertIn(f"指令：{self.name} second", text)
+    self.kill.assert_not_called()
+
+  def test_partial_signal_shows_the_command_that_received_the_signal(self):
+    self.set_mode("kill")
+    self.grow_same_name_jobs()
+    self.kill.side_effect = [False, True]
+    row, = self.scan(2, sibling=2)
+    self.assertEqual(row["killed_pids"], [self.sibling.pid])
+    text = self.hook(self.session)
+    self.assertIn(f"SIGKILL：{self.sibling.pid}。", text)
+    self.assertIn(f"指令：{self.name} second", text)
+
+  def test_failed_second_decision_does_not_consume_the_first_warning(self):
+    procs.args_env.side_effect = lambda pid: ([f"{pid}.py"], {"CLAUDE_CODE_SESSION_ID": self.session})
+    record = guard.log
+
+    def fail_second(row):
+      if row["kind"] == "decision" and row["name"] == f"{self.sibling.pid}.py":
+        raise OSError("second decision")
+      record(row)
+
+    with patch.object(guard, "log", fail_second), self.assertRaisesRegex(OSError, "second decision"):
+      self.scan(0, "normal", sibling=0)
+    self.assertEqual([r["name"] for r in self.records("decision")], [f"{self.p.pid}.py"])
+    self.user.assert_not_called()
+    self.assertEqual(self.hook(self.session), "")
+    self.scan(0, "normal", sibling=0)
+    text = self.hook(self.session)
+    for pid in (self.p.pid, self.sibling.pid):
+      self.assertEqual(text.count(f"指令：{pid}.py"), 1)
+    self.assertEqual(self.scan(0, "normal", sibling=0), [])
+    self.assertEqual(self.user.call_count, 2)
+
+  def test_history_error_does_not_drop_a_pending_emergency(self):
+    self.scan(-1, "normal", sibling=0)
+    self.scan(-1, "normal", sibling=1)
+    self.assertIn(f"PID {self.sibling.pid}）", self.hook(self.session))
+    conflict = guard.STATE / "recent.tmp"
+    conflict.mkdir()
+    with self.assertRaises(IsADirectoryError):
+      self.scan(0, sibling=2)
+    conflict.rmdir()
+    text = self.hook(self.session)
+    self.assertIn(f"PID {self.p.pid}）", text)
+    self.assertIn(f"候選 PID：{self.sibling.pid}。", text)
+    self.assertEqual([r["ident"] for r in self.records("delivery")], [r["ident"] for r in self.records("decision")])
+    self.assertEqual(self.scan(0, "normal", sibling=2), [])
+    self.assertEqual(self.user.call_count, 3)
+    self.kill.assert_not_called()
+
+  def test_failed_delivery_record_does_not_skip_or_replay_a_warning(self):
+    procs.args_env.side_effect = lambda pid: ([f"{pid}.py"], {"CLAUDE_CODE_SESSION_ID": self.session})
+    record = guard.log
+    failed = []
+
+    def fail_first_receipt(row):
+      if row["kind"] == "delivery" and not failed:
+        failed.append(row["ident"])
+        raise OSError("first receipt")
+      record(row)
+
+    with patch.object(guard, "log", fail_first_receipt), self.assertRaisesRegex(OSError, "first receipt"):
+      self.scan(0, "normal", sibling=0)
+    first, second = self.records("decision")
+    self.assertEqual(failed, [first["ident"]])
+    self.assertEqual([r["ident"] for r in self.records("delivery")], [second["ident"]])
+    text = self.hook(self.session)
+    for pid in (self.p.pid, self.sibling.pid):
+      self.assertEqual(text.count(f"指令：{pid}.py"), 1)
+    self.assertEqual(self.scan(0, "normal", sibling=0), [])
+    self.assertEqual(self.user.call_count, 2)
+
   def test_notification_errors_cannot_erase_or_delay_other_decisions(self):
     self.set_mode("kill")
     procs.args_env.side_effect = lambda pid: ([f"{pid}.py"], {"CLAUDE_CODE_SESSION_ID": self.session})
@@ -414,6 +563,57 @@ class Pressure(Base):
     for row in self.records("delivery")[-2:]:
       self.assertEqual((row["told"], row["user"]), ("error:RuntimeError", "error:RuntimeError"))
     self.assertEqual(len(self.guard.samples), 2)
+
+  def test_hook_cannot_consume_a_notice_while_it_is_being_written(self):
+    folder = guard.STATE / "notices" / self.session
+    write = Path.write_text
+    during = []
+
+    def pause(path, text):
+      if path.parent == folder:
+        write(path, text[:12])
+        during.append(self.hook(self.session))
+      return write(path, text)
+
+    with patch.object(Path, "write_text", pause):
+      row, = self.scan(0, "normal")
+    self.assertEqual(row["told"], "hook")
+    self.assertEqual(during, [""])
+    self.assertIn(f"指令：{self.name}", self.hook(self.session))
+    self.assertEqual(self.hook(self.session), "")
+    self.assertIn(f"指令：{self.name}", self.hook(self.session, "helper"))
+
+  def test_failed_write_leaves_no_partial_notice(self):
+    folder = guard.STATE / "notices" / self.session
+    write = Path.write_text
+
+    def interrupt(path, text):
+      if path.parent == folder:
+        write(path, text[:12])
+        raise OSError("interrupted notice")
+      return write(path, text)
+
+    with patch.object(Path, "write_text", interrupt):
+      row, = self.scan(0, "normal")
+    self.assertEqual(row["told"], "error:OSError")
+    self.assertEqual(self.hook(self.session), "")
+    self.assertEqual(list(folder.iterdir()), [])
+    self.scan(guard.LIMIT, "normal")
+    self.assertIn(f"指令：{self.name}", self.hook(self.session))
+
+  def test_same_name_jobs_notify_their_own_sessions_despite_a_user_channel_error(self):
+    other = str(uuid.uuid4())
+    sessions = {self.p.pid: self.session, self.sibling.pid: other}
+    procs.args_env.side_effect = lambda pid: ([self.name, str(pid)], {"CLAUDE_CODE_SESSION_ID": sessions[pid]})
+    self.user.side_effect = [RuntimeError("test delivery error"), "off"]
+    self.scan(0, sibling=0)
+    self.assertEqual([r["user"] for r in self.records("delivery")], ["error:RuntimeError", "off"])
+    for pid, session in sessions.items():
+      with self.subTest(pid=pid):
+        text = self.hook(session)
+        self.assertIn(f"指令：{self.name} {pid}", text)
+        self.assertEqual(text.count("指令："), 1)
+        self.assertEqual(self.hook(session), "")
 
   def test_sleep_between_sampling_and_recheck_blocks_a_signal(self):
     self.set_mode("kill")

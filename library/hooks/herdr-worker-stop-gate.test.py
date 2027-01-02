@@ -381,6 +381,37 @@ sys.exit(2)
     )
     self.assertEqual(json.loads(done_res.stdout)["decision"], "block")
 
+  def install_fake_ps(self, slow_calls):
+    """A `ps` that hangs for the first N calls, then answers with the wait's environment."""
+    count = self.root / "ps-calls"
+    fake = self.bin / "ps"
+    fake.write_text(
+      "#!/bin/bash\n"
+      f"echo \"$*\" >> '{count}'\n"
+      f"[ \"$(wc -l < '{count}')\" -le {slow_calls} ] && exec sleep 5\n"
+      "echo '81001 hc wait t201 --timeout 300 --json HC_TERMINAL_ID=t10 CLAUDE_CODE_SESSION_ID=sess-main-1'\n",
+      encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return count, {"PATH": f"{self.bin}:{os.environ['PATH']}", "HERDR_STOP_GATE_PS_EWW_FILE": ""}
+
+  def test_v2_one_slow_process_lookup_is_retried_instead_of_blocking(self):
+    self.write_terminals([self.v2_seat(addr="t201", status="working")])
+    count, env = self.install_fake_ps(slow_calls=1)
+    res = self.run_gate(ps_lines=["81001 hc wait t201 --timeout 300 --json"], extra_env=env)
+    self.assertEqual((res.returncode, res.stdout.strip()), (0, ""))
+    calls = count.read_text().splitlines()
+    self.assertEqual(len(calls), 2)
+    self.assertTrue(calls[0].startswith("-xEww "), "`ps eww -p` 在 macOS 慢十幾倍，不要改回去")
+
+  def test_v2_lookup_that_never_answers_still_blocks(self):
+    self.write_terminals([self.v2_seat(addr="t201", status="working")])
+    count, env = self.install_fake_ps(slow_calls=9)
+    res = self.run_gate(ps_lines=["81001 hc wait t201 --timeout 300 --json"], extra_env=env)
+    self.assertEqual(json.loads(res.stdout)["decision"], "block")
+    self.assertEqual(len(count.read_text().splitlines()), 2)
+    self.assertIs(self.last_audit_row()["diag"]["eww_ok"], False)
+
   def last_audit_row(self):
     return json.loads(self.audit_log.read_text(encoding="utf-8").splitlines()[-1])
 

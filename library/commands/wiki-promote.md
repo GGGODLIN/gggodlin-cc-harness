@@ -40,7 +40,7 @@ cat "$MEMORY_DIR"/MEMORY.md    # 看 standalone reference / project
 | **未重複** | `~/.claude/wiki/` 內沒對應 entity，或現有 entity 嚴重 stale 該 refresh |
 
 **自動跳過**：
-- `feedback_*` / `user_*` memory — 本質私人，永不入 wiki
+- 純個人資料、帳號／私人行程或只適用本人的偏好（不論檔名前綴）— 跳過；`feedback_*`／`user_*` 內可去識別化的通用工程經驗與方法論仍可列候選，經 Step 3 sanitize 後一律送 Step 4 使用者確認再寫入
 - 含個人帳號 / 內部路徑 / 機器名而**未 sanitize** 的內容
 - 含 active project 內部 state 的 `project_*` — 等 project 結案後才考慮
 - Stale 內容（已過時 / 自標 superseded）

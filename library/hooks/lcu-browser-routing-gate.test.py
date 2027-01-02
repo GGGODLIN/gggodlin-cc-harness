@@ -65,6 +65,12 @@ class LcuBrowserRoutingGateTest(unittest.TestCase):
       ('tab-get-state', 'nodeRepl.write(await civ.getState());'),
       ('cua-list-tabs', 'const tabs = await cua.listTabs();'),
       ('browser-list-tabs', 'const tabs = await browser.listTabs();'),
+      ('list-tabs-prints-everything', 'await cua.listTabs({ browser: "2" });'),
+      ('list-tabs-quiet-but-unfiltered', 'const t = await cua.listTabs({ browser: "2", emit: false }); nodeRepl.write(t);'),
+      ('list-tabs-filtered-but-printed', '(await cua.listTabs({ browser: "2" })).filter(t => /x/.test(t.url));'),
+      ('one-quiet-one-loud', 'const a = (await cua.listTabs({ emit: false })).find(t => t.id === "1"); await cua.listTabs();'),
+      ('variable-merely-named-playwright', 'const playwright = tab; await playwright.waitForLoadState({ state: "load" });'),
+      ('alias-of-other-object', 'const pw = tab.dev; await pw.waitForLoadState({ state: "load" });'),
       ('tab-snapshot', 'const snap = await tab.snapshot();'),
       ('locator-input-value', 'const val = await tab.playwright.locator("input").inputValue();'),
       ('locator-all-inner-texts', 'const texts = await tab.playwright.locator("a").allInnerTexts();'),
@@ -88,6 +94,10 @@ class LcuBrowserRoutingGateTest(unittest.TestCase):
         if label in ('playwright-evaluate', 'tab-evaluate'):
           self.assertIn('本機政策禁止呼叫 `.playwright.evaluate`／`evaluate`', data['permissionDecisionReason'])
           self.assertNotIn('LCU Tab 不提供 `.playwright.evaluate`', data['permissionDecisionReason'])
+        if 'list-tabs' in label:
+          self.assertIn('emit: false', data['permissionDecisionReason'])
+        if label == 'bare-numeric-get-tab':
+          self.assertIn('字串', data['permissionDecisionReason'])
         if label == 'cua-get-state':
           self.assertIn('cua.getTab({ url })', data['permissionDecisionReason'])
 
@@ -101,6 +111,11 @@ class LcuBrowserRoutingGateTest(unittest.TestCase):
       ('create-browser-tab-chrome-string', 'let tab = await cua.createBrowserTab("chrome", "https://example.com", { sessionName: "🔎 Task" });'),
       ('create-browser-tab-iab-string', 'let tab = await cua.createBrowserTab("iab", "https://example.com", { visible: true });'),
       ('get-tab-by-url', 'let tab = await cua.getTab({ url });'),
+      ('get-tab-by-string-id', 'let tab = await cua.getTab("227235398", { browser: "3" });'),
+      # LCU's own docs (read 2026-12-31) list these three; earlier versions of the gate said they did not exist.
+      ('playwright-wait-for-load-state', 'await tab.playwright.waitForLoadState({ state: "networkidle", timeout: 15000 }).catch(() => {});'),
+      ('playwright-alias-wait-for-event', 'const pw = tab.playwright; let wf = pw.waitForEvent("filechooser", { timeout: 10000 });'),
+      ('list-tabs-quiet-and-filtered', 'const L = await cua.listTabs({browser:"3", emit:false}); nodeRepl.write(JSON.stringify(L.filter(t=>/example/.test(t.url||""))));'),
       ('mark-handoff-tab', 'await tab.markHandoff();\nawait tab.getAXState();'),
       ('cua-snapshot-boundary', 'const snap = await cua.snapshot();'),
       ('cua-wait-boundary', 'await cua.wait(500);'),

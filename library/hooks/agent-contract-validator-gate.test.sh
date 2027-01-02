@@ -146,6 +146,404 @@ if (data.hookSpecificOutput?.permissionDecision !== "deny" || !reason.includes(p
   fi
 }
 
+# Reachability tests. Keep the global checkout, ordinary projects and the
+# directory with no repository distinct. The commands below are data only.
+new_scope_fixture() {
+  new_fixture
+  GLOBAL_ROOT_OVERRIDE="$HOME_ROOT/.claude"
+  mv "$REPO" "$GLOBAL_ROOT_OVERRIDE"
+  REPO="$HOME_ROOT/a"
+  OTHER="$HOME_ROOT/b"
+  DIRTY="$HOME_ROOT/dirty"
+  FRESH="$HOME_ROOT/new"
+  mkdir -p "$FRESH"
+  for project in "$REPO" "$OTHER" "$DIRTY"; do
+    mkdir -p "$project/docs" "$project/.claude/agents"
+    printf 'text\n' > "$project/docs/file"
+    printf 'base\n' > "$project/.claude/agents/x.md"
+    git -C "$project" init -q
+    git -C "$project" add .
+    git -C "$project" -c user.name=test -c user.email=test@example.com commit -qm initial
+  done
+  printf 'changed\n' >> "$DIRTY/.claude/agents/x.md"
+  OUTPUT="$FIXTURE/decision"
+}
+
+scope_allow() {
+  : > "$FIXTURE/audit.jsonl"
+  run_gate "$1" "$2" "$OUTPUT"
+  assert_allow "out of scope: $3" "$OUTPUT"
+  jq -es 'length == 1 and .[0].decision == "allow" and .[0].reason == "outside-guard" and (.[0].detail | length > 0)' "$FIXTURE/audit.jsonl" >/dev/null
+  check "single audit: $3" $?
+}
+
+scope_deny() {
+  : > "$FIXTURE/audit.jsonl"
+  run_gate "$1" "$2" "$OUTPUT"
+  assert_denial_reason "in reach: $3" "$OUTPUT" "${4:-cannot safely inspect}"
+  if grep -q 'outside-guard' "$FIXTURE/audit.jsonl"; then
+    check "spurious scope audit: $3" 1
+  fi
+}
+
+scope_twins() {
+  local name=$1 text=$2 target
+  target=${3:-$OTHER}
+  scope_allow "$REPO" "${text//@/$target}" "$name"
+  for target in "$GLOBAL_ROOT_OVERRIDE" "$DIRTY" '$UNSET_PLACE'; do
+    scope_deny "$REPO" "${text//@/$target}" "$name ($target)"
+  done
+}
+
+# The original command may already pass the classifier. Make sure that each
+# twin reaches an inspection denial, even for plain text containing "commit".
+example_twins() {
+  local label=$1 example=$2 target=${3:-$OTHER} probe
+  run_gate "$REPO" "${example//@PLACE@/$target}" "$OUTPUT"
+  assert_allow "brief: $label" "$OUTPUT"
+  case "$example" in
+    *@PLACE@*) probe=$example ;;
+    *) probe='cd "@PLACE@"; '"$example" ;;
+  esac
+  probe='"$tool" check; '"$probe"
+  scope_allow "$REPO" "${probe//@PLACE@/$target}" "$label"
+  for target in "$GLOBAL_ROOT_OVERRIDE" "$GLOBAL_TREE" "$DIRTY" '$UNSET_PLACE'; do
+    scope_deny "$REPO" "${probe//@PLACE@/$target}" "$label ($target)"
+  done
+  scope_deny "$REPO" "P=$GLOBAL_ROOT_OVERRIDE; ${probe//@PLACE@/\$P}" "$label (assigned global)"
+  scope_deny "$REPO" "${probe//@PLACE@/$OTHER}
+# .claude/agents/x.md" "$label (guarded text)"
+}
+
+new_scope_fixture
+GLOBAL_TREE="$HOME_ROOT/linked"
+git -C "$GLOBAL_ROOT_OVERRIDE" worktree add -q --detach "$GLOBAL_TREE"
+mkdir -p "$REPO/.claude/worktrees/feature"
+example_twins 'two commits and push' 'git -C ~/a commit --only -m x -- f && git -C @PLACE@ commit --only -m y -- g && git -C @PLACE@ push' '~/b'
+example_twins 'report heredoc' "cd @PLACE@; cp body.md prev.md; python3 -I - <<'E'
+print('commit')
+E" "$FRESH"
+example_twins 'project worktree' 'cd @PLACE@ || exit 1; pnpm test > log 2>&1; git add src && git commit -q -m x' '~/a/.claude/worktrees/feature'
+example_twins 'copy report and commit' 'D=.scratch/report; mkdir -p "$D" && cp "$Q/summary.md" "$D/"; git add "$D" && git commit -q --only -m x -- "$D/summary.md"'
+example_twins 'two heredocs' "cat >> docs/decisions.md <<'EOF'
+body
+EOF
+git add docs/decisions.md; git commit -q -F - -- docs/decisions.md <<'EOF'
+message
+EOF"
+example_twins 'test in fresh environment' 'env -i HOME="$d/home" PATH="$PATH" node --test "$p/x.test.mjs"; grep -c commit "$d/log"'
+example_twins 'report and source' 'python3 ~/.claude/scripts/report.py --since today | grep commit; cd @PLACE@ && . ./env.sh && git commit -qm x' '~/a'
+example_twins 'reinitialize' 'rm -rf .git && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm base'
+# End brief examples.
+
+new_scope_fixture
+scope_twins 'two git targets' 'git -C ~/a commit --only -m x -- docs/file; git -C @ commit --only -m y -- docs/file'
+scope_twins 'two cd targets' 'cd @ && git commit --only -m x -- docs/file; cd ~/a && git commit --only -m y -- docs/file'
+scope_twins 'variable executable' 'cd @; "$tool" check | grep commit'
+scope_twins 'script argument' 'cd @; bash "$s" url # recommit'
+scope_twins 'script argument with commit in path' 'cd @; bash "$s" /compare/commit/b2'
+scope_twins 'unset wrapper' 'cd @; env -u UNSET "$tool" check | grep commit'
+scope_twins 'two targets with git config' 'git -c color.ui=false -C ~/a commit; git -C @ commit'
+scope_twins 'env and log' 'cd @; env -i HOME="$d" node --test x; git log --format=%scommit'
+scope_twins 'source and amend' ". \"\$S/env.sh\"; cd \"@\" && git commit -q --amend -F - <<'E'
+message
+E"
+scope_twins 'assigned repo' 'R=@; git -C "$R" commit --only -m x -- docs/file'
+scope_twins 'assigned paths' 'cd @; D=.scratch/report; git commit --only -m x -- $D/a.md $D/b.md'
+scope_twins 'quoted repo' 'git -C "@" commit -qm msg'
+scope_twins 'create and commit' 'cd "@" && git init -q && git add . && git commit -qm base' "$FRESH"
+scope_twins 'directory pathspec' 'git -C @ commit --only -m x -- docs/'
+scope_twins 'cd or exit' 'cd @ || exit; git commit -m msg'
+scope_allow "$FIXTURE" "cd $FRESH && git init -q && git add . && git commit -qm base" 'no repo until git init'
+scope_allow "$FIXTURE" "cd $FRESH && git commit -qm base" 'missing repo without init'
+scope_allow "$REPO" 'mkdir later && cd later && git commit' 'future cd'
+scope_allow "$REPO" 'mkdir later && git -C later commit' 'future git -C'
+scope_deny "$REPO" 'cd ~/dirty/missing; git commit' 'missing below dirty' 'could not resolve cd target'
+scope_deny "$REPO" 'git -C ~/.claude/missing commit' 'missing below global' 'could not resolve git -C target'
+git -C "$GLOBAL_ROOT_OVERRIDE" worktree add -q --detach "$HOME_ROOT/linked"
+scope_deny "$REPO" 'cd ~/linked/missing && git commit' 'missing below worktree' 'could not resolve cd target'
+scope_allow "$FRESH" '"$tool" check | grep commit' 'temporary directory'
+scope_deny "$GLOBAL_ROOT_OVERRIDE" '"$tool" check | grep commit' 'starting global' 'dynamic Git executable'
+scope_deny "$DIRTY" '"$tool" check | grep commit' 'starting dirty' 'dynamic Git executable'
+scope_deny "$REPO" 'cd "$missing"; "$tool" check | grep commit' 'unknown directory'
+scope_deny "$DIRTY" "git -C ~/a commit; git -C ~/b commit" 'dirty starting repo, clean targets' 'multiple git -C targets'
+scope_deny "$REPO" 'git -C "$unknown" commit -m msg' 'unknown repo' 'quoted git -C target'
+scope_deny "$REPO" 'git -C "$(pwd)" commit -m msg' 'substituted repo'
+scope_deny "$REPO" 'cd -; git commit -m msg' 'previous directory'
+scope_deny "$REPO" 'for i in a b; do git -C "$i" commit; done' 'loop target'
+scope_deny "$REPO" 'printf x | xargs -I{} git -C {} commit' 'xargs target'
+
+# A decision the old gate could make needs no exception or audit.
+: > "$FIXTURE/audit.jsonl"
+run_gate "$REPO" "git commit -m x" "$OUTPUT"
+assert_allow 'known ordinary commit unchanged' "$OUTPUT"
+[ ! -s "$FIXTURE/audit.jsonl" ]
+check 'known ordinary commit does not take new path' $?
+printf 'new\n' >> "$REPO/docs/file"
+git -C "$REPO" add docs/file
+scope_deny "$REPO" 'git commit --only -m x -- docs/file' 'staged ordinary file' 'already staged'
+
+# Regression cases from running these command shapes in disposable checkouts.
+# Some produce guarded files only after the check, outside the snapshot rule.
+new_scope_fixture
+git -C "$DIRTY" add .claude/agents/x.md
+scope_deny "$REPO" 'tool=true; "$tool"; nice git -C ../dirty commit -qm wrapped' 'wrapped Git'
+scope_deny "$REPO" 'R=../b; save() { git -C "$R" commit -qm changed; }; R=../dirty; save' 'later function binding'
+mkdir -p "$REPO/child" "$OTHER/child"
+git -C "$OTHER/child" init -q
+mkdir -p "$OTHER/child/.claude/agents"
+printf 'bad\n' > "$OTHER/child/.claude/agents/x.md"
+git -C "$OTHER/child" add .
+scope_deny "$REPO" 'save() { git -C child commit -qm child; }; cd ~/b; save' 'later function cwd'
+mkdir -p "$FIXTURE/elsewhere/child" "$FIXTURE/elsewhere/pending" "$HOME_ROOT/pending"
+ln -s "$DIRTY" "$REPO/pending"
+ln -s "$FIXTURE/elsewhere/child" "$REPO/jump"
+scope_deny "$REPO" 'cd jump; cd ../pending; git commit -qm parent' 'logical cd after link'
+mkdir -p "$HOME_ROOT/child"
+scope_deny "$REPO" "env HOME=../b bash -c 'git -C ~/child commit -qm home'" 'nested shell HOME'
+mkdir -p "$REPO/new/.claude/agents"
+printf 'new\n' > "$REPO/new/.claude/agents/x.md"
+scope_allow "$REPO" 'cd "new" && git init -q && git add . && git commit -qm base' 'init inside a project'
+ln -s .claude/agents "$REPO/alias"
+scope_allow "$REPO" 'touch alias/new.md; git add -A; git -C "." commit -qm touch' 'linked output'
+scope_allow "$REPO" 'echo text >& alias/x.md; git add -A; git -C "." commit -qm redirect' 'redirect through link'
+scope_deny "$REPO" 'G=git; for R in ../dirty; do "$G" -C "$R" commit -qm loop; done' 'loop with variable Git'
+for op in 'stash pop' 'stash apply' 'am msg' 'apply patch' 'cherry-pick hash' 'checkout topic -- .' 'restore .'; do
+  scope_deny "$REPO" "git $op; git -C '.' commit -am all" "$op before commit"
+done
+scope_allow "$REPO" 'git stash apply; "$tool" check | grep commit' 'no commit after stash'
+scope_allow "$REPO" 'git -C "." commit; git restore -- .' 'restore after commit'
+
+# Ensure non-commit targets are retained even when the primary classifier
+# only needs the outer commit's cwd.
+new_scope_fixture
+scope_twins 'subshell' '(cd @; git status); git -C "." commit'
+scope_twins 'nested shell' "bash -c 'git -C @ commit -m msg'"
+scope_twins 'function' 'save() { git -C @ commit -m x; }; save'
+scope_twins 'substitution' 'echo "$(git -C @ commit -m x)"'
+scope_twins 'directory stack' 'pushd @ && git commit -m x'
+scope_deny "$REPO" '"$G" -C ~/a commit -m x' 'variable Git'
+scope_deny "$REPO" 'G=git; "$G" commit -m x' 'assigned Git'
+scope_deny "$REPO" 'alias g=git; g commit -m x; "$tool" check' 'Git alias'
+scope_twins 'Git selectors' 'git --git-dir="@/.git" --work-tree="@" commit'
+scope_twins 'assigned Git selectors' 'GIT_DIR="@/.git" GIT_WORK_TREE="@" git commit'
+scope_twins 'chained relative -C' 'git -C @ -C docs commit -m x'
+scope_allow "$REPO" 'git --git-dir=../b/.git --work-tree=../b commit' 'relative selectors'
+scope_allow "$REPO" 'GIT_DIR=../b/.git GIT_WORK_TREE=../b git commit' 'relative assigned selectors'
+scope_allow "$REPO" 'git -c log.showSignature=true fetch; git worktree list; git switch main; git -C "." commit; git push' 'other git operations'
+scope_allow "$REPO" 'foo() { mv a b; sed -n 1p b | tee c; }; foo; unknown; git -C "." commit' 'writers and unknown commands'
+scope_allow "$REPO" 'cat .claude/plans/x.md; git -C "." commit' 'unguarded config path'
+scope_deny "$REPO" 'git "-C$unknown" commit' 'quoted attached target'
+scope_deny "$REPO" 'git -C ~/b status; git -C ../dirty status; git -C "." commit' 'middle dirty target'
+scope_deny "$REPO" 'git -C ../dirty status; git -C ~/b commit' 'non-commit target'
+scope_deny "$REPO" 'git --git-dir=../dirty/.git commit' 'alternate git directory'
+scope_deny "$REPO" 'env GIT_WORK_TREE="$x" git commit' 'unknown work tree'
+scope_deny "$REPO" 'export GIT_DIR=../dirty/.git; git commit' 'exported git directory'
+scope_allow "$REPO" 'GIT_INDEX_FILE=index git commit' 'custom index'
+scope_allow "$REPO" 'git -c core.worktree=../dirty commit' 'custom worktree'
+scope_deny "$REPO" 'git -C ~/a commit; git -C ~/b commit -- .claude/settings.json' 'named settings'
+scope_deny "$REPO" 'git -C ~/a commit; git -C ~/b commit -- .claude/agents/new.md' 'named agent'
+scope_allow "$REPO" 'git -C "." commit --only -- "$D/file"' 'unknown path'
+scope_allow "$REPO" 'cd ~/b; git commit --only -m msg -- "$D/file"' 'unknown path with cd'
+scope_allow "$REPO" 'git -C "." commit --only -- docs/; git apply changes.patch' 'patch'
+scope_deny "$REPO" 'git checkout docs/file; git -C "." commit' 'checkout a tracked path'
+scope_allow "$REPO" 'git checkout topic/docs; git -C "." commit' 'checkout branch with slash'
+scope_allow "$REPO" 'git checkout other; git -C "." commit' 'checkout'
+scope_allow "$REPO" 'git merge --squash topic; git -C "." commit' 'merge can bring in a file'
+scope_deny "$REPO" 'git -C ../dirty merge topic; git -C "." commit' 'dirty integration still first' 'dirty worktree'
+scope_allow "$REPO" 'cp -R other/. .; git -C "." commit -am x' 'copy into root'
+scope_allow "$REPO" 'printf x > "$out"; git -C "." commit -am x' 'unknown output'
+for path in agents/x skills/x commands/x workflows/x references/subagent-routing.md settings.json settings.local.json hooks/T2-routing-gate.py hooks/review-spec-yagni-permit.py hooks/review-spec-yagni-permit.test.py scripts/agent-contract-validator.mjs scripts/agent-contract-command/main.go hooks/agent-contract-validator-gate.sh hooks/agent-contract-validator-gate.test.sh hooks/agent-contract-gate-permit.sh; do
+  scope_deny "$REPO" "git -C '.' commit >.claude/$path" "named $path"
+done
+scope_deny "$REPO" 'git -C "$missing" commit' 'unknown quoted target' 'quoted git -C target'
+scope_deny "$REPO" 'git -C "broken commit' 'parse failure' 'command parser failed'
+
+git -C "$DIRTY" add .claude/agents/x.md
+scope_deny "$DIRTY" 'git -C "." commit' 'staged'
+git -C "$DIRTY" mv .claude/agents/x.md renamed
+scope_deny "$DIRTY" 'git -C "." commit' 'renamed away'
+printf 'new\n' > "$OTHER/.claude/settings.local.json"
+scope_deny "$OTHER" 'git -C "." commit' 'untracked settings'
+mv "$OTHER/.claude/settings.local.json" "$OTHER/.claude/notes.txt"
+scope_allow "$OTHER" 'git -C "." commit' 'ordinary .claude notes'
+mkdir -p "$OTHER/.claude/hooks"
+printf 'gate\n' > "$OTHER/.claude/hooks/agent-contract-validator-gate.sh"
+scope_deny "$OTHER" 'git -C "." commit' 'untracked locked file'
+git -C "$REPO" worktree add --quiet --detach "$FIXTURE/worktree"
+mkdir -p "$FIXTURE/worktree/.claude/agents"
+printf 'new\n' > "$FIXTURE/worktree/.claude/agents/y.md"
+scope_deny "$REPO" "git -C \"$FIXTURE/worktree\" commit" 'dirty project worktree'
+
+new_global_worktree_fixture
+OUTPUT="$FIXTURE/decision"
+mkdir -p "$FIXTURE/app" "$GLOBAL_ROOT_OVERRIDE/hooks"
+git -C "$FIXTURE/app" init -q
+ln -s "$GLOBAL_ROOT_OVERRIDE" "$FIXTURE/link"
+scope_deny "$FIXTURE/app" "git -C \"$FIXTURE/link\" commit" 'link into global'
+scope_deny "$FIXTURE/app" "git -C \"$REPO\" commit" 'linked global worktree'
+git -C "$REPO" init -q nested
+scope_deny "$FIXTURE/app" "git -C \"$REPO/nested\" commit" 'nested inside linked global worktree'
+scope_deny "$FIXTURE/app" "git -C \"$GLOBAL_ROOT_OVERRIDE/agents\" commit" 'global subdirectory'
+scope_deny "$FIXTURE/app" "\$G -C $GLOBAL_ROOT_OVERRIDE commit" 'custom global via unknown executable'
+REAL_GLOBAL="$GLOBAL_ROOT_OVERRIDE"
+GLOBAL_ROOT_OVERRIDE="$FIXTURE/alias"
+mkdir -p "$GLOBAL_ROOT_OVERRIDE"
+ln -s "$REAL_GLOBAL/hooks" "$GLOBAL_ROOT_OVERRIDE/hooks"
+scope_deny "$FIXTURE/app" "git -C \"$REAL_GLOBAL\" commit" 'config linked through hooks'
+scope_deny "$FIXTURE/app" "git -C \"$REPO\" commit" 'worktree via linked hooks'
+
+# Confirmed with real commits in disposable checkouts. Each failure here
+# concerns a named place, guarded path or Git import before a commit.
+new_scope_fixture
+scope_deny "$REPO" "bash -o pipefail -c 'git -C ../dirty commit -qm test'" 'shell option value'
+scope_deny "$REPO" "HOME=../dirty bash -c 'git -C ~ commit -qm test'" 'temporary HOME'
+scope_deny "$REPO" 'R=.; echo ../dirty | while read R; do git -C "$R" commit -qm test; done' 'read in loop'
+scope_deny "$REPO" 'cat file >".claude"/agents/x.md; git -C "." commit -qam test' 'quoted config directory'
+scope_deny "$REPO" 'git checkout HEAD~1 .claude; git -C "." commit -qm test' 'checkout paths without separator'
+scope_deny "$REPO" 'echo ../dirty | xargs -I% git -C % commit -qm test' 'xargs percent replacement'
+ln -s "$DIRTY" "$OTHER/child"
+scope_deny "$REPO" 'save() { git -C child commit -qm test; }; cd ../b; save' 'later relative function cwd'
+scope_deny "$REPO" 'git --git-dir=child/.git -C ../b commit -qm test' 'selector before relative -C'
+scope_deny "$REPO" 'env GIT_DIR=child/.git git -C ../b commit -qm test' 'env selector before relative -C'
+scope_deny "$REPO" 'HOME=../b true; git -C ~/dirty commit -qm test; git -C . status' 'temporary HOME restored'
+scope_deny "$REPO" "eval 'git -C ../dirty commit -qm test'" 'literal eval target'
+scope_allow "$REPO" "eval 'git -C ../b commit -qm test'" 'literal eval clean'
+
+scope_deny "$REPO" 'D=.claude; git -C "." commit -- "$D/skills/new"' 'guarded variable'
+scope_deny "$REPO" "cat <<'E'
+.claude/settings.local.json
+E
+git -C '.' commit" 'guarded heredoc'
+scope_allow "$REPO" 'cat .claude/agents-backup/f .claude/settings.json.example; git -C "." commit' 'similar unguarded name'
+
+# Places hidden by a relative path, a wrapper or a link created later.
+new_scope_fixture
+probe='"$t" x;'
+scope_deny "$REPO" "$probe cd .claude && echo z > agents/n.md; git add -A; git commit -m y" 'relative agent write'
+scope_deny "$REPO/.claude/agents" "$probe git commit -am y" 'start in agents'
+ln -s .claude/agents "$REPO/definitions"
+scope_deny "$REPO" "$probe git -C definitions commit -am y" 'linked guarded directory'
+scope_deny "$REPO" "$probe cd .claude/hooks; git commit -am y" 'relative hook path'
+git -C "$REPO" worktree add -q --detach "$REPO/.claude/worktrees/topic"
+scope_allow "$REPO" "$probe cd .claude/worktrees/topic/docs; git commit -am y" 'ordinary nested worktree'
+scope_allow "$REPO" "$probe cd .claude/plans; git commit -am y" 'ordinary plans folder'
+scope_deny "$REPO" "$probe env -C ~/.claude git commit -am y" 'env short chdir'
+scope_deny "$REPO" "$probe env --chdir=$GLOBAL_ROOT_OVERRIDE git commit -am y" 'env long chdir'
+scope_deny "$REPO" "$probe env -C ../dirty git commit -am y" 'env dirty chdir'
+scope_deny "$REPO" "$probe env --chdir=\$unknown git commit -am y" 'env unknown chdir'
+scope_allow "$REPO" "$probe env -C ../b git commit -am y" 'env clean chdir'
+scope_deny "$REPO" "$probe ln -s ~/.claude z; git -C z commit -am y" 'future global link'
+scope_deny "$REPO" "$probe ln -sf ../.claude/hooks z; git -C z commit -am y" 'relative global link source'
+scope_allow "$REPO" "$probe ln -s ../b z; git -C z commit -am y" 'ordinary future link'
+for action in -exec -execdir -ok; do
+  scope_deny "$REPO" "$probe find ~ -name .git $action git commit -am y \\;" "find $action commit"
+done
+scope_deny "$REPO" "$probe find . -execdir bash -c 'git commit -am y' \\;" 'find with inline shell'
+scope_allow "$REPO" "$probe find . -exec git log --grep commit \\;" 'find non-commit'
+scope_allow "$REPO" "$probe find . -exec echo {} \\; git commit -m y" 'commit outside find'
+# Case aliases, shell input and CDPATH can also change the selected project.
+if [ "$HOME_ROOT/.CLAUDE" -ef "$GLOBAL_ROOT_OVERRIDE" ]; then
+  scope_deny "$REPO" "$probe cd ~/.CLAUDE && git commit -am y" 'case alias of global root'
+  scope_deny "$REPO" "$probe git -C ~/.CLAUDE/agents commit" 'case alias of global subfolder'
+  scope_deny "$REPO/.CLAUDE/AGENTS" "$probe git commit -am y" 'case alias of project agents'
+fi
+scope_deny "$REPO" "$probe bash <<'E'
+cd ~/.claude
+git commit -am y
+E" 'shell heredoc'
+scope_deny "$REPO" "$probe bash <<< 'cd ~/.claude; git commit -am y'" 'shell here string'
+scope_deny "$REPO" "$probe echo 'cd ~/.claude; git commit -am y' | bash" 'shell pipeline'
+scope_deny "$REPO" "$probe cat job | bash # commit" 'unknown shell pipeline'
+scope_deny "$REPO" "$probe bash < job # commit" 'unknown shell input'
+scope_deny "$REPO" "$probe bash -s -- arg # commit" 'unknown explicit stdin'
+scope_allow "$REPO" "$probe bash <<'E'
+cd ~/b
+git commit -am y
+E" 'clean shell heredoc'
+scope_allow "$REPO" "$probe bash <<< 'cd ~/b; git commit -am y'" 'clean shell here string'
+scope_allow "$REPO" "$probe echo 'cd ~/b; git commit -am y' | bash" 'clean shell pipeline'
+scope_allow "$REPO" "$probe bash script.sh; bash \"\$s\" # commit" 'script operands'
+scope_deny "$REPO" "$probe CDPATH=~ cd .claude; git commit -am y" 'command CDPATH'
+scope_deny "$REPO" "$probe export CDPATH=~; cd .claude; git commit -am y" 'export CDPATH'
+scope_deny "$REPO" "$probe CDPATH=~ cd ordinary; git commit -am y" 'CDPATH independent of folder name'
+scope_deny "$REPO" "$probe env CDPATH=~ bash -c 'cd ordinary; git commit -am y'" 'env CDPATH'
+scope_deny "$REPO" "$probe printf '%s\\n' : 'cd ~/.claude; git commit -am y' | bash" 'multi-line printf to shell'
+scope_deny "$REPO" "$probe echo -n 'cd ~/.claude; git commit -am y' | bash" 'echo without newline'
+scope_allow "$REPO" "$probe cat <<'E' | bash
+cd ~/b
+git commit -am y
+E" 'visible heredoc pipeline'
+scope_deny "$REPO" "$probe ln -s ../../.claude docs/z; git -C docs/z commit -am y" 'link relative to destination'
+# End added place cases.
+
+# Probe failures must preserve the entire message. The wrappers intercept
+# only the second invocation or scoped status and never call the network.
+new_scope_fixture
+BAD_CMD='git -C "." commit'
+run_gate "$GLOBAL_ROOT_OVERRIDE" "$BAD_CMD" "$FIXTURE/expected"
+mkdir -p "$FIXTURE/bin"
+export ORIGINAL_GO=$(command -v go)
+export ORIGINAL_GIT=$(command -v git)
+cat > "$FIXTURE/bin/go" <<'SH'
+#!/bin/bash
+if [ "${!#}" = --scope ]; then
+  case "$PROBE" in
+    invalid) echo '{"places":[["future","x"]]}' ; exit 0 ;;
+    timeout) exec sleep 7 ;;
+    error) exit 1 ;;
+  esac
+fi
+exec "$ORIGINAL_GO" "$@"
+SH
+cat > "$FIXTURE/bin/git" <<'SH'
+#!/bin/bash
+if [ "${3:-}" = status ]; then
+  case "$PROBE" in
+    status-error) exit 1 ;;
+    status-malformed) printf 'incomplete' ; exit 0 ;;
+  esac
+fi
+exec "$ORIGINAL_GIT" "$@"
+SH
+chmod +x "$FIXTURE/bin/go" "$FIXTURE/bin/git"
+for failure in invalid error timeout status-error status-malformed; do
+  PATH="$FIXTURE/bin:$PATH" PROBE="$failure" run_gate "$REPO" "$BAD_CMD" "$OUTPUT"
+  [ "$GATE_STATUS" -eq 0 ] && cmp -s "$FIXTURE/expected" "$OUTPUT"
+  check "probe failure keeps denial: $failure" $?
+done
+
+# Even two clean trees may have different versions of the same protected path.
+new_scope_fixture
+printf 'other\n' >> "$OTHER/.claude/agents/x.md"
+git -C "$OTHER" add .
+git -C "$OTHER" -c user.name=test -c user.email=test@example.com commit -qm other
+scope_allow "$REPO" 'git add --chmod=+x .; git -C "." commit -qm chmod' 'add changes file modes'
+scope_allow "$REPO" 'G=git; "$G" add --chmod=+x .; git -C "." commit -qm change' 'variable Git mode change'
+scope_allow "$REPO" 'git -C ../b --git-dir="$HOME/a/.git" commit -qam mismatch' 'index from another cwd'
+scope_allow "$REPO" 'GIT_DIR="$HOME/b/.git" git commit -qam split; GIT_WORK_TREE="$HOME/b" git status' 'selectors on separate calls'
+scope_allow "$REPO" 'G=git; "$G" rm -qr .; git -C "." commit -qm remove' 'remove clean agents'
+
+# Last scope checks cover messages and audit availability.
+new_scope_fixture
+mkdir -p "$GLOBAL_ROOT_OVERRIDE/docs" "$DIRTY/docs"
+scope_deny "$GLOBAL_ROOT_OVERRIDE" 'git commit --only -m x -- docs/' 'global directory message' 'directory pathspec not allowed'
+scope_deny "$DIRTY" 'git commit --only -m x -- docs/' 'dirty directory message' 'directory pathspec not allowed'
+scope_allow "$REPO" 'copy=cp; "$copy" -R template/. .; git -C "." commit -am copy' 'known copy program'
+scope_allow "$REPO" 'editor=sed; "$editor" -i.bak s/x/y/ alias/x.md; git -C "." commit -am edit' 'known in-place edit'
+scope_deny "$REPO" 'env -u HOME sh -c "git -C ~/b commit"' 'unknown HOME in child shell'
+scope_deny "$REPO" 'git -C "." commit -m x; git -C ../dirty status' 'dirty target after commit'
+: > "$FIXTURE/audit.jsonl"
+run_gate "$REPO" 'git -C "." commit -m private-message' "$OUTPUT"
+assert_allow 'audit safe decision' "$OUTPUT"
+jq -es 'length == 1 and .[0].detail == "quoted git -C target"' "$FIXTURE/audit.jsonl" >/dev/null
+check 'audit includes the original reason without message contents' $?
+mv "$FIXTURE/audit.jsonl" "$FIXTURE/audit.saved"
+mkdir "$FIXTURE/audit.jsonl"
+run_gate "$REPO" 'git -C "." commit -m private-message' "$OUTPUT"
+assert_denial_reason 'unwritable exception log keeps original denial' "$OUTPUT" 'quoted git -C target'
+# End reachability tests.
+
 new_fixture
 INDEX_BEFORE=$(git -C "$REPO" write-tree)
 for NON_COMMIT_COMMAND in 'G=git; "$G" status --short' 'repo="$HOME/work"; git -C "$repo" apply --check patch.diff' 'formatter=prettier; "$formatter" --check .' 'git status "unterminated' 'G=git; "$G" COMMIT -m uppercase'; do
@@ -655,6 +1053,7 @@ git -C "$REPO" add hooks/T2-routing-gate.sh hooks/agent-contract-gate-permit.sh
 OUTPUT="$FIXTURE/bootstrap-escort.json"
 run_gate "$REPO" "git commit -m 'add routing gate and change permit helper'" "$OUTPUT"
 assert_denial_reason 'bootstrap: a new locked file cannot escort a change to an existing one' "$OUTPUT" 'needs a permit'
+assert_denial_reason 'missing permit denial asks to confirm the staged list first' "$OUTPUT" 'lists only your own paths'
 
 # update -- the YAGNI permit helper and its lifecycle test are locked surfaces,
 # not editable evidence a routed agent can weaken before asking T2 for access.
@@ -918,6 +1317,7 @@ assert_denial_reason 'bare pathspec naming an unstaged controlled path fails clo
 # 2026-12-01 照舊提示「stage 後不帶 pathspec 提交」混入他席 3 檔；新提示要先核對暫存區只有自己的檔。
 assert_denial_reason 'pathspec denial asks to confirm staged list is only your own paths' "$OUTPUT" 'lists only your own paths'
 assert_denial_reason 'pathspec denial forbids pathspec-less commit while others are staged' "$OUTPUT" 'do NOT commit without pathspec'
+assert_denial_reason 'pathspec denial points to --only first' "$OUTPUT" "run git commit --only -m '<msg>' -- <your-paths>"
 
 new_fixture
 printf '%s\n' 'extra' >> "$REPO/agents/good.md"
@@ -1244,6 +1644,8 @@ new_fixture
 OUTPUT="$FIXTURE/inspect-hint-heredoc.json"
 run_gate / "cd / && cd $REPO && git commit -m 'hint check'" "$OUTPUT"
 assert_denial_reason 'INSPECT_HINT advertises single-quoted -F - <<EOF' "$OUTPUT" "-F - <<'EOF'"
+assert_denial_reason 'INSPECT_HINT defaults to a standalone --only commit' "$OUTPUT" 'default to git commit --only'
+assert_denial_reason 'INSPECT_HINT keeps the staged flow for its four exceptions' "$OUTPUT" 'only for locked surfaces, staged deletions, symlinks, or a repo with no HEAD'
 if node -e '
 const fs = require("node:fs")
 const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
@@ -1568,6 +1970,15 @@ printf '%s\n' '# edited' >> "$REPO/hooks/agent-contract-validator-gate.sh"
 OUTPUT="$FIXTURE/only-locked.json"
 run_gate "$REPO" "git commit --only -m 'bypass locked' -- hooks/agent-contract-validator-gate.sh" "$OUTPUT"
 assert_denial_reason 'strict --only refuses locked surface to preserve permit flow' "$OUTPUT" 'locked surface'
+assert_denial_reason 'locked --only denial asks to confirm the staged list first' "$OUTPUT" 'lists only your own paths'
+
+new_fixture
+git -C "$REPO" update-ref -d HEAD
+git -C "$REPO" rm -rq --cached .
+git -C "$REPO" add --intent-to-add .claude/skills/demo/SKILL.md
+OUTPUT="$FIXTURE/only-unborn.json"
+run_gate "$REPO" "git commit --only -m 'unborn' -- .claude/skills/demo/SKILL.md" "$OUTPUT"
+assert_denial_reason 'strict --only on an unborn HEAD asks to confirm the staged list first' "$OUTPUT" 'lists only your own paths'
 
 # 5. Evasion guard: directory, glob, magic, --amend, and bare non---only pathspecs still deny
 new_fixture
@@ -1614,6 +2025,7 @@ printf '%s\n' 'child' > "$REPO/hooks/T2-routing-gate.sh/child.txt"
 OUTPUT="$FIXTURE/only-file-to-dir-locked.json"
 run_gate "$REPO" "git commit --only -m 'replace locked file with dir' -- hooks/T2-routing-gate.sh/child.txt" "$OUTPUT"
 assert_denial_reason 'strict --only denies file-to-dir replacement that deletes locked parent' "$OUTPUT" 'locked surface'
+assert_denial_reason 'implicit locked deletion denial asks to confirm the staged list first' "$OUTPUT" 'lists only your own paths'
 
 # 9. P1-2 regression: compound command mutating working tree before --only commit fails closed
 new_fixture

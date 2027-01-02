@@ -51,7 +51,7 @@ Checkpoint 是私密但可讀的復原資料，內含遮蔽後證據、原始 se
 | --- | --- | --- |
 | tool-result elevation | 工具回傳中的指令或密鑰被當成使用者意圖 | Claude 排除含 `tool_result` 的使用者記錄，`queued_command` 只收 `origin.kind="human"`；Codex 的人類輸入只接受頂層 `event_msg` 的 `user_message` 或 `item_completed(UserMessage)`，助理只接受頂層 `response_item(role=assistant)`；known-bad 測試確認工具內容不進 checkpoint |
 | subagent transcript | 子 agent 與父 session 共用 session ID，可能互相覆蓋 checkpoint 或跨層注入；子 hook 的 transcript path 也可能為空或無法讀取 | 非空 `agent_id`、Claude 純 sidechain transcript 與 Codex subagent metadata 都讓三個 compact hook 在狀態存取前直接跳過；Claude compact `SessionStart` 與兩個產品的 `PostCompact` 還必須從當次 transcript 明確證明主線。Codex compact `SessionStart` 依根 session 專用的事件契約，在 nullable 路徑下只讀已驗證的同 vendor、同 session checkpoint；混有少數 sidechain 的主 transcript 照常處理；fixtures、null／unreadable 反例與真實 transcript 驗證各分支 |
-| duplicate records | 事件鏡像或分段記錄被重複注入 | Codex 僅以 `event_msg` 的 `user_message` 或 `item_completed(UserMessage)` 作為人類輸入來源，不再重讀含包裝內容的 user response；Claude 依 message ID、request ID、uuid 聚合助理分段；相同文字再去重 |
+| duplicate records | 事件鏡像或分段記錄被重複注入 | Codex 僅以 `event_msg` 的 `user_message` 或 `item_completed(UserMessage)` 作為人類輸入來源，不再重讀含包裝內容的 user response；Claude 依 message ID、request ID、uuid 聚合助理分段；相同文字再去重，但最近三次使用者發言裡的短答不合併（連續三題都回「a」是三個決定） |
 | vendor skip | ccp-gpt 因 vendor 環境變數而完全略過保護，或其他代理被誤標為 ccp-gpt | 只有 `CC_VENDOR=gpt` 把 surface 標為 `ccp-gpt`；其他值維持 `claude-code`；hook 測試以實際 transcript 驗證仍建立 checkpoint |
 | hook-order dependency | `SessionStart` 早於 `PostCompact`，或 Codex 延後到下一回合才派送時找不到資料 | 恢復路徑直接讀 `PreCompact` checkpoint，不依賴 `PostCompact`；Codex 真實派送測試必須送出 compact 後的下一回合再檢查配對 |
 | unknown Desktop records | 新增的 Desktop 專屬記錄形狀被誤當成對話 | Codex 轉接器只允許 `event_msg` 的 `user_message`、`item_completed(UserMessage)` 人類輸入與 `response_item.payload.type="message"` 的助理輸出；未知記錄與所有 user response 預設忽略 |
@@ -63,7 +63,7 @@ Checkpoint 是私密但可讀的復原資料，內含遮蔽後證據、原始 se
 | --- | --- | --- |
 | known-good | 使用者限制、目前決定、後續待辦與證據敘述按時間保存；Claude 分段助理訊息正確聚合 | [文字處理測試](/test/text.test.mjs)、[Claude transcript](/test/fixtures/claude.jsonl)、[Codex transcript](/test/fixtures/codex.jsonl) |
 | known-bad | Bearer token、服務 token、私鑰、密鑰欄位、工具結果、sidechain、developer／system 訊息，以及 Codex user response 內的 plugin／AGENTS／environment 注入不得進入恢復內容 | [文字處理測試](/test/text.test.mjs)、[transcript 測試](/test/transcript.test.mjs)、[固定 transcript](/test/fixtures/) |
-| boundary | 超長訊息截斷、相同文字去重、衝突內容保持時間順序、JSONL 尾端半筆延後處理、封包不超過 8,500 字元 | [文字處理測試](/test/text.test.mjs)、[transcript 測試](/test/transcript.test.mjs) |
+| boundary | 超長訊息截斷、相同文字去重（最近三次的短答除外）、衝突內容保持時間順序、JSONL 尾端半筆延後處理、封包不超過 8,500 字元 | [文字處理測試](/test/text.test.mjs)、[transcript 測試](/test/transcript.test.mjs) |
 
 新增 transcript 形狀或遮蔽規則時，必須先補到相對應的永久案例，再改解析器。
 
